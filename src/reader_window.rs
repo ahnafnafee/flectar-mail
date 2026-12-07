@@ -635,6 +635,7 @@ fn mark_read(windows: &Windows, reader: &WindowReader) {
 fn copy_appearance(app: &AppWindow, window: &ReaderWindow) {
     crate::theme::copy_look(app, window);
     window.set_theme(app.get_theme_mode());
+    window.set_interface_font_family(app.get_interface_font_family());
     window.set_interface_text_size(app.get_interface_text_size());
     window.set_print_supported(app.get_print_supported());
     let preference = app.global::<MessageColors>().get_preference();

@@ -207,7 +207,7 @@ impl Environment {
                 && host.app().global::<RendererSettings>().get_active() == "gpu",
             zoom: reader.get_zoom(),
             fit: reader.get_auto_fit(),
-            colors: if colors.get_original() {
+            colors: if colors.get_use_original() {
                 "original"
             } else if colors.get_dark() {
                 "dark"

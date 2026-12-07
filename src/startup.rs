@@ -1005,6 +1005,8 @@ pub(crate) fn apply_settings(app: &AppWindow, settings: &Settings) {
     refresh_oauth_availability(app);
     app.set_time_format(settings.time_format.as_str().into());
     crate::apply_language(app, &settings.language);
+    crate::interface_text::apply_font(app, &settings.interface_font_family);
+    crate::interface_text::apply_size(app, settings.interface_text_size);
     app.set_custom_oauth_configured(
         !settings.google_client_id.trim().is_empty() || !settings.ms_client_id.trim().is_empty(),
     );
@@ -1065,6 +1067,9 @@ pub(crate) fn apply_settings(app: &AppWindow, settings: &Settings) {
     );
     app.set_workspace_list_pane_width(normalized_workspace_list_pane_width(
         settings.workspace_list_pane_width,
+    ) as f32);
+    app.set_mail_sidebar_width(flectar_mail_core::models::normalized_mail_sidebar_width(
+        settings.mail_sidebar_width,
     ) as f32);
     apply_theme(app, settings);
 }

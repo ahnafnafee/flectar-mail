@@ -97,13 +97,14 @@ export component WorkspaceSidebarSurface inherits Rectangle {
 // min/max constraints made the previous mail-only implementation jump.
 export component CollapsibleWorkspaceSidebar inherits WorkspaceSidebarSurface {
     in-out property <bool> collapsed: false;
-    out property <length> current-width: animated-width;
-    private property <length> animated-width: root.collapsed ? 0px : LayoutMetrics.sidebar-width;
+    in property <length> expanded-width: LayoutMetrics.sidebar-width;
+    out property <length> current-width: root.visibility * root.expanded-width;
+    private property <float> visibility: root.collapsed ? 0 : 1;
 
-    width: root.animated-width;
+    width: root.current-width;
     clip: true;
 
-    animate animated-width { duration: 220ms; easing: spring(0); enabled: MotionSettings.movement; }
+    animate visibility { duration: 220ms; easing: spring(0); enabled: MotionSettings.movement; }
 }
 
 // A one-pixel divider with a larger, invisible interaction target. The
@@ -113,6 +114,7 @@ export component WorkspacePaneResizeHandle inherits Rectangle {
     in property <length> leading-width: LayoutMetrics.list-pane-width;
     in property <length> minimum-leading-width: LayoutMetrics.list-pane-width;
     in property <length> maximum-leading-width: root.minimum-leading-width;
+    in property <length> reset-leading-width: root.minimum-leading-width;
     in property <color> divider-color: AppTheme.border;
     in property <color> active-color: AppTheme.accent;
     in property <string> accessibility-label;
@@ -219,7 +221,7 @@ export component WorkspacePaneResizeHandle inherits Rectangle {
                     root.resize-finished(root.last-requested-width);
                 }
             }
-            double-clicked => { root.commit-width(root.minimum-leading-width); }
+            double-clicked => { root.commit-width(root.reset-leading-width); }
         }
     }
 }

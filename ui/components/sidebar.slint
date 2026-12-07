@@ -106,6 +106,7 @@ component UpdateNotice inherits Rectangle {
 
 export component MailSidebar inherits CollapsibleWorkspaceSidebar {
     in property <bool> touch-mode: false;
+    in property <bool> tight-rows: false;
     in property <[SidebarRow]> rows: [];
     in-out property <length> scroll-y: 0px;
     in-out property <string> filter-query: "";
@@ -159,16 +160,18 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
     surface-color: root.background-color;
     clip: true;
     // In a phone's drawer, rows a finger can hit.
-    private property <length> touch-row: root.touch-mode ? LayoutMetrics.touch-target : SidebarStyle.row-height;
+    private property <float> row-text-scale: root.tight-rows ? 0.88 : 1;
+    private property <length> touch-row: root.touch-mode ? LayoutMetrics.touch-target
+        : root.tight-rows ? max(25px, account-name-probe.preferred-height + 4px) : SidebarStyle.row-height;
 
     // Account rows hold a name and an address; both keep their 12px design
     // and grow with the platform font.
-    private property <length> account-row-height: 7px
-        + max(20px, account-name-probe.preferred-height)
-        + max(15px, account-detail-probe.preferred-height)
+    private property <length> account-row-height: 7px * root.row-text-scale
+        + max(20px * root.row-text-scale, account-name-probe.preferred-height)
+        + max(15px * root.row-text-scale, account-detail-probe.preferred-height)
         + SidebarStyle.row-gap;
-    account-name-probe := Text { visible: false; text: "Ag"; font-size: SidebarStyle.label-size; font-weight: SidebarStyle.selected-weight; }
-    account-detail-probe := Text { visible: false; text: "Ag"; font-size: TypeScale.caption; }
+    account-name-probe := Text { visible: false; text: "Ag"; font-size: SidebarStyle.label-size * root.row-text-scale; font-weight: SidebarStyle.selected-weight; }
+    account-detail-probe := Text { visible: false; text: "Ag"; font-size: TypeScale.caption * root.row-text-scale; }
 
     if !root.collapsed: VerticalBox {
         x: LayoutMetrics.sidebar-inset;
@@ -268,7 +271,62 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         triggered => { parent.reveal-ready = true; }
                     }
 
+                    if entry.kind == SidebarRowKind.favorites-section : SidebarSectionHeader {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width;
+                        row-height: root.touch-row;
+                        text-scale: root.row-text-scale;
+                        interactive: entry.show_row;
+                        label: @tr("Favorites");
+                        icon: @image-url("../icons/lucide/outline/star.svg");
+                        folder-row-style: true;
+                        sidebar-background: root.background-color;
+                        hover-background: root.hover-background;
+                        body-color: root.body-color;
+                        muted-color: root.muted-color;
+                        icon-color: root.monochrome-icons ? root.body-color : MailIconPalette.starred;
+                        open: entry.open;
+                        toggled(open) => { root.toggle-section(entry.key, open); }
+                    }
+
+                    if entry.kind == SidebarRowKind.favorite : SidebarItem {
+                        private property <bool> is-label: entry.label.name != "";
+                        private property <string> name: self.is-label ? MailboxWords.label-name(entry.label)
+                            : entry.mailbox.role != MailboxRole.none ? MailboxWords.name(entry.mailbox.role)
+                            : entry.mailbox.label;
+                        private property <string> account-name: entry.mailbox.account_id == LocalMailUi.account-id && !self.is-label && entry.mailbox.context != ""
+                            ? @tr("On this device") : entry.mailbox.context;
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width;
+                        row-height: root.touch-row;
+                        text-scale: root.row-text-scale;
+                        interactive: entry.show_row;
+                        label: self.name + (self.account-name == "" ? "" : " · " + self.account-name);
+                        label-has-emoji: entry.mailbox.label_has_emoji;
+                        count: self.scope == "Unified Inbox" ? root.unified-count : entry.mailbox.count;
+                        scope: entry.mailbox.scope;
+                        can-pin: true;
+                        favorited: true;
+                        icon: self.is-label ? @image-url("../icons/lucide/filled/tag.svg")
+                            : entry.mailbox.role == MailboxRole.inbox ? @image-url("../icons/lucide/filled/inbox-flectar.svg")
+                            : @image-url("../icons/lucide/filled/file-directory.svg");
+                        selected: self.scope == root.selected-scope && (self.scope != "Unified Inbox" || SavedSearchUi.selected-id < 0);
+                        sidebar-background: root.background-color;
+                        selection-background: root.selection-background;
+                        accent-color: root.accent-color;
+                        body-color: root.body-color;
+                        muted-color: root.muted-color;
+                        icon-color: root.monochrome-icons ? (self.selected ? root.accent-color : root.muted-color)
+                            : self.is-label ? entry.label.color
+                            : entry.mailbox.role == MailboxRole.inbox ? MailIconPalette.inbox
+                            : entry.mailbox.has_custom_color ? entry.mailbox.color : MailIconPalette.folders;
+                        clicked(scope) => { root.select-scope(scope); }
+                    }
+
                     if entry.kind == SidebarRowKind.unified-heading: SidebarGroupLabel {
+                        text-scale: root.row-text-scale;
                         x: 0px;
                         y: 0px;
                         width: parent.width;
@@ -282,6 +340,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         y: 0px;
                         width: parent.width;
                         row-height: root.touch-row;
+                        text-scale: root.row-text-scale;
                         label: @tr("All Inboxes");
                         icon: @image-url("../icons/lucide/filled/stack.svg");
                         sidebar-background: root.background-color;
@@ -299,10 +358,13 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         y: 0px;
                         width: parent.width;
                         row-height: root.touch-row;
+                        text-scale: root.row-text-scale;
                         label: MailboxWords.name(MailboxRole.inbox);
                         count: root.unified-count;
                         can-mark-all-read: root.unified-count != "" && root.unified-count != "0";
                         scope: "Unified Inbox";
+                        can-pin: true;
+                        favorited: entry.favorited;
                         account-id: 0;
                         folder-id: -1;
                         mail-drop-enabled: true;
@@ -325,10 +387,13 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         y: 0px;
                         width: parent.width;
                         row-height: root.touch-row;
+                        text-scale: root.row-text-scale;
                         label: entry.mailbox.role == MailboxRole.none ? entry.mailbox.label : MailboxWords.name(entry.mailbox.role);
                         count: entry.mailbox.count;
                         can-mark-all-read: entry.mailbox.count != "" && entry.mailbox.count != "0" && entry.mailbox.scope != "Unified Drafts";
                         scope: entry.mailbox.scope;
+                        can-pin: true;
+                        favorited: entry.favorited;
                         account-id: entry.mailbox.account_id;
                         can-empty-trash: entry.mailbox.scope == "Unified Trash";
                         folder-id: entry.mailbox.folder_id;
@@ -367,8 +432,11 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         y: 0px;
                         width: parent.width;
                         row-height: root.touch-row;
+                        text-scale: root.row-text-scale;
                         label: MailboxWords.name(MailboxRole.snoozed);
                         scope: "Snoozed";
+                        can-pin: true;
+                        favorited: entry.favorited;
                         icon: @image-url("../icons/lucide/filled/alarm-clock.svg");
                         selected: root.selected-scope == "Snoozed";
                         sidebar-background: root.background-color;
@@ -386,8 +454,11 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         y: 0px;
                         width: parent.width;
                         row-height: root.touch-row;
+                        text-scale: root.row-text-scale;
                         label: MailboxWords.name(MailboxRole.scheduled);
                         scope: "Scheduled";
+                        can-pin: true;
+                        favorited: entry.favorited;
                         icon: @image-url("../icons/lucide/filled/clock.svg");
                         selected: root.selected-scope == "Scheduled";
                         sidebar-background: root.background-color;
@@ -405,6 +476,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         y: 0px;
                         width: parent.width;
                         row-height: root.touch-row;
+                        text-scale: root.row-text-scale;
                         label: @tr("Categories");
                         label-font-weight: 500;
                         folder-row-style: true;
@@ -424,11 +496,14 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         y: 0px;
                         width: parent.width;
                         row-height: root.touch-row;
+                        text-scale: root.row-text-scale;
                         label: MailboxWords.name(MailboxRole.important);
                         count: entry.mailbox.count;
                         can-mark-all-read: entry.mailbox.count != "" && entry.mailbox.count != "0";
                         left-padding: SidebarStyle.icon-left + SidebarStyle.branch-indent;
                         scope: "Important";
+                        can-pin: true;
+                        favorited: entry.favorited;
                         mail-drop-enabled: true;
                         icon: @image-url("../icons/lucide/filled/tag.svg");
                         selected: root.selected-scope == "Important";
@@ -448,11 +523,14 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         y: 0px;
                         width: parent.width;
                         row-height: root.touch-row;
+                        text-scale: root.row-text-scale;
                         label: MailboxWords.name(MailboxRole.other);
                         count: entry.mailbox.count;
                         can-mark-all-read: entry.mailbox.count != "" && entry.mailbox.count != "0";
                         left-padding: SidebarStyle.icon-left + SidebarStyle.branch-indent;
                         scope: "Other";
+                        can-pin: true;
+                        favorited: entry.favorited;
                         mail-drop-enabled: true;
                         icon: @image-url("../icons/lucide/filled/tag.svg");
                         selected: root.selected-scope == "Other";
@@ -472,12 +550,15 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         y: 0px;
                         width: parent.width;
                         row-height: root.touch-row;
+                        text-scale: root.row-text-scale;
                         label: MailboxWords.label-name(entry.label);
                         count: entry.label.count;
                         can-mark-all-read: entry.label.count != "" && entry.label.count != "0";
                         label-has-emoji: entry.label.name_has_emoji;
                         left-padding: SidebarStyle.icon-left + SidebarStyle.branch-indent;
                         scope: "Category:" + entry.label.id;
+                        can-pin: true;
+                        favorited: entry.favorited;
                         mail-drop-enabled: true;
                         icon: @image-url("../icons/lucide/filled/tag.svg");
                         selected: root.selected-scope == "Category:" + entry.label.id;
@@ -499,6 +580,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         y: 0px;
                         width: parent.width;
                         row-height: root.touch-row;
+                        text-scale: root.row-text-scale;
                         label: @tr("Labels");
                         label-font-weight: 500;
                         folder-row-style: true;
@@ -518,6 +600,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         y: 0px;
                         width: parent.width;
                         row-height: root.touch-row;
+                        text-scale: root.row-text-scale;
                         label: entry.label.name;
                         accessible-name: @tr("Global label {}", entry.label.name);
                         count: entry.label.count;
@@ -527,6 +610,8 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         label-id: entry.label.id;
                         editable-color: entry.label.color;
                         scope: "GlobalLabel:" + entry.label.id;
+                        can-pin: true;
+                        favorited: entry.favorited;
                         label-manageable: true;
                         label-is-global: true;
                         mail-drop-enabled: true;
@@ -555,6 +640,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         y: 0px;
                         width: parent.width;
                         row-height: root.touch-row;
+                        text-scale: root.row-text-scale;
                         label: @tr("Saved searches");
                         label-font-weight: 500;
                         folder-row-style: true;
@@ -575,6 +661,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         y: 0px;
                         width: parent.width;
                         row-height: root.touch-row;
+                        text-scale: root.row-text-scale;
                         label: entry.label.name;
                         accessible-name: @tr("Saved search {}", entry.label.name);
                         count: entry.label.count;
@@ -596,6 +683,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                     }
 
                     if entry.kind == SidebarRowKind.accounts-heading: SidebarGroupLabel {
+                        text-scale: root.row-text-scale;
                         x: 0px;
                         y: 0px;
                         width: parent.width;
@@ -614,6 +702,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         y: 0px;
                         width: parent.width;
                         row-height: root.touch-row;
+                        text-scale: root.row-text-scale;
                         label: self.local ? @tr("On this device") : entry.mailbox.label;
                         detail: entry.mailbox.detail;
                         avatar: entry.mailbox.avatar;
@@ -646,6 +735,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         y: 0px;
                         width: parent.width;
                         row-height: root.touch-row;
+                        text-scale: root.row-text-scale;
 
                         label: entry.mailbox.role == MailboxRole.none ? entry.mailbox.label : MailboxWords.name(entry.mailbox.role);
                         label-has-emoji: entry.mailbox.label_has_emoji;
@@ -654,6 +744,8 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         scope: entry.mailbox.scope;
                         account-id: entry.mailbox.account_id;
                         folder-id: entry.mailbox.folder_id;
+                        can-pin: entry.mailbox.is_selectable || entry.mailbox.role != MailboxRole.none;
+                        favorited: entry.favorited;
                         has-children: entry.mailbox.has_children;
                         expanded: entry.mailbox.expanded;
                         folder-menu-enabled: entry.mailbox.folder_id >= 0
@@ -723,6 +815,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         y: 0px;
                         width: parent.width;
                         row-height: root.touch-row;
+                        text-scale: root.row-text-scale;
                         label: @tr("Labels");
                         label-font-weight: 500;
                         folder-row-style: true;
@@ -742,6 +835,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         y: 0px;
                         width: parent.width;
                         row-height: root.touch-row;
+                        text-scale: root.row-text-scale;
                         label: entry.label.display_name;
                         label-path: entry.label.name;
                         accessible-name: @tr("{} label, {} account", entry.label.name, entry.label.account_name);
@@ -756,6 +850,8 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         label-tree-node: true;
                         editable-color: entry.label.color;
                         scope: "AccountLabel:" + entry.label.id;
+                        can-pin: true;
+                        favorited: entry.favorited;
                         account-id: entry.label.account_id;
                         label-manageable: true;
                         label-can-create-child: entry.label.can_create_children;
@@ -795,6 +891,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         y: 0px;
                         width: parent.width;
                         row-height: root.touch-row;
+                        text-scale: root.row-text-scale;
                         label: entry.open ? @tr("Less") : @tr("More");
                         accessible-name: entry.open ? @tr("Show fewer labels") : @tr("Show more labels");
                         scope: "";
@@ -815,6 +912,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         y: 0px;
                         width: parent.width;
                         row-height: root.touch-row;
+                        text-scale: root.row-text-scale;
                         label: @tr("New folder");
                         scope: "";
                         icon: @image-url("../icons/lucide/outline/plus.svg");
@@ -833,6 +931,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         y: 0px;
                         width: parent.width;
                         row-height: root.touch-row;
+                        text-scale: root.row-text-scale;
                         label: @tr("New label");
                         scope: "";
                         left-padding: SidebarStyle.icon-left + SidebarStyle.branch-indent;

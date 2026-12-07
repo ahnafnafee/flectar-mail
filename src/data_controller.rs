@@ -9,8 +9,8 @@ use super::*;
 use chrono::Utc;
 use flectar_mail_core::accounts::{backup as account_backup, mailbox_key};
 use flectar_mail_core::models::{
-    MIN_WORKSPACE_LIST_PANE_WIDTH, MailExport, PortableAccountConfig, Settings,
-    normalized_workspace_list_pane_width,
+    DEFAULT_WORKSPACE_LIST_PANE_WIDTH, MailExport, PortableAccountConfig, Settings,
+    default_mail_sidebar_width, normalized_mail_sidebar_width, normalized_workspace_list_pane_width,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -416,6 +416,9 @@ fn restore_preferences(
     {
         settings.interface_text_size = size;
     }
+    if let Some(family) = preferences.get("interfaceFontFamily").and_then(|value| value.as_str()) {
+        settings.interface_font_family = family.to_owned();
+    }
     if let Some(preference) = preferences
         .get("reduceMotion")
         .and_then(|value| value.as_str())
@@ -456,6 +459,9 @@ fn restore_preferences(
         .and_then(|value| value.as_i64())
     {
         settings.workspace_list_pane_width = normalized_workspace_list_pane_width(width);
+    }
+    if let Some(width) = preferences.get("mailSidebarWidth").and_then(|value| value.as_i64()) {
+        settings.mail_sidebar_width = normalized_mail_sidebar_width(width);
     }
     if let Some(language) = preferences.get("language").and_then(|value| value.as_str())
         && language.len() <= 32
@@ -745,7 +751,8 @@ pub(super) fn restore_account_backup(
         .set_preference(settings.message_appearance.as_str().into());
     app.global::<crate::MotionSettings>()
         .set_preference(settings.reduce_motion.as_str().into());
-    crate::text_size::apply(app, settings.interface_text_size);
+    crate::interface_text::apply_font(app, &settings.interface_font_family);
+    crate::interface_text::apply_size(app, settings.interface_text_size);
     crate::corners::apply(app, settings.corners);
     app.global::<crate::ReadReceipts>()
         .set_policy(settings.read_receipts.as_str().into());
@@ -772,6 +779,7 @@ pub(super) fn restore_account_backup(
     app.set_workspace_list_pane_width(normalized_workspace_list_pane_width(
         settings.workspace_list_pane_width,
     ) as f32);
+    app.set_mail_sidebar_width(normalized_mail_sidebar_width(settings.mail_sidebar_width) as f32);
     app.set_notifications_enabled(settings.notifications_enabled);
     app.set_notification_sound_enabled(settings.sound_enabled);
     app.set_unread_badge_enabled(settings.unread_badge_enabled);
@@ -1419,6 +1427,7 @@ pub(super) fn register_data_management_callbacks(
                     "theme": settings.theme,
                     "messageAppearance": settings.message_appearance,
                     "reduceMotion": settings.reduce_motion,
+                    "interfaceFontFamily": settings.interface_font_family,
                     "interfaceTextSize": settings.interface_text_size,
                     "readReceipts": settings.read_receipts,
                     "emptyTrashAfterDays": settings.empty_trash_after_days,
@@ -1429,6 +1438,7 @@ pub(super) fn register_data_management_callbacks(
                     "keepMessagesOpen": settings.keep_messages_open,
                     "workspaceLayout": settings.workspace_layout,
                     "workspaceListPaneWidth": settings.workspace_list_pane_width,
+                    "mailSidebarWidth": settings.mail_sidebar_width,
                     "monochromeSidebarIcons": settings.monochrome_sidebar_icons,
                     "appIcon": settings.app_icon,
                     "language": settings.language,
@@ -1706,6 +1716,7 @@ pub(super) fn register_data_management_callbacks(
                         state.messages.clear();
                         state.mailboxes.clear();
                         state.unified_mailboxes.clear();
+                        state.mail_favorites.clear();
                         state.sidebar_badges = Default::default();
                         state.inbox_count = 0;
                         state.next_cursor = None;
@@ -1750,7 +1761,8 @@ pub(super) fn register_data_management_callbacks(
                         .set_preference("system".into());
                     app.global::<crate::MotionSettings>()
                         .set_preference("system".into());
-                    crate::text_size::apply(&app, Default::default());
+                    crate::interface_text::apply_font(&app, "");
+                    crate::interface_text::apply_size(&app, Default::default());
                     crate::corners::apply(&app, Default::default());
                     app.global::<crate::ReadReceipts>().set_policy(
                         flectar_mail_core::models::ReadReceiptPolicy::default()
@@ -1771,7 +1783,8 @@ pub(super) fn register_data_management_callbacks(
                     );
                     app.set_show_account_markers(false);
                     app.set_workspace_layout("default".into());
-                    app.set_workspace_list_pane_width(MIN_WORKSPACE_LIST_PANE_WIDTH as f32);
+                    app.set_workspace_list_pane_width(DEFAULT_WORKSPACE_LIST_PANE_WIDTH as f32);
+                    app.set_mail_sidebar_width(default_mail_sidebar_width() as f32);
                     app.set_notifications_enabled(true);
                     app.set_notification_sound_enabled(true);
                     app.set_unread_badge_enabled(true);

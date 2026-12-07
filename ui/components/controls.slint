@@ -203,6 +203,7 @@ export component SelectionCheckBox inherits FocusVisibleScope {
     accessible-role: checkbox;
     accessible-label: root.checked ? @tr("Clear selection") : @tr("Select");
     accessible-checked: root.checked;
+    accessible-enabled: root.enabled;
     accessible-action-default => {
         if root.enabled {
             root.toggled(!root.checked);
@@ -476,6 +477,7 @@ export component IconButton inherits Rectangle {
     forward-focus: keyboard;
     accessible-role: button;
     accessible-label: root.tooltip-text;
+    accessible-enabled: root.interactive;
     accessible-action-default => {
         if root.interactive {
             root.clicked();

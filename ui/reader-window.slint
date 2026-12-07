@@ -22,6 +22,7 @@ export component ReaderWindow inherits Window {
     // "light", "dark" or "system": the main window's theme-mode.
     in property <string> theme: "system";
     // The main window's interface text size (src/text_size.rs).
+    in property <string> interface-font-family: "";
     in property <length> interface-text-size: 0px;
     in property <bool> print-supported: true;
     // The conversation is in Trash, where deleting it is for good.
@@ -45,7 +46,7 @@ export component ReaderWindow inherits Window {
 
     title: ReaderUi.selected_subject != "" ? ReaderUi.selected_subject : @tr("(No subject)");
     icon: AppIcon.window-image(AppIcon.variant);
-    default-font-family: "Google Sans Flex";
+    default-font-family: root.interface-font-family;
     default-font-size: root.interface-text-size;
     preferred-width: 880px;
     preferred-height: 760px;

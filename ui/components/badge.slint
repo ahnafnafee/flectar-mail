@@ -12,6 +12,7 @@ import { TypeScale } from "../typography.slint";
 export component Badge {
     in property <string> text;
     in property <string> tone: "neutral";
+    in property <float> text-scale: 1;
 
     // The accent tint is see-through, so it still shows on a selected row,
     // which is tinted the same.
@@ -40,7 +41,7 @@ export component Badge {
             width: min(self.preferred-width, parent.width - 12px);
             text: root.text;
             color: root.ink;
-            font-size: TypeScale.caption;
+            font-size: TypeScale.caption * root.text-scale;
             font-weight: 500;
             vertical-alignment: center;
             overflow: elide;

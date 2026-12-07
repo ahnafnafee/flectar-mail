@@ -509,6 +509,7 @@ export component SettingsDialog inherits Rectangle {
     // Tighter mail list rows, and how many lines of each message's text
     // they show (0 to 3).
     in-out property <bool> compact_rows: false;
+    in-out property <bool> tight_rows: false;
     in-out property <int> preview_lines: 1;
     in-out property <bool> collect_outgoing_contacts: true;
     in-out property <bool> collect_incoming_contacts: false;
@@ -794,6 +795,7 @@ export component SettingsDialog inherits Rectangle {
     private property <[string]> density-options: [
         @tr("list density" => "Comfortable"),
         @tr("list density" => "Compact"),
+        @tr("list density" => "Tight"),
     ];
     private property <[string]> preview-line-options: [
         @tr("message preview" => "None"),
@@ -1563,13 +1565,13 @@ export component SettingsDialog inherits Rectangle {
                                         compact: root.compact;
                                         title: @tr("Message appearance");
                                         description: @tr("Choose the background and text colors used to read messages.");
-                                        choices: [@tr("Follow app theme"), @tr("Light"), @tr("Dark")];
+                                        choices: [@tr("Follow app theme"), @tr("Light"), @tr("Dark"), @tr("Original colors")];
                                         selected-index: MessageColors.preference == "light" ? 1
-                                            : MessageColors.preference == "dark" ? 2 : 0;
+                                            : MessageColors.preference == "dark" ? 2 : MessageColors.preference == "original" ? 3 : 0;
                                         title-color: root.body-text;
                                         description-color: root.secondary-text;
                                         selected(index, value) => {
-                                            MessageColors.choose(index == 1 ? "light" : index == 2 ? "dark" : "system");
+                                            MessageColors.choose(index == 1 ? "light" : index == 2 ? "dark" : index == 3 ? "original" : "system");
                                         }
                                     }
                                 }
@@ -1652,13 +1654,14 @@ export component SettingsDialog inherits Rectangle {
                                     SettingsSelectRow {
                                         compact: root.compact;
                                         title: @tr("Message list density");
-                                        description: @tr("Compact rows fit more messages on the screen.");
+                                        description: @tr("Tight uses smaller text and less spacing in the message list and folder sidebar.");
                                         choices: root.density-options;
-                                        selected-index: root.compact_rows ? 1 : 0;
+                                        selected-index: root.tight_rows ? 2 : root.compact_rows ? 1 : 0;
                                         title-color: root.body-text;
                                         description-color: root.faint-text;
                                         selected(index, value) => {
-                                            root.compact_rows = index == 1;
+                                            root.compact_rows = index != 0;
+                                            root.tight_rows = index == 2;
                                             root.save_list_rows();
                                         }
                                     }
@@ -1712,6 +1715,17 @@ export component SettingsDialog inherits Rectangle {
                                         selected(index, value) => {
                                             MotionSettings.choose(index == 1 ? "on" : index == 2 ? "off" : "system");
                                         }
+                                    }
+                                    Rectangle { height: 1px; background: root.border-subtle; }
+                                    SettingsSelectRow {
+                                        compact: root.compact;
+                                        title: @tr("Interface font");
+                                        description: @tr("Choose the typeface for menus, lists and settings.");
+                                        choices: InterfaceText.font-options;
+                                        selected-index <=> InterfaceText.font-index;
+                                        title-color: root.body-text;
+                                        description-color: root.faint-text;
+                                        selected(index, value) => { InterfaceText.choose-font(index); }
                                     }
                                     Rectangle { height: 1px; background: root.border-subtle; }
                                     SettingsSelectRow {
@@ -3066,19 +3080,27 @@ export component SettingsDialog inherits Rectangle {
                                 }
                             }
                             Rectangle {
-                                private property <length> graph-row-height: 56px;
-                                height: (root.compact ? (root.oauth_in_progress ? 260px : 208px) : (root.oauth_in_progress ? 152px : 92px)) + self.graph-row-height;
+                                private property <length> inset: root.compact ? 14px : 20px;
+                                private property <length> gap: root.compact ? 8px : 10px;
+                                private property <length> provider-height: max(48px, 2rem + 12px);
+                                private property <int> first-row-count: root.compact ? (root.oauth_in_progress ? 4 : 3) : 1;
+                                private property <length> first-row-height: self.first-row-count * self.provider-height + (self.first-row-count - 1) * self.gap;
+                                height: 2 * self.inset + self.first-row-height + self.gap + self.provider-height;
                                 background: root.surface;
                                 border-radius: LayoutMetrics.container-radius;
                                 border-width: 1px;
                                 border-color: root.border-subtle;
 
                                 if !root.compact : HorizontalBox {
-                                    y: 0px;
-                                    height: parent.height - parent.graph-row-height;
-                                    padding: 20px;
-                                    spacing: 10px;
+                                    y: parent.inset;
+                                    height: parent.provider-height;
+                                    padding-top: 0px;
+                                    padding-bottom: 0px;
+                                    padding-left: parent.inset;
+                                    padding-right: parent.inset;
+                                    spacing: parent.gap;
                                     ProviderButton {
+                                        height: parent.height;
                                         horizontal-stretch: 1;
                                         text: @tr("Add Gmail");
                                         icon: @image-url("../icons/brand/gmail.svg");
@@ -3092,6 +3114,7 @@ export component SettingsDialog inherits Rectangle {
                                         clicked => { root.start_oauth("gmail"); }
                                     }
                                     ProviderButton {
+                                        height: parent.height;
                                         horizontal-stretch: 1;
                                         text: @tr("Add Outlook");
                                         icon: @image-url("../icons/brand/outlook.svg");
@@ -3105,6 +3128,7 @@ export component SettingsDialog inherits Rectangle {
                                         clicked => { root.start_oauth("microsoft"); }
                                     }
                                     ProviderButton {
+                                        height: parent.height;
                                         horizontal-stretch: 1;
                                         text: @tr("Add mail account");
                                         icon: @image-url("../icons/lucide/outline/mail.svg");
@@ -3118,24 +3142,30 @@ export component SettingsDialog inherits Rectangle {
                                         clicked => { root.open_new_mail_account(); }
                                     }
                                     if root.oauth_in_progress : Button {
+                                        height: parent.height;
                                         text: @tr("Cancel sign-in");
                                         clicked => { root.cancel_oauth(); }
                                     }
                                 }
                                 if root.compact : VerticalBox {
-                                    y: 0px;
-                                    height: parent.height - parent.graph-row-height;
-                                    padding: 14px;
-                                    spacing: 8px;
-                                    ProviderButton { text: @tr("Add Gmail"); icon: @image-url("../icons/brand/gmail.svg"); enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving && root.google_oauth_available; tooltip-text: root.google_oauth_available ? "" : @tr("Add app keys in Sign-in settings to enable this provider."); foreground: root.body-text; muted: root.muted-text; surface: root.surface-raised; hover-surface: root.accent-soft; button-border: root.border-subtle; clicked => { root.start_oauth("gmail"); } }
-                                    ProviderButton { text: @tr("Add Outlook"); icon: @image-url("../icons/brand/outlook.svg"); enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving && root.microsoft_oauth_available; tooltip-text: root.microsoft_oauth_available ? "" : @tr("Add app keys in Sign-in settings to enable this provider."); foreground: root.body-text; muted: root.muted-text; surface: root.surface-raised; hover-surface: root.accent-soft; button-border: root.border-subtle; clicked => { root.start_oauth("microsoft"); } }
-                                    ProviderButton { text: @tr("Add mail account"); icon: @image-url("../icons/lucide/outline/mail.svg"); colorize-icon: true; enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving; foreground: root.body-text; muted: root.muted-text; surface: root.surface-raised; hover-surface: root.accent-soft; button-border: root.border-subtle; clicked => { root.open_new_mail_account(); } }
-                                    if root.oauth_in_progress : Button { height: LayoutMetrics.touch-target; text: @tr("Cancel sign-in"); clicked => { root.cancel_oauth(); } }
+                                    property <length> button-height: parent.provider-height;
+                                    y: parent.inset;
+                                    height: parent.first-row-height;
+                                    padding-top: 0px;
+                                    padding-bottom: 0px;
+                                    padding-left: parent.inset;
+                                    padding-right: parent.inset;
+                                    spacing: parent.gap;
+                                    ProviderButton { height: parent.button-height; text: @tr("Add Gmail"); icon: @image-url("../icons/brand/gmail.svg"); enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving && root.google_oauth_available; tooltip-text: root.google_oauth_available ? "" : @tr("Add app keys in Sign-in settings to enable this provider."); foreground: root.body-text; muted: root.muted-text; surface: root.surface-raised; hover-surface: root.accent-soft; button-border: root.border-subtle; clicked => { root.start_oauth("gmail"); } }
+                                    ProviderButton { height: parent.button-height; text: @tr("Add Outlook"); icon: @image-url("../icons/brand/outlook.svg"); enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving && root.microsoft_oauth_available; tooltip-text: root.microsoft_oauth_available ? "" : @tr("Add app keys in Sign-in settings to enable this provider."); foreground: root.body-text; muted: root.muted-text; surface: root.surface-raised; hover-surface: root.accent-soft; button-border: root.border-subtle; clicked => { root.start_oauth("microsoft"); } }
+                                    ProviderButton { height: parent.button-height; text: @tr("Add mail account"); icon: @image-url("../icons/lucide/outline/mail.svg"); colorize-icon: true; enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving; foreground: root.body-text; muted: root.muted-text; surface: root.surface-raised; hover-surface: root.accent-soft; button-border: root.border-subtle; clicked => { root.open_new_mail_account(); } }
+                                    if root.oauth_in_progress : Button { height: parent.button-height; text: @tr("Cancel sign-in"); clicked => { root.cancel_oauth(); } }
                                 }
                                 ProviderButton {
-                                    x: root.compact ? 14px : 20px;
-                                    y: parent.height - (root.compact ? 14px : 20px) - self.height;
+                                    x: parent.inset;
+                                    y: parent.inset + parent.first-row-height + parent.gap;
                                     width: parent.width - 2 * self.x;
+                                    height: parent.provider-height;
                                     text: @tr("Microsoft 365 (Outlook Graph)");
                                     icon: @image-url("../icons/brand/outlook.svg");
                                     enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving;

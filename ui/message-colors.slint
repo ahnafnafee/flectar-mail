@@ -4,11 +4,12 @@ import { AppTheme } from "design-system.slint";
 export global MessageColors {
     in-out property <string> preference: "system";
     in-out property <bool> original: false;
-    out property <bool> dark: !original && (preference == "dark"
+    out property <bool> use-original: preference == "original" || self.original;
+    out property <bool> dark: !self.use-original && (preference == "dark"
         || (preference == "system" && AppTheme.dark));
-    out property <color> background: original ? white
+    out property <color> background: self.use-original ? white
         : dark ? AppTheme.dark-surface : AppTheme.light-surface;
-    out property <color> foreground: original ? #202120
+    out property <color> foreground: self.use-original ? #202120
         : dark ? AppTheme.dark-text : AppTheme.light-text;
     out property <color> link: dark ? AppTheme.dark-primary.mix(white, 0.62) : AppTheme.light-primary;
     callback refresh();

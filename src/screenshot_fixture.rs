@@ -188,7 +188,8 @@ fixture_row!(SidebarRow {
     label,
     open,
     show_row,
-    reveal_row
+    reveal_row,
+    favorited
 });
 fixture_row!(EmailRow {
     id,
@@ -362,6 +363,8 @@ impl FixtureValue for SidebarRowKind {
             "account-labels-section" => Self::AccountLabelsSection,
             "account-label" => Self::AccountLabel,
             "account-labels-more" => Self::AccountLabelsMore,
+            "favorites-section" => Self::FavoritesSection,
+            "favorite" => Self::Favorite,
             "new-folder" => Self::NewFolder,
             "new-label" => Self::NewLabel,
             kind => panic!("unknown screenshot sidebar kind: {kind}"),

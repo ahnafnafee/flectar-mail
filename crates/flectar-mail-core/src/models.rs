@@ -3100,6 +3100,7 @@ pub enum MessageAppearance {
     System,
     Light,
     Dark,
+    Original,
 }
 
 impl MessageAppearance {
@@ -3108,6 +3109,7 @@ impl MessageAppearance {
             Self::System => "system",
             Self::Light => "light",
             Self::Dark => "dark",
+            Self::Original => "original",
         }
     }
 
@@ -3116,6 +3118,7 @@ impl MessageAppearance {
             "system" => Some(Self::System),
             "light" => Some(Self::Light),
             "dark" => Some(Self::Dark),
+            "original" => Some(Self::Original),
             _ => None,
         }
     }
@@ -3506,6 +3509,9 @@ pub struct Settings {
     /// Whether the interface reduces motion.
     #[serde(default)]
     pub reduce_motion: ReduceMotion,
+    /// The interface font family. An empty name follows the system font.
+    #[serde(default)]
+    pub interface_font_family: String,
     /// The interface's text size.
     #[serde(default)]
     pub interface_text_size: InterfaceTextSize,
@@ -3543,6 +3549,9 @@ pub struct Settings {
     /// How tightly the mail list packs its rows.
     #[serde(default)]
     pub list_density: ListDensity,
+    /// Reduce the line boxes and gaps within compact message rows.
+    #[serde(default)]
+    pub tight_list_spacing: bool,
     /// How many lines of each message's text the mail list shows, up to
     /// `MAX_PREVIEW_LINES`.
     #[serde(default = "default_preview_lines")]
@@ -3569,6 +3578,12 @@ pub struct Settings {
     /// The established layout width remains the default and hard minimum.
     #[serde(default = "default_workspace_list_pane_width")]
     pub workspace_list_pane_width: i64,
+    /// The mail workspace's folder sidebar width on this device.
+    #[serde(default = "default_mail_sidebar_width")]
+    pub mail_sidebar_width: i64,
+    /// Pinned sidebar targets, in the order they were added on this device.
+    #[serde(default)]
+    pub mail_favorites: Vec<String>,
     /// Desktop window frame: "system" keeps the platform title bar, while
     /// "integrated" draws the title bar and window controls in the app.
     #[serde(default = "default_window_frame")]
@@ -3987,11 +4002,20 @@ fn default_notification_scope() -> String {
 fn default_workspace_layout() -> String {
     "default".into()
 }
-pub const MIN_WORKSPACE_LIST_PANE_WIDTH: i64 = 390;
+pub const MIN_WORKSPACE_LIST_PANE_WIDTH: i64 = 300;
+pub const DEFAULT_WORKSPACE_LIST_PANE_WIDTH: i64 = 390;
 pub const MAX_WORKSPACE_LIST_PANE_WIDTH: i64 = 8192;
 
 fn default_workspace_list_pane_width() -> i64 {
-    MIN_WORKSPACE_LIST_PANE_WIDTH
+    DEFAULT_WORKSPACE_LIST_PANE_WIDTH
+}
+
+pub const fn default_mail_sidebar_width() -> i64 {
+    230
+}
+
+pub fn normalized_mail_sidebar_width(width: i64) -> i64 {
+    width.clamp(180, 480)
 }
 
 pub fn normalized_workspace_list_pane_width(width: i64) -> i64 {
@@ -4050,6 +4074,7 @@ impl Default for Settings {
             theme: "system".into(),
             message_appearance: MessageAppearance::default(),
             reduce_motion: ReduceMotion::default(),
+            interface_font_family: String::new(),
             interface_text_size: InterfaceTextSize::default(),
             corners: Corners::default(),
             pause_downloads_when_metered: false,
@@ -4061,12 +4086,15 @@ impl Default for Settings {
             show_avatars: true,
             group_mail_by_date: true,
             list_density: ListDensity::Comfortable,
+            tight_list_spacing: false,
             preview_lines: default_preview_lines(),
             show_tabs: true,
             conversation_view: true,
             keep_messages_open: false,
             workspace_layout: default_workspace_layout(),
             workspace_list_pane_width: default_workspace_list_pane_width(),
+            mail_sidebar_width: default_mail_sidebar_width(),
+            mail_favorites: Vec::new(),
             window_frame: default_window_frame(),
             monochrome_sidebar_icons: false,
             app_icon: AppIcon::default(),
@@ -4701,7 +4729,7 @@ mod tests {
         .unwrap();
         assert_eq!(saved.window_frame, "system");
         assert_eq!(s.workspace_layout, "default");
-        assert_eq!(s.workspace_list_pane_width, MIN_WORKSPACE_LIST_PANE_WIDTH);
+        assert_eq!(s.workspace_list_pane_width, DEFAULT_WORKSPACE_LIST_PANE_WIDTH);
         assert_eq!(s.time_format, TimeFormat::Automatic);
         // Spelling is checked in the system's languages until the user picks theirs.
         assert!(s.spelling_enabled);
@@ -4765,7 +4793,7 @@ mod tests {
         assert_eq!(serialized["keepMessagesOpen"], false);
         assert_eq!(
             serialized["workspaceListPaneWidth"],
-            MIN_WORKSPACE_LIST_PANE_WIDTH
+            DEFAULT_WORKSPACE_LIST_PANE_WIDTH
         );
         assert!(serialized.get("mailLayout").is_none());
     }

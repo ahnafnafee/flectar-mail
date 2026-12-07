@@ -1,10 +1,56 @@
 //! Visible sidebar projection and batched, retained Slint model updates.
 use super::*;
-use crate::mail_scope::category_role;
+use crate::mail_scope::{LabelKind, category_role};
 use flectar_mail_core::autolabel::Category;
 
 pub(super) type SidebarModel = crate::retained_model::RetainedModel<SidebarRow>;
 const MAX_ANIMATED_SIDEBAR_ROWS: usize = 256;
+
+pub(super) fn install_favorites(
+    app: &AppWindow,
+    state: &Rc<RefCell<InboxState>>,
+    runtime: &tokio::runtime::Handle,
+) {
+    let weak = app.as_weak();
+    let state = Rc::clone(state);
+    let runtime = runtime.clone();
+    app.global::<crate::MailboxFavorites>()
+        .on_set_pinned(move |key, pinned| {
+            let Some(app) = weak.upgrade() else {
+                return;
+            };
+            let Ok(scope) = key.parse::<Scope>() else {
+                return;
+            };
+            let (core, mut favorites) = {
+                let state = state.borrow();
+                (state.core.clone(), state.mail_favorites.clone())
+            };
+            let key = scope.to_string();
+            if pinned == favorites.contains(&key) {
+                return;
+            }
+            if pinned {
+                favorites.push(key);
+            } else {
+                favorites.retain(|favorite| favorite != &key);
+            }
+            if let Some(core) = core
+                && let Err(error) = runtime.block_on(core.set_mail_favorites(favorites.clone()))
+            {
+                app.set_sync_status(UiMessage::detail("Could not save Favorites: {}", error));
+                return;
+            }
+            state.borrow_mut().mail_favorites = favorites;
+            if pinned {
+                state
+                    .borrow_mut()
+                    .collapsed_sidebar_sections
+                    .remove("favorites");
+            }
+            refresh_sidebar(&state);
+        });
+}
 
 // Keep closing descendants in the virtualized model until their heights have
 // sprung to zero. The canonical projection still contains only expanded rows.
@@ -73,6 +119,7 @@ fn accordion_changed(before: &[SidebarRow], after: &[SidebarRow]) -> bool {
             (matches!(
                 row.kind,
                 SidebarRowKind::UnifiedSection
+                    | SidebarRowKind::FavoritesSection
                     | SidebarRowKind::Account
                     | SidebarRowKind::CategoriesSection
                     | SidebarRowKind::GlobalLabelsSection
@@ -200,6 +247,7 @@ fn same_row(a: &SidebarRow, b: &SidebarRow) -> bool {
         && a.open == b.open
         && a.show_row == b.show_row
         && a.reveal_row == b.reveal_row
+        && a.favorited == b.favorited
         && a.label == b.label
         && *account_id == other.account_id
         && *folder_id == other.folder_id
@@ -351,6 +399,11 @@ pub(super) fn refresh_sidebar_with_motion(state: &Rc<RefCell<InboxState>>, anima
         }
         label.gmail = gmail_account_ids.contains(&label.account_id);
     }
+    let favorites = if filtering {
+        Vec::new()
+    } else {
+        favorite_rows(&state, &labels, &account_names)
+    };
     let mut rows = if filtering {
         MAILBOX_NAMES.with_borrow(|names| {
             make_filtered_sidebar_rows(mailboxes, labels, query, &gmail_account_ids, names)
@@ -384,11 +437,156 @@ pub(super) fn refresh_sidebar_with_motion(state: &Rc<RefCell<InboxState>>, anima
         );
     }
     set_label_badges(&mut rows, &state.labels, &state.sidebar_badges);
+    if !state.mail_favorites.is_empty() {
+        let pinned = state
+            .mail_favorites
+            .iter()
+            .map(String::as_str)
+            .collect::<HashSet<_>>();
+        for row in &mut rows {
+            row.favorited = sidebar_scope(row).is_some_and(|scope| pinned.contains(scope.as_str()));
+        }
+    }
+    rows.splice(0..0, favorites);
     // Model notifications can synchronously inspect application state.
     let model = Rc::clone(&state.sidebar_rows);
     let animation = Rc::clone(&state.sidebar_animation);
     drop(state);
     animation.reconcile(&model, rows, animate);
+}
+
+fn sidebar_scope(row: &SidebarRow) -> Option<slint::SharedString> {
+    use SidebarRowKind as Kind;
+    Some(match row.kind {
+        Kind::UnifiedInbox => Scope::UNIFIED_INBOX.into(),
+        Kind::UnifiedMailbox | Kind::Folder => row.mailbox.scope.clone(),
+        Kind::Snoozed => Scope::Snoozed.into(),
+        Kind::Scheduled => Scope::Scheduled.into(),
+        Kind::Important => Scope::Important.into(),
+        Kind::Other => Scope::Other.into(),
+        Kind::Category | Kind::GlobalLabel | Kind::AccountLabel => Scope::Label {
+            kind: match row.kind {
+                Kind::Category => LabelKind::Category,
+                Kind::GlobalLabel => LabelKind::Global,
+                _ => LabelKind::Account,
+            },
+            id: row.label.id.into(),
+        }
+        .into(),
+        _ => return None,
+    })
+}
+
+fn favorite_rows(
+    state: &InboxState,
+    labels: &[MailLabelRow],
+    account_names: &HashMap<i32, slint::SharedString>,
+) -> Vec<SidebarRow> {
+    let mut seen = HashSet::new();
+    let scopes: Vec<Scope> = state
+        .mail_favorites
+        .iter()
+        .filter_map(|key| key.parse().ok())
+        .filter(|&scope| seen.insert(scope) && state.shows_scope(scope))
+        .collect();
+    if scopes.is_empty() {
+        return Vec::new();
+    }
+    let entries = state
+        .mailboxes
+        .iter()
+        .chain(&state.unified_mailboxes)
+        .filter(|entry| {
+            (entry.is_selectable || entry.is_standard)
+                && entry.scope.is_some_and(|scope| seen.contains(&scope))
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    let mut mailboxes = make_mailbox_rows(
+        &entries,
+        &state.profile_avatar_images,
+        &state.labels,
+        &HashSet::new(),
+    )
+    .into_iter()
+    .map(|mailbox| (mailbox.scope.clone(), mailbox))
+    .collect::<HashMap<_, _>>();
+    let labels = labels
+        .iter()
+        .map(|label| (i64::from(label.id), label))
+        .collect::<HashMap<_, _>>();
+    let mut rows = Vec::new();
+    for scope in scopes {
+        let key = slint::SharedString::from(scope);
+        let mut favorite = row(SidebarRowKind::Favorite, format!("favorite:{key}"));
+        favorite.favorited = true;
+        favorite.mailbox = match scope {
+            Scope::Label { id, .. } => {
+                let Some(label) = labels.get(&id) else {
+                    continue;
+                };
+                favorite.label = (*label).clone();
+                MailboxRow {
+                    context: if label.is_auto || label.is_global {
+                        Default::default()
+                    } else {
+                        label.account_name.clone()
+                    },
+                    label_has_emoji: label.name_has_emoji,
+                    account_id: label.account_id,
+                    count: sidebar_badge_text(
+                        state
+                            .sidebar_badges
+                            .labels
+                            .get(&id)
+                            .copied()
+                            .unwrap_or_default() as usize,
+                    )
+                    .into(),
+                    ..Default::default()
+                }
+            }
+            Scope::UNIFIED_INBOX
+            | Scope::Important
+            | Scope::Other
+            | Scope::Snoozed
+            | Scope::Scheduled => MailboxRow {
+                role: scope.mailbox_role(),
+                count: sidebar_badge_text(match scope {
+                    Scope::Important => state.sidebar_badges.important as usize,
+                    Scope::Other => state.sidebar_badges.other as usize,
+                    _ => 0,
+                })
+                .into(),
+                ..Default::default()
+            },
+            _ => {
+                let Some(mut mailbox) = mailboxes.remove(&key) else {
+                    continue;
+                };
+                mailbox.context = account_names
+                    .get(&mailbox.account_id)
+                    .cloned()
+                    .unwrap_or_default();
+                mailbox
+            }
+        };
+        favorite.mailbox.scope = key;
+        rows.push(favorite);
+    }
+    if rows.is_empty() {
+        return rows;
+    }
+    let heading = section(
+        SidebarRowKind::FavoritesSection,
+        "favorites",
+        &state.collapsed_sidebar_sections,
+    );
+    if !heading.open {
+        rows.clear();
+    }
+    rows.insert(0, heading);
+    rows
 }
 
 /// Puts the badges of label, category, Important and Other rows on them. A

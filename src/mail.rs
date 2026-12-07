@@ -2293,6 +2293,15 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    pub async fn set_interface_font_family(&self, family: &str) -> Result<(), String> {
+        let mut settings = self.load_settings().await?;
+        settings.interface_font_family = family.to_owned();
+        self.core
+            .set_settings(settings)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     pub async fn set_interface_text_size(&self, size: &str) -> Result<(), String> {
         let size = flectar_mail_core::models::InterfaceTextSize::parse(size)
             .ok_or("Unknown interface text size")?;
@@ -2416,10 +2425,12 @@ impl CoreMailSource {
     pub async fn set_list_rows(
         &self,
         density: flectar_mail_core::models::ListDensity,
+        tight_spacing: bool,
         preview_lines: u8,
     ) -> Result<(), String> {
         let mut settings = self.load_settings().await?;
         settings.list_density = density;
+        settings.tight_list_spacing = tight_spacing;
         settings.preview_lines = preview_lines.min(flectar_mail_core::models::MAX_PREVIEW_LINES);
         self.core
             .set_settings(settings)
@@ -2512,6 +2523,24 @@ impl CoreMailSource {
             _ => "default",
         }
         .to_owned();
+        self.core
+            .set_settings(settings)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub async fn set_mail_sidebar_width(&self, width: i64) -> Result<(), String> {
+        let mut settings = self.load_settings().await?;
+        settings.mail_sidebar_width = flectar_mail_core::models::normalized_mail_sidebar_width(width);
+        self.core
+            .set_settings(settings)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub async fn set_mail_favorites(&self, favorites: Vec<String>) -> Result<(), String> {
+        let mut settings = self.load_settings().await?;
+        settings.mail_favorites = favorites;
         self.core
             .set_settings(settings)
             .await

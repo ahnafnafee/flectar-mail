@@ -1,4 +1,8 @@
 import { SavedSearchUi } from "../saved-searches.slint";
+
+export global MailboxFavorites {
+    callback set-pinned(string, bool);
+}
 import { SidebarRowSurface, SidebarStyle } from "sidebar-row.slint";
 import { AccountProblem, AccountStatus, MailDragApi } from "../models.slint";
 import { AccountStatusPanel, AccountStatusText } from "account-status.slint";
@@ -86,10 +90,13 @@ component SidebarRowHit inherits TouchArea {
 // selection, hover, and counts remain consistent throughout the tree.
 export component SidebarItem inherits SidebarRowSurface {
     in property <bool> interactive: true;
+    in property <float> text-scale: 1;
     in property <string> label;
     in property <string> accessible-name: root.label;
     in property <string> count;
     in property <string> scope;
+    in property <bool> favorited: false;
+    in property <bool> can-pin: false;
     in property <image> icon;
     in property <bool> selected: false;
     in property <bool> label-has-emoji: false;
@@ -182,7 +189,7 @@ export component SidebarItem inherits SidebarRowSurface {
         height: root.row-height;
         text: root.label;
         color: root.body-color;
-        font-size: SidebarStyle.label-size;
+        font-size: SidebarStyle.label-size * root.text-scale;
         font-weight: root.selected ? SidebarStyle.selected-weight : SidebarStyle.normal-weight;
         font-family: root.label-has-emoji ? "Noto Emoji" : "";
         vertical-alignment: center;
@@ -191,6 +198,7 @@ export component SidebarItem inherits SidebarRowSurface {
 
     // The unread count, in the accent on the selected row.
     count-badge := Badge {
+        text-scale: root.text-scale;
         x: parent.width - self.width - 6px;
         y: (root.row-height - self.height) / 2;
         width: min(52px, self.preferred-width);
@@ -200,7 +208,7 @@ export component SidebarItem inherits SidebarRowSurface {
     }
 
     // Folder and label actions. Rows without any keep the area disabled.
-    private property <bool> row-menu-enabled: root.interactive && (root.can-mark-all-read || root.folder-menu-enabled || root.can-hide || root.can-empty-trash || root.label-manageable || root.saved-search);
+    private property <bool> row-menu-enabled: root.interactive && (root.can-pin || root.can-mark-all-read || root.folder-menu-enabled || root.can-hide || root.can-empty-trash || root.label-manageable || root.saved-search);
 
     Rectangle {
         width: parent.width;
@@ -208,6 +216,7 @@ export component SidebarItem inherits SidebarRowSurface {
         row-menu := PopupMenu {
             label: root.accessible-name;
             entries: [
+                { id: "favorite", title: root.favorited ? @tr("Remove from Favorites") : @tr("Add to Favorites"), hidden: !root.can-pin },
                 { id: "mark-all-read", title: @tr("Mark all as read…"), hidden: !root.can-mark-all-read },
                 { id: "new-subfolder", title: @tr("New subfolder"), group: 1, hidden: !root.folder-menu-enabled, disabled: !root.can-create-child },
                 { id: "rename-folder", title: @tr("Rename folder"), group: 1, hidden: !root.folder-menu-enabled, disabled: !root.can-rename },
@@ -235,7 +244,9 @@ export component SidebarItem inherits SidebarRowSurface {
                 { id: "delete-search", title: @tr("Delete saved search…"), group: 1, hidden: !root.saved-search },
             ];
             activated(id, index) => {
-                if id == "mark-all-read" {
+                if id == "favorite" {
+                    MailboxFavorites.set-pinned(root.scope, !root.favorited);
+                } else if id == "mark-all-read" {
                     root.mark-all-read(root.scope, root.label);
                 } else if id == "new-subfolder" {
                     root.new-subfolder(root.account-id, root.folder-id, root.label);
@@ -328,6 +339,7 @@ export component SidebarItem inherits SidebarRowSurface {
 
 // Expansion belongs to the host model so recycled headers retain their state.
 export component SidebarSectionHeader inherits SidebarRowSurface {
+    in property <float> text-scale: 1;
     in property <bool> interactive: true;
     in property <string> label;
     in property <string> detail;
@@ -378,7 +390,8 @@ export component SidebarSectionHeader inherits SidebarRowSurface {
     callback account-settings();
     callback sign-in();
 
-    height: root.folder-row-style || root.detail == "" ? root.row-height : 7px + max(20px, header-label.preferred-height) + header-detail.height;
+    height: root.folder-row-style || root.detail == "" ? root.row-height
+        : 7px * root.text-scale + max(20px * root.text-scale, header-label.preferred-height) + header-detail.height;
     idle-background: root.sidebar-background;
     hovered: header-hit.has-hover;
 
@@ -419,10 +432,10 @@ export component SidebarSectionHeader inherits SidebarRowSurface {
         x: root.label-left;
         y: root.detail == "" ? 0px : 4px;
         width: parent.width - self.x - root.trailing;
-        height: root.detail == "" ? parent.height : max(20px, self.preferred-height);
+        height: root.detail == "" ? parent.height : max(20px * root.text-scale, self.preferred-height);
         text: root.label;
         color: root.body-color;
-        font-size: SidebarStyle.label-size;
+        font-size: SidebarStyle.label-size * root.text-scale;
         font-weight: root.label-font-weight;
         vertical-alignment: center;
         overflow: elide;
@@ -433,10 +446,10 @@ export component SidebarSectionHeader inherits SidebarRowSurface {
         x: root.label-left;
         y: header-label.y + header-label.height - 2px;
         width: parent.width - self.x - root.trailing;
-        height: max(15px, self.preferred-height);
+        height: max(15px * root.text-scale, self.preferred-height);
         text: root.detail;
         color: root.muted-color;
-        font-size: TypeScale.caption;
+        font-size: TypeScale.caption * root.text-scale;
         vertical-alignment: center;
         overflow: elide;
     }
@@ -447,6 +460,7 @@ export component SidebarSectionHeader inherits SidebarRowSurface {
         y: (parent.height - self.height) / 2;
         width: min(52px, self.preferred-width);
         visible: root.count != "";
+        text-scale: root.text-scale;
         text: root.count;
     }
 
@@ -577,6 +591,7 @@ export component SidebarSectionHeader inherits SidebarRowSurface {
 // another one keeps `SidebarStyle.group-gap` above its label. An action, such
 // as adding an account, sits at its end.
 export component SidebarGroupLabel inherits Rectangle {
+    in property <float> text-scale: 1;
     in property <string> label;
     in property <color> label-color: AppTheme.secondary;
     in property <bool> first: false;
@@ -594,7 +609,7 @@ export component SidebarGroupLabel inherits Rectangle {
         height: SidebarStyle.group-label-height - SidebarStyle.group-label-below;
         text: root.label;
         color: root.label-color;
-        font-size: TypeScale.overline;
+        font-size: TypeScale.overline * root.text-scale;
         font-weight: 600;
         letter-spacing: 0.6px;
         vertical-alignment: center;

@@ -57,7 +57,7 @@ impl EmailAppearance {
             Color::from_rgba8(value.red(), value.green(), value.blue(), value.alpha())
         };
         Self {
-            original: colors.get_original(),
+            original: colors.get_use_original(),
             dark: colors.get_dark(),
             background: convert(colors.get_background()),
             foreground: convert(colors.get_foreground()),

@@ -23,9 +23,12 @@ export global TypeScale {
     out property <relative-font-size> display-large: 2.08rem;
 }
 
-// The Interface text size setting (src/text_size.rs): "smaller", "default",
-// "large", "larger" or "largest".
 export global InterfaceText {
     in-out property <string> size: "default";
+    out property <string> system-font-label: @tr("System font");
+    in property <[string]> font-options: [self.system-font-label, "Google Sans Flex"];
+    in-out property <int> font-index: 0;
+    in property <string> font-family: "";
     callback choose(string);
+    callback choose-font(int);
 }

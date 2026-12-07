@@ -151,6 +151,7 @@ export enum SidebarRowKind {
     categories-section, important, other, category, snoozed, scheduled,
     global-labels-section, global-label,
     saved-searches-section, saved-search,
+    favorites-section, favorite,
     accounts-heading, account, folder, account-labels-section, account-label,
     // Shows a Gmail account's labels that its label list hides, or hides
     // them again.
@@ -166,6 +167,7 @@ export struct SidebarRow {
     open: bool,
     show_row: bool,
     reveal_row: bool,
+    favorited: bool,
 }
 
 // A file shown on a message-list row.

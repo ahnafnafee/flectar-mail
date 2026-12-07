@@ -605,6 +605,34 @@ pub(super) fn register_settings_preference_callbacks(
             }
         });
 
+    crate::interface_text::load_fonts(app);
+    let app_weak = app.as_weak();
+    let state_for_font = Rc::clone(state);
+    let runtime_for_font = runtime.clone();
+    app.global::<crate::InterfaceText>()
+        .on_choose_font(move |index| {
+            let Some(app) = app_weak.upgrade() else {
+                return;
+            };
+            let text = app.global::<crate::InterfaceText>();
+            let Some(family) = text.get_font_options().row_data(index as usize) else {
+                return;
+            };
+            let family = if index == 0 { "" } else { family.as_str() };
+            let previous = text.get_font_family();
+            crate::interface_text::apply_font(&app, family);
+            let core = state_for_font.borrow().core.clone();
+            if let Some(core) = core
+                && let Err(error) = runtime_for_font.block_on(core.set_interface_font_family(family))
+            {
+                crate::interface_text::apply_font(&app, previous.as_str());
+                app.set_sync_status(UiMessage::detail(
+                    "Could not save the interface font: {}",
+                    error,
+                ));
+            }
+        });
+
     let app_weak = app.as_weak();
     let state_for_text_size = Rc::clone(state);
     let runtime_for_text_size = runtime.clone();
@@ -620,7 +648,7 @@ pub(super) fn register_settings_preference_callbacks(
                 &app.global::<crate::InterfaceText>().get_size(),
             )
             .unwrap_or_default();
-            crate::text_size::apply(&app, size);
+            crate::interface_text::apply_size(&app, size);
             let Some(core) = state_for_text_size.borrow().core.clone() else {
                 app.set_sync_status(UiMessage::plain(
                     "Interface text size updated for this session.",
@@ -630,7 +658,7 @@ pub(super) fn register_settings_preference_callbacks(
             match runtime_for_text_size.block_on(core.set_interface_text_size(&choice)) {
                 Ok(()) => app.set_sync_status(UiMessage::plain("Interface text size saved.")),
                 Err(error) => {
-                    crate::text_size::apply(&app, previous);
+                    crate::interface_text::apply_size(&app, previous);
                     app.set_sync_status(UiMessage::detail(
                         "Could not save the interface text size: {}",
                         error,
@@ -911,7 +939,8 @@ pub(super) fn register_settings_preference_callbacks(
             ));
             return;
         };
-        match runtime_for_rows.block_on(core.set_list_rows(density, preview_lines)) {
+        let tight_spacing = app.get_mail_tight_rows();
+        match runtime_for_rows.block_on(core.set_list_rows(density, tight_spacing, preview_lines)) {
             Ok(()) => app.set_sync_status(UiMessage::plain("Message list preference saved.")),
             Err(error) => app.set_sync_status(UiMessage::detail(
                 "Could not save message list preference: {}",
@@ -1342,6 +1371,26 @@ pub(super) fn register_settings_preference_callbacks(
         {
             app.set_sync_status(UiMessage::detail(
                 "Could not save list pane width: {}",
+                error,
+            ));
+        }
+    });
+
+    let app_weak = app.as_weak();
+    let sidebar_state = Rc::clone(state);
+    let sidebar_runtime = runtime.clone();
+    app.on_save_mail_sidebar_width(move |width| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        let width = flectar_mail_core::models::normalized_mail_sidebar_width(width.round() as i64);
+        app.set_mail_sidebar_width(width as f32);
+        let core = sidebar_state.borrow().core.clone();
+        if let Some(core) = core
+            && let Err(error) = sidebar_runtime.block_on(core.set_mail_sidebar_width(width))
+        {
+            app.set_sync_status(UiMessage::detail(
+                "Could not save folder sidebar width: {}",
                 error,
             ));
         }

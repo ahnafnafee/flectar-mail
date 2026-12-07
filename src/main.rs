@@ -52,6 +52,7 @@ mod folder_roles;
 mod folder_visibility;
 mod han_fallback;
 mod import_controller;
+mod interface_text;
 mod invitation;
 mod kept_messages;
 mod keyboard_keys;
@@ -147,7 +148,6 @@ mod tabs;
 #[cfg(test)]
 mod tall_surface_tests;
 mod text_links;
-mod text_size;
 mod theme;
 mod translation;
 mod tray;
@@ -759,6 +759,7 @@ struct InboxState {
     server_search: server_search::ServerSearch,
     mail_work: Option<mail_work::MailWork>,
     collapsed_folder_ids: HashSet<i64>,
+    mail_favorites: Vec<String>,
     collapsed_sidebar_sections: HashSet<String>,
     initialized_sidebar_accounts: HashSet<i64>,
     initialized_sidebar_folders: HashSet<i64>,
@@ -1181,9 +1182,9 @@ fn perform_mail_drop(
 /// Shows the mail list's rows as dense as `settings` keep them, with as many
 /// lines of each message's text.
 pub(crate) fn apply_list_rows(app: &AppWindow, settings: &Settings) {
-    app.set_mail_compact_rows(
-        settings.list_density == flectar_mail_core::models::ListDensity::Compact,
-    );
+    let compact = settings.list_density == flectar_mail_core::models::ListDensity::Compact;
+    app.set_mail_compact_rows(compact);
+    app.set_mail_tight_rows(compact && settings.tight_list_spacing);
     app.set_mail_preview_lines(i32::from(
         settings
             .preview_lines
@@ -1381,6 +1382,7 @@ fn apply_language(app: &AppWindow, preference: &str) {
     if let Err(error) = slint::select_bundled_translation(selected) {
         eprintln!("could not select {selected} translation: {error}");
     }
+    interface_text::refresh_system_label(app);
     sidebar_model::reload_mailbox_names(app);
     renderer::set_default_summary(&app.global::<I18n>().invoke_details_summary());
     let line = |message: UiMessage| translated(app, &message).to_string();
@@ -1430,6 +1432,7 @@ impl InboxState {
                 "categories".into(),
                 "global-labels".into(),
             ]),
+            mail_favorites: Vec::new(),
             initialized_sidebar_accounts: HashSet::new(),
             initialized_sidebar_folders: HashSet::new(),
             sidebar_rows: Rc::new(SidebarModel::default()),
@@ -5156,6 +5159,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         if let Some(settings) = settings.as_ref() {
                             state.account_presentation =
                                 AccountPresentationSettings::from_settings(settings);
+                            state.mail_favorites.clone_from(&settings.mail_favorites);
                         }
                         let _ = state.sync_profile_accounts();
                         // The startup scope was already validated for these
@@ -7020,6 +7024,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     });
 
     register_settings_preference_callbacks(&app, &state, &runtime);
+    sidebar_model::install_favorites(&app, &state, &runtime);
     settings_controller::register_update_callbacks(&app, &state, &runtime, &platform.paths.cache_dir);
     #[cfg(desktop)]
     agents::register_settings(&app, &state, &runtime);

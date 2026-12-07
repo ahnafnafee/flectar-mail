@@ -83,6 +83,7 @@ pub(crate) const SYNCED_PREFERENCES: &[&str] = &[
     "messageView",
     "readReceipts",
     "listDensity",
+    "tightListSpacing",
     "previewLines",
     "composeFont",
     "composeTextSize",

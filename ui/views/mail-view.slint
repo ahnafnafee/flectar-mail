@@ -21,8 +21,11 @@ export component MailView inherits FocusScope {
     in property <bool> compact: false;
     in property <length> available-width: 0px;
     // Keep the animated geometry outside conditionally instantiated sidebars.
-    private property <length> desktop-sidebar-width: root.mail_sidebar_collapsed ? 0px : LayoutMetrics.sidebar-width;
-    animate desktop-sidebar-width { duration: 220ms; easing: spring(0); enabled: MotionSettings.movement; }
+    in-out property <length> sidebar-width: LayoutMetrics.sidebar-width;
+    callback sidebar-width-committed(length);
+    private property <float> sidebar-visibility: root.mail_sidebar_collapsed ? 0 : 1;
+    private property <length> desktop-sidebar-width: root.sidebar-visibility * root.effective-sidebar-width;
+    animate sidebar-visibility { duration: 220ms; easing: spring(0); enabled: MotionSettings.movement; }
     in property <string> layout-mode: "default";
     in-out property <length> list-pane-width: LayoutMetrics.list-pane-width;
     callback list-pane-width-committed(length);
@@ -51,6 +54,7 @@ export component MailView inherits FocusScope {
     in property <string> search_filter: "All mail";
     in property <bool> mail_oldest_first: false;
     in property <bool> mail_compact_rows: false;
+    in property <bool> mail_tight_rows: false;
     in property <int> mail_preview_lines: 1;
     in property <bool> sync_in_progress: false;
     // An account's checks fail, as its sidebar heading shows.
@@ -96,12 +100,18 @@ export component MailView inherits FocusScope {
     // The shown list's offset, saved with the tab when it is left.
     private property <length> list-scroll-offset: -(root.single-pane ? compact-list-pane.scroll-y : desktop-list-pane.scroll-y);
     changed list-scroll-offset => { TabsUi.list-offset = root.list-scroll-offset; }
+    private property <length> sidebar-minimum-width: 180px;
+    private property <length> list-pane-minimum-width: 300px;
+    private property <length> sidebar-maximum-width: max(root.sidebar-minimum-width,
+        min(480px, root.available-width - LayoutMetrics.divider-width
+            - (root.single-pane ? root.list-pane-minimum-width : root.list-pane-minimum-width + LayoutMetrics.detail-pane-min-width)));
+    private property <length> effective-sidebar-width: root.sidebar-width.clamp(root.sidebar-minimum-width, root.sidebar-maximum-width);
     private property <length> list-pane-maximum-width: max(
-        LayoutMetrics.list-pane-width,
+        root.list-pane-minimum-width,
         root.available-width - root.desktop-sidebar-width - LayoutMetrics.divider-width - LayoutMetrics.detail-pane-min-width
     );
     private property <length> effective-list-pane-width: root.list-pane-width.clamp(
-        LayoutMetrics.list-pane-width,
+        root.list-pane-minimum-width,
         root.list-pane-maximum-width
     );
     private property <length> single-pane-content-x: root.compact ? 0px : root.desktop-sidebar-width;
@@ -340,6 +350,8 @@ export component MailView inherits FocusScope {
                 }
                 height: parent.height;
                 touch-mode: false;
+                tight-rows: root.mail_tight_rows;
+                expanded-width: root.effective-sidebar-width;
                 rows: root.sidebar_rows;
                 scroll-y <=> root.sidebar-scroll-y;
                 unified-count: root.unified_count;
@@ -398,6 +410,7 @@ export component MailView inherits FocusScope {
                 search_filter: root.search_filter;
                 oldest_first: root.mail_oldest_first;
                 compact-rows: root.mail_compact_rows;
+                tight-rows: root.mail_tight_rows;
                 preview-lines: root.mail_preview_lines;
                 sync_in_progress: root.sync_in_progress;
                 account-problem: root.account_problem;
@@ -447,6 +460,8 @@ export component MailView inherits FocusScope {
 
             WorkspacePaneResizeHandle {
                 leading-width: root.effective-list-pane-width;
+                minimum-leading-width: root.list-pane-minimum-width;
+                reset-leading-width: LayoutMetrics.list-pane-width;
                 maximum-leading-width: root.list-pane-maximum-width;
                 divider-color: root.border;
                 active-color: root.accent;
@@ -533,6 +548,8 @@ export component MailView inherits FocusScope {
                 y: 0px;
                 height: parent.height;
                 touch-mode: false;
+                tight-rows: root.mail_tight_rows;
+                expanded-width: root.effective-sidebar-width;
                 rows: root.sidebar_rows;
                 scroll-y <=> root.sidebar-scroll-y;
                 unified-count: root.unified_count;
@@ -605,6 +622,7 @@ export component MailView inherits FocusScope {
                 search_filter: root.search_filter;
                 oldest_first: root.mail_oldest_first;
                 compact-rows: root.mail_compact_rows;
+                tight-rows: root.mail_tight_rows;
                 preview-lines: root.mail_preview_lines;
                 sync_in_progress: root.sync_in_progress;
                 account-problem: root.account_problem;
@@ -748,6 +766,7 @@ export component MailView inherits FocusScope {
                 animate opacity { duration: 180ms; easing: ease-out; }
                 animate drop-shadow-blur { duration: 180ms; easing: ease-out; enabled: MotionSettings.movement; }
                 touch-mode: true;
+                tight-rows: root.mail_tight_rows;
                 show-profiles: true;
                 profiles: root.mail_profiles;
                 active-profile: root.active_mail_profile;
@@ -823,4 +842,18 @@ export component MailView inherits FocusScope {
                 }
             }
         }
+    if root.active_view == "mail" && !root.compact && !root.mail_sidebar_collapsed : WorkspacePaneResizeHandle {
+        x: root.desktop-sidebar-width - self.width;
+        y: 0px;
+        height: parent.height;
+        leading-width: root.effective-sidebar-width;
+        minimum-leading-width: root.sidebar-minimum-width;
+        maximum-leading-width: root.sidebar-maximum-width;
+        reset-leading-width: LayoutMetrics.sidebar-width;
+        divider-color: root.border;
+        active-color: root.accent;
+        accessibility-label: @tr("Folder sidebar width");
+        resizing(width) => { root.sidebar-width = width; }
+        resize-finished(width) => { root.sidebar-width-committed(width); }
+    }
 }
