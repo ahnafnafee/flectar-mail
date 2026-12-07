@@ -588,6 +588,34 @@ pub(crate) mod testutil {
         ))
     }
 
+    pub(crate) fn outlook_graph_account(conn: &Connection) -> crate::models::AccountConfig {
+        use super::repo::accounts::{self, NewAccount};
+        use crate::models::{AuthKind, MailProtocol, Provider};
+
+        let email = "outlook@example.test";
+        let account_id = accounts::insert(
+            conn,
+            &NewAccount {
+                email,
+                display_name: None,
+                avatar_url: None,
+                provider: Provider::Microsoft,
+                auth_kind: AuthKind::Oauth2,
+                mail_protocol: MailProtocol::OutlookGraph,
+                username: email,
+                jmap_url: "",
+                jmap_account_id: None,
+                incoming_host: "",
+                incoming_port: 0,
+                smtp_host: "",
+                smtp_port: 0,
+            },
+            &account_settings(),
+        )
+        .unwrap();
+        accounts::get_config(conn, account_id).unwrap().unwrap()
+    }
+
     /// Account 1 with an inbox folder 1, the minimum most repos need.
     pub fn seed_account(c: &Connection) {
         c.execute(

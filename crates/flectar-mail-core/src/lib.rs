@@ -346,6 +346,7 @@ pub(crate) fn validate_portable_account(config: &PortableAccountConfig) -> Resul
     let account_kind = (config.provider, config.auth_kind);
     let supported = match config.mail_protocol {
         MailProtocol::Gmail => account_kind == (Provider::Gmail, AuthKind::Oauth2),
+        MailProtocol::OutlookGraph => account_kind == (Provider::Microsoft, AuthKind::Oauth2),
         MailProtocol::Imap => matches!(
             account_kind,
             (Provider::Generic, AuthKind::Password) | (Provider::Microsoft, AuthKind::Oauth2)
@@ -378,7 +379,7 @@ pub(crate) fn validate_portable_account(config: &PortableAccountConfig) -> Resul
     }
     let complete = match config.mail_protocol {
         // Provider presets own the server settings of OAuth accounts.
-        MailProtocol::Gmail => true,
+        MailProtocol::Gmail | MailProtocol::OutlookGraph => true,
         MailProtocol::Imap if config.provider == Provider::Microsoft => true,
         // An account without an SMTP server only receives mail (#252).
         MailProtocol::Imap | MailProtocol::Pop3 => {
@@ -404,7 +405,7 @@ pub(crate) fn validate_portable_account(config: &PortableAccountConfig) -> Resul
 /// report their own, and POP3 and local folders exist only on this device.
 fn folder_path_delimiter(protocol: MailProtocol, folder: &repo::folders::Folder) -> String {
     match protocol {
-        MailProtocol::Jmap => " / ".to_owned(),
+        MailProtocol::Jmap | MailProtocol::OutlookGraph => " / ".to_owned(),
         MailProtocol::Gmail | MailProtocol::Imap => {
             folder.delimiter.clone().unwrap_or_else(|| "/".into())
         }
@@ -1024,6 +1025,12 @@ pub struct MessagePageRequest {
 }
 
 #[derive(Clone)]
+struct PendingOutlookGraphOob {
+    pending: oauth::flow::PendingOobAuth,
+    reauth_account_id: Option<i64>,
+}
+
+#[derive(Clone)]
 pub struct Core {
     /// Mail, contacts, folders, and mail-side durable actions.
     pub db: Db,
@@ -1053,6 +1060,9 @@ pub struct Core {
     /// Fired by `cancel_oauth` to abort a pending browser sign-in (the
     /// loopback wait otherwise blocks the UI until its 15-minute timeout).
     oauth_cancel: Arc<tokio::sync::Notify>,
+    /// Active out-of-band (`urn:ietf:wg:oauth:2.0:oob`) Outlook Graph sign-in
+    /// waiting for the user to paste the authorization code.
+    pending_oob: Arc<std::sync::Mutex<Option<PendingOutlookGraphOob>>>,
     /// Fired by `notify_ui_ready` once the Slint UI has finished its startup
     /// show (the first-run intro). Account actors wait for this before
     /// touching OAuth tokens, so the OS keyring prompt never lands on top of
@@ -1186,6 +1196,7 @@ impl Core {
             #[cfg(feature = "local-embeddings")]
             embed: Arc::new(embed::EmbedState::new()),
             oauth_cancel: Arc::new(tokio::sync::Notify::new()),
+            pending_oob: Arc::new(std::sync::Mutex::new(None)),
             ui_ready: Arc::new(tokio::sync::Notify::new()),
             ai_router_lock: Arc::new(tokio::sync::Mutex::new(())),
             transfers: Arc::new(tokio::sync::Notify::new()),
@@ -1911,6 +1922,9 @@ impl Core {
                 repo::folders::forget_server_only_unseen(&transaction, account_id)?;
                 match config.mail_protocol {
                     MailProtocol::Gmail => repo::gmail::expire_history(&transaction, account_id)?,
+                    MailProtocol::OutlookGraph => {
+                        return Err(sync::graph::unsupported("Mail history"));
+                    }
                     MailProtocol::Jmap => {
                         transaction.execute(
                             "UPDATE jmap_sync_state SET email_state = NULL, count_state = NULL
@@ -1994,6 +2008,9 @@ impl Core {
                     .ok_or_else(|| CoreError::NotFound(format!("account {account_id}")))?;
                 match config.mail_protocol {
                     MailProtocol::Gmail | MailProtocol::Imap | MailProtocol::Jmap => {}
+                    MailProtocol::OutlookGraph => {
+                        return Err(sync::graph::unsupported("Changing sent mail filing"));
+                    }
                     MailProtocol::Pop3 => {
                         return Err(CoreError::Other(
                             "POP3 accounts keep sent mail on this device".into(),
@@ -2035,6 +2052,7 @@ impl Core {
                     MailProtocol::Imap => {}
                     MailProtocol::Gmail
                     | MailProtocol::Jmap
+                    | MailProtocol::OutlookGraph
                     | MailProtocol::Pop3
                     | MailProtocol::Local => {
                         return Err(CoreError::Other(
@@ -2547,6 +2565,7 @@ impl Core {
                     MailProtocol::Gmail
                     | MailProtocol::Imap
                     | MailProtocol::Jmap
+                    | MailProtocol::OutlookGraph
                     | MailProtocol::Local => {
                         return Err(CoreError::Other(
                             "only POP3 accounts remove downloaded mail from their server".into(),
@@ -2590,6 +2609,9 @@ impl Core {
                 .map(drop)
                 .map_err(|error| error.to_string()),
             MailProtocol::Gmail => Err(gmail_needs_google_sign_in().to_string()),
+            MailProtocol::OutlookGraph => {
+                Err(sync::graph::unsupported("Connection testing").to_string())
+            }
             MailProtocol::Local => Err(local_mail_has_no_server().to_string()),
         };
         match result {
@@ -2732,6 +2754,7 @@ impl Core {
                     crate::jmap::client::normalize_base_url(&args.jmap_url, &args.email)?;
             }
             MailProtocol::Gmail => return Err(gmail_needs_google_sign_in()),
+            MailProtocol::OutlookGraph => return Err(sync::graph::unsupported("Sign-in")),
             MailProtocol::Local => return Err(local_mail_has_no_server()),
         }
 
@@ -2842,6 +2865,7 @@ impl Core {
                 None
             }
             MailProtocol::Gmail => return Err(gmail_needs_google_sign_in()),
+            MailProtocol::OutlookGraph => return Err(sync::graph::unsupported("Sign-in")),
             MailProtocol::Local => return Err(local_mail_has_no_server()),
         };
         let is_new_account = existing.is_none();
@@ -3027,9 +3051,12 @@ impl Core {
             .ok_or_else(|| CoreError::NotFound("account".into()))
     }
 
-    /// Abort any sign-in currently waiting on the browser redirect.
+    /// Abort any sign-in currently waiting on the browser redirect or OOB code.
     pub fn cancel_oauth(&self) {
         tracing::info!("oauth: sign-in cancelled by user");
+        if let Ok(mut pending) = self.pending_oob.lock() {
+            *pending = None;
+        }
         self.oauth_cancel.notify_waiters();
     }
 
@@ -3268,6 +3295,202 @@ impl Core {
             .ok_or_else(|| CoreError::NotFound("account".into()))
     }
 
+    /// Return whether an existing account uses `MailProtocol::OutlookGraph`.
+    pub async fn is_outlook_graph_account(&self, account_id: i64) -> Result<bool> {
+        let account = self
+            .db
+            .read(move |conn| repo::accounts::get(conn, account_id))
+            .await?
+            .ok_or_else(|| CoreError::NotFound("account".into()))?;
+        Ok(account.mail_protocol == MailProtocol::OutlookGraph)
+    }
+
+    /// Start an Outlook Graph out-of-band (`urn:ietf:wg:oauth:2.0:oob`) sign-in
+    /// round. Resolves the client ID in order: the account's stored OAuth
+    /// credential bundle (when reconnecting an existing account), then the
+    /// Microsoft client ID configured in Settings, then
+    /// `oauth::providers::OUTLOOK_GRAPH_DEFAULT_CLIENT_ID`.
+    pub async fn start_outlook_graph_oob(
+        &self,
+        account_id: Option<i64>,
+        open_url: impl FnOnce(String) -> std::result::Result<(), String> + Send,
+    ) -> Result<oauth::flow::PendingOobAuth> {
+        credentials::check_available_async(self.credentials.clone()).await?;
+        self.recover_incomplete_account_credentials().await?;
+
+        let (login_hint, bundle_registration) = match account_id {
+            Some(id) => {
+                let account = self
+                    .db
+                    .read(move |conn| repo::accounts::get(conn, id))
+                    .await?
+                    .ok_or_else(|| CoreError::NotFound("account".into()))?;
+                if account.mail_protocol != MailProtocol::OutlookGraph {
+                    return Err(CoreError::Auth(
+                        "account is not configured for Outlook Graph".into(),
+                    ));
+                }
+                let stored = self.tokens.stored_registration(id).await?;
+                (Some(account.email), stored)
+            }
+            None => (None, None),
+        };
+
+        let (client_id, client_secret) = oauth::providers::resolve_outlook_graph_credentials(
+            bundle_registration
+                .as_ref()
+                .map(|(id, secret)| (id.as_str(), secret.as_deref())),
+        )?;
+        let pending = oauth::flow::authorize_with_registration_oob(
+            Provider::Microsoft,
+            &client_id,
+            client_secret.as_deref(),
+            &[oauth::providers::MS_GRAPH_DEFAULT_SCOPE],
+            login_hint.as_deref(),
+            open_url,
+        )
+        .await?;
+
+        let mut guard = self
+            .pending_oob
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *guard = Some(PendingOutlookGraphOob {
+            pending: pending.clone(),
+            reauth_account_id: account_id,
+        });
+        Ok(pending)
+    }
+
+    /// Complete the active Outlook Graph out-of-band sign-in with the pasted
+    /// authorization code, persisting the refresh token and client ID into the
+    /// account's OAuth credential bundle.
+    pub async fn finish_outlook_graph_oob(&self, code: &str) -> Result<Account> {
+        let entry = {
+            let guard = self
+                .pending_oob
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.clone()
+        }
+        .ok_or_else(|| CoreError::Auth("no Outlook Graph sign-in is in progress".into()))?;
+
+        let outcome = oauth::flow::finish_oob_code(entry.pending, code).await?;
+
+        {
+            let mut guard = self
+                .pending_oob
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *guard = None;
+        }
+
+        self.complete_outlook_graph_sign_in(entry.reauth_account_id, outcome)
+            .await
+    }
+
+    async fn complete_outlook_graph_sign_in(
+        &self,
+        reauth_account_id: Option<i64>,
+        outcome: oauth::flow::OAuthOutcome,
+    ) -> Result<Account> {
+        if let Some(account_id) = reauth_account_id {
+            let account = self
+                .db
+                .read(move |conn| repo::accounts::get(conn, account_id))
+                .await?
+                .ok_or_else(|| CoreError::NotFound("account".into()))?;
+            return self.reconnect(account, outcome).await;
+        }
+
+        let email = outcome.email.clone();
+        let existing = self
+            .db
+            .read({
+                let email = email.clone();
+                move |conn| repo::accounts::find_by_mailbox(conn, &email)
+            })
+            .await?;
+        if let Some(existing) = existing {
+            if existing.provider != Provider::Microsoft
+                || existing.mail_protocol != MailProtocol::OutlookGraph
+            {
+                return Err(CoreError::Auth(format!(
+                    "{} is already connected through {}; reconnect it through that provider",
+                    existing.email,
+                    existing.provider.as_str()
+                )));
+            }
+            return self.reconnect(existing, outcome).await;
+        }
+
+        let servers = &accounts::providers::MICROSOFT_GRAPH;
+        let display_name = outcome.display_name.clone();
+        let avatar_url = outcome.avatar_url.clone();
+        let id = self
+            .db
+            .write(move |conn| {
+                repo::accounts::insert_with_sync_state(
+                    conn,
+                    &repo::accounts::NewAccount {
+                        email: &email,
+                        display_name: display_name.as_deref(),
+                        avatar_url: avatar_url.as_deref(),
+                        provider: Provider::Microsoft,
+                        auth_kind: AuthKind::Oauth2,
+                        mail_protocol: servers.mail_protocol,
+                        username: &email,
+                        jmap_url: "",
+                        jmap_account_id: None,
+                        incoming_host: servers.incoming_host,
+                        incoming_port: servers.incoming_port,
+                        smtp_host: servers.smtp_host,
+                        smtp_port: servers.smtp_port,
+                    },
+                    &AccountSettings::new(servers.connection()),
+                    repo::accounts::CREDENTIAL_SETUP_STATE,
+                )
+            })
+            .await?;
+
+        if let Err(error) = self
+            .tokens
+            .store_initial(
+                id,
+                outcome.access_token,
+                outcome.expires_in,
+                outcome.refresh_token,
+                outcome.client_id,
+                outcome.client_secret,
+            )
+            .await
+        {
+            self.rollback_incomplete_account_credentials(id).await;
+            return Err(error);
+        }
+
+        if let Err(error) = self
+            .db
+            .write(move |conn| repo::accounts::set_sync_state(conn, id, "idle"))
+            .await
+        {
+            self.rollback_incomplete_account_credentials(id).await;
+            return Err(error);
+        }
+
+        let cfg = self
+            .db
+            .read(move |conn| repo::accounts::get_config(conn, id))
+            .await?
+            .ok_or_else(|| CoreError::NotFound("account".into()))?;
+        self.spawn_actor(cfg).await;
+
+        self.db
+            .read(move |conn| repo::accounts::get(conn, id))
+            .await?
+            .ok_or_else(|| CoreError::NotFound("account".into()))
+    }
+
     /// Re-run the OAuth consent for an existing account whose refresh token was
     /// revoked/expired (state `needs_reauth`) and swap in fresh tokens in place.
     /// Unlike `start_oauth` this never inserts a row: it updates the existing
@@ -3282,6 +3505,9 @@ impl Core {
             .read(move |conn| repo::accounts::get(conn, account_id))
             .await?
             .ok_or_else(|| CoreError::NotFound("account".into()))?;
+        if account.mail_protocol == MailProtocol::OutlookGraph {
+            return Err(sync::graph::unsupported("Sign-in"));
+        }
         // Only OAuth mailboxes reauth through the browser; password/IMAP
         // accounts recover by re-entering credentials in the account editor.
         let google_scopes;
@@ -3961,7 +4187,10 @@ impl Core {
     ) -> Result<MailExport> {
         match self.account_protocol(account_id).await? {
             MailProtocol::Pop3 | MailProtocol::Local => {}
-            MailProtocol::Gmail | MailProtocol::Imap | MailProtocol::Jmap => {
+            MailProtocol::Gmail
+            | MailProtocol::Imap
+            | MailProtocol::Jmap
+            | MailProtocol::OutlookGraph => {
                 return Err(CoreError::Other(
                     "only POP3 accounts and mail kept on this device are here alone".into(),
                 ));
@@ -5594,6 +5823,7 @@ impl Core {
             None => None,
         };
         let folder_id = match protocol {
+            MailProtocol::OutlookGraph => return Err(sync::graph::unsupported("Creating folders")),
             MailProtocol::Gmail => {
                 let config = self.folder_account_config(account_id).await?;
                 if name.contains('/') {
@@ -5830,6 +6060,7 @@ impl Core {
         let old_name = folder.path.clone();
         let parent_prefix = old_name.rsplit_once(&delimiter).map(|(parent, _)| parent);
         match protocol {
+            MailProtocol::OutlookGraph => return Err(sync::graph::unsupported("Renaming folders")),
             MailProtocol::Gmail => {
                 let config = self.folder_account_config(account_id).await?;
                 let full_name = parent_prefix
@@ -5946,6 +6177,7 @@ impl Core {
             .await?;
         tree.sort_by_key(|candidate| std::cmp::Reverse(candidate.path.len()));
         match protocol {
+            MailProtocol::OutlookGraph => return Err(sync::graph::unsupported("Deleting folders")),
             MailProtocol::Gmail => {
                 let config = self.folder_account_config(account_id).await?;
                 for candidate in &tree {
@@ -7401,7 +7633,10 @@ impl Core {
                 // recipient lists must never cause a plaintext server upload.
                 let uploads_drafts = match mail_protocol {
                     MailProtocol::Gmail | MailProtocol::Jmap => true,
-                    MailProtocol::Imap | MailProtocol::Pop3 | MailProtocol::Local => false,
+                    MailProtocol::Imap
+                    | MailProtocol::OutlookGraph
+                    | MailProtocol::Pop3
+                    | MailProtocol::Local => false,
                 };
                 let sync_remote_account = if !security.enabled() && uploads_drafts {
                     tx.execute(
@@ -7743,7 +7978,10 @@ impl Core {
                         )?;
                         nudge_account = Some(row.0);
                     }
-                    MailProtocol::Imap | MailProtocol::Pop3 | MailProtocol::Local => {
+                    MailProtocol::Imap
+                    | MailProtocol::OutlookGraph
+                    | MailProtocol::Pop3
+                    | MailProtocol::Local => {
                         // Purely local drafts have no remote copy to preserve.
                         staged_paths = repo::messages::take_draft_attachment_paths(conn, draft_id)?;
                         repo::messages::delete(conn, draft_id)?;
@@ -8063,6 +8301,7 @@ impl Core {
             | MailProtocol::Gmail
             | MailProtocol::Imap
             | MailProtocol::Jmap
+            | MailProtocol::OutlookGraph
             | MailProtocol::Local => {
                 return Err(error);
             }
@@ -8141,16 +8380,14 @@ impl Core {
             .await?
             .ok_or_else(|| CoreError::NotFound("message".into()))?;
 
-        // Prefer the legacy raw cache when it is healthy. If its file was
-        // removed/corrupted but this row also has an IMAP section, safely fall
-        // through to the remote section instead of making the attachment
-        // permanently inaccessible because of a stale `raw_path`.
+        // Prefer the raw cache. IMAP sections and Graph MIME downloads can
+        // recover the part if the cached file is missing or damaged.
         let legacy = match (
             row.raw_path.as_ref().filter(|_| jmap_blob_id.is_none()),
             part_id.as_deref(),
         ) {
             (Some(raw_path), Some(part_id)) => {
-                match self
+                let cached = self
                     .read_original(
                         row.account_id,
                         message_id,
@@ -8159,13 +8396,11 @@ impl Core {
                         "cached message",
                     )
                     .await
-                {
-                    Ok(raw) => match crate::mime::extract_attachment(&raw, part_id) {
-                        Ok(value) => Some(value),
-                        Err(error) if imap_section.is_none() => return Err(error),
-                        Err(_) => None,
-                    },
-                    Err(error) if imap_section.is_none() => return Err(error),
+                    .and_then(|raw| crate::mime::extract_attachment(&raw, part_id));
+                match cached {
+                    Ok(value) => Some(value),
+                    Err(error) if imap_section.is_none()
+                        && self.account_protocol(row.account_id).await? != MailProtocol::OutlookGraph => return Err(error),
                     Err(_) => None,
                 }
             }
@@ -9747,19 +9982,19 @@ impl Core {
             // in the browser, then mint the Graph token again.
             Err(CoreError::NeedsReauth) => {
                 credentials::check_available_async(self.credentials.clone()).await?;
-                let outcome = tokio::select! {
-                    r = oauth::flow::authorize_with_broker(
+                tokio::select! {
+                    r = self.tokens.consent_extra_scopes(
+                        account_id,
                         Provider::Microsoft,
                         scopes,
-                        Some(&account.email),
-                        self.oauth_redirects.clone(),
+                        &account.email,
                         open_url,
                     ) => r?,
                     _ = self.oauth_cancel.notified() => {
                         return Err(CoreError::Auth("sign-in cancelled".into()));
                     }
                 };
-                self.store_sign_in(&account, outcome).await?;
+                self.share_fresh_sign_in(account_id).await;
                 self.tokens
                     .access_token_for_scope(account_id, Provider::Microsoft, &scope)
                     .await

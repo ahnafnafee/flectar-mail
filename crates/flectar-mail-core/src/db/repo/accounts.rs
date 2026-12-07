@@ -184,12 +184,11 @@ pub fn insert_with_sync_state(
     sync_state: &str,
 ) -> Result<i64> {
     let settings_json = serde_json::to_string(settings)?;
-    // JMAP advertises top-level mailbox rights during discovery; until then
-    // the UI must not offer a mutation the server may reject. Other
-    // protocols validate the operation when it is attempted.
+    // JMAP advertises top-level mailbox rights during discovery. Outlook
+    // Graph has no folder mutations yet.
     let can_create_top_level_mailbox = match a.mail_protocol {
         MailProtocol::Gmail | MailProtocol::Imap | MailProtocol::Pop3 => true,
-        MailProtocol::Jmap => false,
+        MailProtocol::Jmap | MailProtocol::OutlookGraph => false,
         MailProtocol::Local => {
             return Err(crate::error::CoreError::Other(
                 "mail kept on this device has no account settings".into(),
@@ -235,7 +234,10 @@ pub fn insert_with_sync_state(
     match a.mail_protocol {
         MailProtocol::Pop3 => super::pop3::create_account_state(conn, account_id)?,
         // Folders come from the server.
-        MailProtocol::Gmail | MailProtocol::Imap | MailProtocol::Jmap => {}
+        MailProtocol::Gmail
+        | MailProtocol::Imap
+        | MailProtocol::Jmap
+        | MailProtocol::OutlookGraph => {}
         MailProtocol::Local => unreachable!("refused above"),
     }
     Ok(account_id)

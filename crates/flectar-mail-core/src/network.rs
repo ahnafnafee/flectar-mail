@@ -370,6 +370,7 @@ fn incoming_server(config: &AccountConfig) -> Option<(&'static str, String, u16)
             ))
         }
         MailProtocol::Gmail => Some(("https", "gmail.googleapis.com".into(), 443)),
+        MailProtocol::OutlookGraph => Some(("https", "graph.microsoft.com".into(), 443)),
         MailProtocol::Local => None,
     }
 }

@@ -5465,6 +5465,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             }
             if update.finishes_oauth {
                 app.set_oauth_in_progress(false);
+                app.set_oauth_oob_pending(false);
+                app.set_oauth_oob_submitting(false);
+                app.set_oauth_oob_error("".into());
                 app.set_oauth_authorization_url("".into());
                 app.set_oauth_browser_error(false);
             }
@@ -7096,6 +7099,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         },
                     )
                 }
+                MailProtocol::OutlookGraph => {
+                    app.set_sync_status(UiMessage::plain(
+                        "Use Microsoft 365 (Outlook Graph) sign-in to connect this account.",
+                    ));
+                    return;
+                }
                 MailProtocol::Gmail | MailProtocol::Local => {
                     unsupported();
                     return;
@@ -7194,6 +7203,48 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             app.set_sync_status(UiMessage::plain(
                 "Another browser authorization is already in progress; finish it or choose Cancel.",
             ));
+            return;
+        }
+        if provider.as_str() == "outlookGraph" {
+            let Some(core) = state_for_oauth.borrow().core.clone() else {
+                app.set_sync_status(UiMessage::plain(
+                    "Local mail data is unavailable. Retry startup.",
+                ));
+                return;
+            };
+            app.set_oauth_authorization_url("".into());
+            app.set_oauth_browser_error(false);
+            app.set_oauth_oob_error("".into());
+            app.set_oauth_oob_submitting(false);
+            app.set_oauth_oob_pending(true);
+            app.set_oauth_in_progress(true);
+            app.set_sync_status(UiMessage::plain("Sign in, copy the code, paste it here"));
+            let updates = ui_task_tx_for_oauth.clone();
+            let browser_app = app.as_weak();
+            let opener = opener_for_oauth.clone();
+            runtime_for_oauth.spawn(async move {
+                if let Err(error) = core
+                    .start_outlook_graph_oob(None, move |url| {
+                        oauth_browser::begin(browser_app.clone(), url, opener.clone())
+                    })
+                    .await
+                {
+                    let _ = updates
+                        .send(UiTaskUpdate {
+                            message: UiMessage::detail("OAuth failed: {}", error),
+                            accounts: None,
+                            calendar_connections: None,
+                            carddav_connections: None,
+                            calendar_error: None,
+                            account_removal: None,
+                            clear_account_form: false,
+                            finishes_account_setup: false,
+                            finishes_oauth: true,
+                            close_to_tray: None,
+                        })
+                        .await;
+                }
+            });
             return;
         }
         let provider = match Provider::parse(provider.as_str()) {
@@ -7302,8 +7353,44 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let browser_app = app.as_weak();
         let opener = opener_for_reauth.clone();
         runtime_for_reauth.spawn(async move {
+            let id = i64::from(account_id);
+            if matches!(core.is_outlook_graph_account(id).await, Ok(true)) {
+                let ui_app = browser_app.clone();
+                let _ = ui_app.upgrade_in_event_loop(|app| {
+                    if app.get_oauth_in_progress() {
+                        app.set_oauth_oob_error("".into());
+                        app.set_oauth_oob_submitting(false);
+                        app.set_oauth_oob_pending(true);
+                        app.set_sync_status(UiMessage::plain(
+                            "Sign in, copy the code, paste it here",
+                        ));
+                    }
+                });
+                if let Err(error) = core
+                    .start_outlook_graph_oob(Some(id), move |url| {
+                        oauth_browser::begin(browser_app.clone(), url, opener.clone())
+                    })
+                    .await
+                {
+                    let _ = updates
+                        .send(UiTaskUpdate {
+                            message: UiMessage::detail("Reconnection failed: {}", error),
+                            accounts: None,
+                            calendar_connections: None,
+                            carddav_connections: None,
+                            calendar_error: None,
+                            account_removal: None,
+                            clear_account_form: false,
+                            finishes_account_setup: false,
+                            finishes_oauth: true,
+                            close_to_tray: None,
+                        })
+                        .await;
+                }
+                return;
+            }
             let result = core
-                .reauth_account(i64::from(account_id), move |url| {
+                .reauth_account(id, move |url| {
                     oauth_browser::begin(browser_app.clone(), url, opener.clone())
                 })
                 .await;
@@ -7344,6 +7431,66 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     });
 
     let app_weak = app.as_weak();
+    let state_for_oob_finish = Rc::clone(&state);
+    let runtime_for_oob_finish = runtime.clone();
+    let ui_task_tx_for_oob_finish = ui_task_tx.clone();
+    app.on_submit_oauth_oob_code(move |code| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        if !app.get_oauth_in_progress()
+            || !app.get_oauth_oob_pending()
+            || app.get_oauth_oob_submitting()
+        {
+            return;
+        }
+        let Some(core) = state_for_oob_finish.borrow().core.clone() else {
+            app.set_oauth_oob_error("Local mail data is unavailable. Retry startup.".into());
+            return;
+        };
+        app.set_oauth_oob_error("".into());
+        app.set_oauth_oob_submitting(true);
+        app.set_sync_status(UiMessage::plain("Finishing sign-in…"));
+        let code = code.to_string();
+        let updates = ui_task_tx_for_oob_finish.clone();
+        let ui_app = app.as_weak();
+        runtime_for_oob_finish.spawn(async move {
+            match core.finish_outlook_graph_oob(&code).await {
+                Ok(account) => {
+                    let accounts = core.load_account_snapshot().await.ok();
+                    let _ = updates
+                        .send(UiTaskUpdate {
+                            message: UiMessage::detail(
+                                "Connected {}. Initial sync is running in the background.",
+                                account.email,
+                            ),
+                            accounts,
+                            calendar_connections: core.load_calendar_connections().await.ok(),
+                            carddav_connections: core.load_carddav_connections().await.ok(),
+                            calendar_error: None,
+                            account_removal: None,
+                            clear_account_form: false,
+                            finishes_account_setup: false,
+                            finishes_oauth: true,
+                            close_to_tray: None,
+                        })
+                        .await;
+                }
+                Err(error) => {
+                    let message = error.to_string();
+                    let _ = ui_app.upgrade_in_event_loop(move |app| {
+                        app.set_oauth_oob_submitting(false);
+                        if app.get_oauth_in_progress() && app.get_oauth_oob_pending() {
+                            app.set_oauth_oob_error(message.clone().into());
+                            app.set_sync_status(UiMessage::detail("OAuth failed: {}", message));
+                        }
+                    });
+                }
+            }
+        });
+    });
+
+    let app_weak = app.as_weak();
     let state_for_oauth_cancel = Rc::clone(&state);
     app.on_cancel_oauth(move || {
         let Some(app) = app_weak.upgrade() else {
@@ -7351,7 +7498,17 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         };
         if let Some(core) = state_for_oauth_cancel.borrow().core.as_ref() {
             core.cancel_oauth();
-            app.set_sync_status(UiMessage::plain("Cancelling browser sign-in…"));
+            if app.get_oauth_oob_pending() {
+                app.set_oauth_in_progress(false);
+                app.set_oauth_oob_pending(false);
+                app.set_oauth_oob_submitting(false);
+                app.set_oauth_oob_error("".into());
+                app.set_oauth_authorization_url("".into());
+                app.set_oauth_browser_error(false);
+                app.set_sync_status(UiMessage::plain("Sign-in cancelled."));
+            } else {
+                app.set_sync_status(UiMessage::plain("Cancelling browser sign-in…"));
+            }
         }
     });
 

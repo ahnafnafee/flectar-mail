@@ -120,6 +120,7 @@ impl crate::Core {
                 uploader: Box::new(sync::gmail::Uploader::new(self.sync_ctx(), config.clone())?),
                 insert: false,
             },
+            MailProtocol::OutlookGraph => return Err(sync::graph::unsupported("Importing mail")),
             MailProtocol::Pop3 | MailProtocol::Local => {
                 return Err(CoreError::Other(
                     "mail kept on this device is not uploaded".into(),
@@ -290,6 +291,9 @@ impl crate::Core {
                         )?),
                         insert: true,
                     },
+                    MailProtocol::OutlookGraph => {
+                        return Err(sync::graph::unsupported("Uploading messages"));
+                    }
                     MailProtocol::Pop3 | MailProtocol::Local => {
                         return Err(CoreError::Other(
                             "mail kept on this device is not uploaded".into(),

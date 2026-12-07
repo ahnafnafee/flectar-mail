@@ -53,6 +53,9 @@ pub enum MailProtocol {
     Imap,
     /// RFC 8620/8621 JMAP Mail and EmailSubmission.
     Jmap,
+    /// Microsoft 365 mail through the Microsoft Graph API.
+    #[serde(rename = "outlookGraph")]
+    OutlookGraph,
     /// POP3 download into folders that exist only on this device, with SMTP
     /// submission.
     Pop3,
@@ -68,6 +71,7 @@ impl MailProtocol {
             Self::Gmail => "gmail",
             Self::Imap => "imap",
             Self::Jmap => "jmap",
+            Self::OutlookGraph => "outlookGraph",
             Self::Pop3 => "pop3",
             Self::Local => "local",
         }
@@ -78,6 +82,7 @@ impl MailProtocol {
             "gmail" => Some(Self::Gmail),
             "imap" => Some(Self::Imap),
             "jmap" => Some(Self::Jmap),
+            "outlookGraph" => Some(Self::OutlookGraph),
             "pop3" => Some(Self::Pop3),
             "local" => Some(Self::Local),
             _ => None,
@@ -90,7 +95,7 @@ impl MailProtocol {
     pub const fn has_multi_mailbox_messages(self) -> bool {
         match self {
             Self::Gmail | Self::Jmap => true,
-            Self::Imap | Self::Pop3 | Self::Local => false,
+            Self::Imap | Self::OutlookGraph | Self::Pop3 | Self::Local => false,
         }
     }
 }
@@ -1104,7 +1109,7 @@ impl AccountConfig {
     pub fn sends_mail(&self) -> bool {
         match self.mail_protocol {
             MailProtocol::Imap | MailProtocol::Pop3 => !self.smtp_host.is_empty(),
-            MailProtocol::Gmail | MailProtocol::Jmap => true,
+            MailProtocol::Gmail | MailProtocol::Jmap | MailProtocol::OutlookGraph => true,
             MailProtocol::Local => false,
         }
     }
@@ -4542,13 +4547,29 @@ mod tests {
             MailProtocol::Gmail,
             MailProtocol::Imap,
             MailProtocol::Jmap,
+            MailProtocol::OutlookGraph,
             MailProtocol::Pop3,
             MailProtocol::Local,
         ] {
             assert_eq!(MailProtocol::parse(protocol.as_str()), Some(protocol));
+            assert_eq!(serde_json::to_value(protocol).unwrap(), protocol.as_str());
+            assert_eq!(
+                serde_json::from_value::<MailProtocol>(serde_json::json!(protocol.as_str()))
+                    .unwrap(),
+                protocol
+            );
         }
         assert_eq!(MailProtocol::parse("future"), None);
         assert_eq!(MailProtocol::parse("JMAP"), None);
+    }
+
+    #[test]
+    fn outlook_graph_sends_without_smtp_settings() {
+        let conn = crate::db::testutil::conn();
+        let config = crate::db::testutil::outlook_graph_account(&conn);
+        assert_eq!(config.mail_protocol, MailProtocol::OutlookGraph);
+        assert!(config.smtp_host.is_empty());
+        assert!(config.sends_mail());
     }
 
     #[test]

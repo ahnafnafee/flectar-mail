@@ -78,6 +78,13 @@ impl crate::Core {
                 let tx = conn.transaction()?;
                 let folder = repo::folders::get(&tx, folder_id)?
                     .ok_or_else(|| CoreError::NotFound(format!("folder {folder_id}")))?;
+                if repo::accounts::protocol(&tx, folder.account_id)?
+                    == Some(MailProtocol::OutlookGraph)
+                {
+                    return Err(sync::graph::unsupported(
+                        "Transferring mail to this account",
+                    ));
+                }
                 if !folder.selectable {
                     return Err(CoreError::Other(format!(
                         "{} is a folder for other folders",
@@ -88,6 +95,12 @@ impl crate::Core {
                 for mut source in transfer_sources(&tx, &target)? {
                     if source.source_account_id == folder.account_id {
                         continue;
+                    }
+                    if is_move
+                        && repo::accounts::protocol(&tx, source.source_account_id)?
+                            == Some(MailProtocol::OutlookGraph)
+                    {
+                        return Err(sync::graph::unsupported("Moving mail from this account"));
                     }
                     source.target_folder_id = folder_id;
                     source.is_move = is_move;
@@ -379,6 +392,9 @@ impl crate::Core {
                 MailProtocol::Imap => self.fetch_from_imap(run, source).await?,
                 MailProtocol::Jmap => self.fetch_from_jmap(run, source).await?,
                 MailProtocol::Gmail => self.fetch_from_gmail(run, source).await?,
+                MailProtocol::OutlookGraph => {
+                    return Err(sync::graph::unsupported("Fetching original messages"));
+                }
                 MailProtocol::Pop3 | MailProtocol::Local => {
                     return Err(CoreError::NotFound("the message's original".into()));
                 }
@@ -537,7 +553,10 @@ impl crate::Core {
                     transfer.received_at,
                 )
                 .await?),
-            MailProtocol::Imap | MailProtocol::Jmap | MailProtocol::Gmail => {
+            MailProtocol::Imap
+            | MailProtocol::Jmap
+            | MailProtocol::Gmail
+            | MailProtocol::OutlookGraph => {
                 match self
                     .upload_to_folder(
                         &mut run.uploads,
@@ -653,6 +672,9 @@ impl crate::Core {
             }
             MailProtocol::Pop3 | MailProtocol::Local => {
                 sync::finish_permanent_delete(&self.sync_ctx(), Some(message_id)).await
+            }
+            MailProtocol::OutlookGraph => {
+                Err(sync::graph::unsupported("Removing transferred mail"))
             }
         }
     }

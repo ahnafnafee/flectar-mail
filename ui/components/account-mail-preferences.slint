@@ -318,6 +318,7 @@ component ActionButton inherits HorizontalLayout {
 // other value, such as the card's own settings under General.
 export component AccountMailSection inherits VerticalLayout {
     in property <string> section;
+    in property <string> mail-protocol;
     in property <bool> compact: false;
     // Whether AccountMailPreferences holds the card's account yet.
     in property <bool> loaded;
@@ -431,7 +432,16 @@ export component AccountMailSection inherits VerticalLayout {
                     min-height: self.preferred-height; vertical-stretch: 0; color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap;
                     text: @tr("No matching addresses");
                 }
-                if AccountMailPreferences.sender-identity-policy == "never" && !AccountMailPreferences.sender-form-provider : Text { min-height: self.preferred-height; vertical-stretch: 0; text: @tr("Gmail decides which addresses you can send from. Add an address in Gmail settings under Accounts › Send mail as, then refresh sender identities."); color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap; }
+                if AccountMailPreferences.sender-identity-policy == "never" && !AccountMailPreferences.sender-form-provider : Text {
+                    min-height: self.preferred-height;
+                    vertical-stretch: 0;
+                    text: root.mail-protocol == "outlookGraph"
+                        ? @tr("This account uses its primary Microsoft 365 address.")
+                        : @tr("Gmail decides which addresses you can send from. Add an address in Gmail settings under Accounts › Send mail as, then refresh sender identities.");
+                    color: root.description-color;
+                    font-size: TypeScale.caption;
+                    wrap: word-wrap;
+                }
                 if AccountMailPreferences.sender-identity-policy != "never" || AccountMailPreferences.sender-form-provider : VerticalLayout {
                     spacing: 8px;
                     Text {

@@ -460,6 +460,7 @@ fn destination_name(destinations: &[Option<MailAccount>], index: usize, device: 
         MailProtocol::Imap => "IMAP",
         MailProtocol::Jmap => "JMAP",
         MailProtocol::Gmail => "Gmail",
+        MailProtocol::OutlookGraph => "Microsoft 365 (Outlook Graph)",
         MailProtocol::Pop3 => "POP3",
         MailProtocol::Local => "",
     };

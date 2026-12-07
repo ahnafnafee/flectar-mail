@@ -101,6 +101,8 @@ const MIGRATIONS: &[Migration] = &[
         "migrations/079_gmail_label_list_visibility.sql"
     )),
     Migration::Plain(include_str!("migrations/080_server_rule_mirrors.sql")),
+    Migration::TableRebuild(include_str!("migrations/081_outlook_graph.sql")),
+    Migration::Plain(include_str!("migrations/082_outlook_graph_sync.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -1544,6 +1546,54 @@ mod tests {
                 (table, count)
             })
             .collect()
+    }
+
+    #[test]
+    fn outlook_graph_upgrade_keeps_existing_accounts_and_dependents() {
+        let mut conn = staged(80);
+        seed_mail_graph(&conn);
+        conn.execute(
+            "UPDATE accounts SET name = 'Work', caught_up_at = 100, sync_retry_at = 200,
+             jmap_max_delayed_send = 300 WHERE id = 1",
+            [],
+        )
+        .unwrap();
+        let account_fields = |conn: &Connection| {
+            conn.query_row(
+                "SELECT name, caught_up_at, sync_retry_at, jmap_max_delayed_send, sync_id
+                 FROM accounts WHERE id = 1",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, i64>(3)?,
+                        row.get::<_, String>(4)?,
+                    ))
+                },
+            )
+            .unwrap()
+        };
+        let existing = account_fields(&conn);
+        let dependents = account_dependents(&conn);
+
+        run(&mut conn).unwrap();
+
+        assert_eq!(account_fields(&conn), existing);
+        assert_eq!(account_dependents(&conn), dependents);
+        assert_eq!(foreign_key_violations(&conn).unwrap(), 0);
+        let graph = crate::db::testutil::outlook_graph_account(&conn);
+        let inserted: (String, bool, bool) = conn
+            .query_row(
+                "SELECT mail_protocol, sync_id IS NOT NULL,
+                        EXISTS (SELECT 1 FROM contact_learning_state WHERE account_id = accounts.id)
+                 FROM accounts WHERE id = ?1",
+                [graph.id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(inserted, ("outlookGraph".into(), true, true));
     }
 
     #[test]

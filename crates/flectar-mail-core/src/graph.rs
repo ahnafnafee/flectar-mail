@@ -114,7 +114,7 @@ async fn request_raw(
 
 /// Microsoft Graph throttles with 429, and sometimes 503 or 509, naming the
 /// wait in Retry-After. A 503 without a wait is any other server error.
-fn throttled(
+pub(crate) fn throttled(
     status: u16,
     retry_after: Option<std::time::Duration>,
     body: &str,
@@ -154,7 +154,7 @@ async fn request_json(
 /// A request that never got an answer. Unreachable is offline, as for the
 /// other calendar servers, so calendar sync and its queued changes wait for
 /// the network instead of failing.
-fn send_error(error: reqwest::Error) -> CoreError {
+pub(crate) fn send_error(error: reqwest::Error) -> CoreError {
     if error.is_connect() || error.is_timeout() {
         CoreError::Offline
     } else {
@@ -162,7 +162,7 @@ fn send_error(error: reqwest::Error) -> CoreError {
     }
 }
 
-fn validated_graph_url(path_or_url: &str) -> Result<url::Url> {
+pub(crate) fn validated_graph_url(path_or_url: &str) -> Result<url::Url> {
     if path_or_url.len() > MAX_GRAPH_PAGINATION_URL_BYTES {
         return Err(CoreError::Network(
             "Microsoft Graph returned an oversized pagination URL".into(),
@@ -192,7 +192,7 @@ fn validated_graph_url(path_or_url: &str) -> Result<url::Url> {
     Ok(url)
 }
 
-fn graph_resource_url(segments: &[&str]) -> Result<url::Url> {
+pub(crate) fn graph_resource_url(segments: &[&str]) -> Result<url::Url> {
     let mut url = url::Url::parse(GRAPH_BASE)
         .map_err(|error| CoreError::Other(format!("invalid built-in Graph URL: {error}")))?;
     {

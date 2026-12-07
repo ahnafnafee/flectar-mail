@@ -28,6 +28,28 @@ pub const MS_MAILBOX_SETTINGS_SCOPE: &str = "https://graph.microsoft.com/Mailbox
 /// rules can file mail into them (#238). It needs no admin consent and works
 /// for personal accounts.
 pub const MS_MAIL_READ_BASIC_SCOPE: &str = "https://graph.microsoft.com/Mail.ReadBasic";
+/// Reading Microsoft mail through Graph.
+pub const MS_MAIL_READ_SCOPE: &str = "https://graph.microsoft.com/Mail.Read";
+/// Sending Microsoft mail through Graph.
+pub const MS_MAIL_SEND_SCOPE: &str = "https://graph.microsoft.com/Mail.Send";
+/// Resource-default Microsoft Graph scope used with the Outlook Graph OOB flow.
+pub const MS_GRAPH_DEFAULT_SCOPE: &str = "https://graph.microsoft.com/.default";
+/// Built-in default OAuth client ID for Microsoft 365 (Outlook Graph) OOB sign-in.
+///
+/// This constant is a value, not a hardcoded architectural requirement:
+/// `resolve_outlook_graph_credentials` checks an account's stored
+/// `OAuthCredentialBundle` first, then the Microsoft client ID configured in
+/// Settings (an overridden setting always wins, while an empty setting falls
+/// back to this default).
+///
+/// Product note: this value is Microsoft's first-party Office public client ID,
+/// which works with `urn:ietf:wg:oauth:2.0:oob` and `https://graph.microsoft.com/.default`
+/// on locked-down tenants without requiring tenant-admin approval or a consent
+/// prompt. Relying on a first-party client ID carries product/policy trade-offs
+/// compared to a dedicated app registration; the alternative product position
+/// (Flectar Mail's own Entra app registration plus tenant-admin approval)
+/// remains available by changing this constant alone.
+pub const OUTLOOK_GRAPH_DEFAULT_CLIENT_ID: &str = "d3590ed6-52b3-4102-aeff-aad2292ab01c";
 /// What putting rules in a Microsoft mailbox needs: its inbox rules live in
 /// its settings, and the folders they file mail into are looked up by name.
 pub const MS_RULES_SCOPES: [&str; 2] = [MS_MAILBOX_SETTINGS_SCOPE, MS_MAIL_READ_BASIC_SCOPE];
@@ -269,6 +291,27 @@ pub fn resolve_credentials(provider: Provider) -> Result<(String, Option<String>
     )))
 }
 
+/// Resolve the OAuth registration `(client_id, client_secret)` for an Outlook
+/// Graph OOB connect or reconnect in strict order:
+/// 1. The account's stored `OAuthCredentialBundle`, when one exists.
+/// 2. The Microsoft client ID configured in Settings, when non-empty.
+/// 3. `OUTLOOK_GRAPH_DEFAULT_CLIENT_ID` (public client, no secret).
+pub fn resolve_outlook_graph_credentials(
+    bundle_registration: Option<(&str, Option<&str>)>,
+) -> Result<(String, Option<String>)> {
+    if let Some((client_id, client_secret)) = bundle_registration {
+        return checked_credentials(Provider::Microsoft, client_id, client_secret);
+    }
+    if let Some(entry) = configured()
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&Provider::Microsoft)
+    {
+        return checked_credentials(Provider::Microsoft, &entry.0, entry.1.as_deref());
+    }
+    checked_credentials(Provider::Microsoft, OUTLOOK_GRAPH_DEFAULT_CLIENT_ID, None)
+}
+
 fn bundled_client_id_env(provider: Provider) -> &'static str {
     #[cfg(mobile)]
     return match provider {
@@ -285,8 +328,11 @@ fn bundled_client_id_env(provider: Provider) -> &'static str {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+
+    pub(in crate::oauth) static SETTINGS_TEST_LOCK: tokio::sync::Mutex<()> =
+        tokio::sync::Mutex::const_new(());
 
     #[test]
     fn rejects_nil_and_malformed_microsoft_app_ids() {
@@ -355,8 +401,9 @@ mod tests {
         );
     }
 
-    #[test]
-    fn resolve_uses_configured_values_and_clears() {
+    #[tokio::test]
+    async fn resolve_uses_configured_values_and_clears() {
+        let _settings = SETTINGS_TEST_LOCK.lock().await;
         // Explicit settings always win, including in a release build that has
         // an official registration compiled into it.
         set_configured(
@@ -367,6 +414,43 @@ mod tests {
         let (id, secret) = resolve_credentials(Provider::Microsoft).unwrap();
         assert_eq!(id, "11111111-2222-4333-8444-555555555555");
         assert_eq!(secret, None);
+
+        let result = super::super::flow::authorize(Provider::Microsoft, |url| {
+            let url = url::Url::parse(&url).unwrap();
+            let query: HashMap<_, _> = url.query_pairs().collect();
+            assert_eq!(query["client_id"], id);
+            assert_eq!(query["scope"], MICROSOFT.scopes.join(" "));
+            assert_eq!(query["prompt"], "select_account");
+            Err("test stopped before opening browser".into())
+        })
+        .await;
+        assert!(matches!(result, Err(CoreError::Auth(message)) if message ==
+            "could not open sign-in browser: test stopped before opening browser"));
+
+        let pinned_id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+        let result = super::super::flow::authorize_with_registration(
+            Provider::Microsoft,
+            pinned_id,
+            None,
+            &[MS_CALENDARS_SCOPE, "openid", MS_CALENDARS_SCOPE],
+            Some("account@example.com"),
+            |url| {
+                let url = url::Url::parse(&url).unwrap();
+                let query: HashMap<_, _> = url.query_pairs().collect();
+                assert_eq!(query["client_id"], pinned_id);
+                assert_eq!(query["login_hint"], "account@example.com");
+                assert_eq!(query["code_challenge_method"], "S256");
+                assert!(!query.contains_key("client_secret"));
+                assert_eq!(
+                    query["scope"],
+                    format!("{} {MS_CALENDARS_SCOPE}", MICROSOFT.scopes.join(" "))
+                );
+                Err("test stopped before opening browser".into())
+            },
+        )
+        .await;
+        assert!(matches!(result, Err(CoreError::Auth(message)) if message ==
+            "could not open sign-in browser: test stopped before opening browser"));
 
         set_configured(
             Provider::Microsoft,
@@ -404,5 +488,63 @@ mod tests {
     #[test]
     fn resolve_rejects_non_oauth_provider() {
         assert!(resolve_credentials(Provider::Generic).is_err());
+    }
+
+    #[tokio::test]
+    async fn outlook_graph_resolution_order_and_default_constant() {
+        assert_eq!(
+            OUTLOOK_GRAPH_DEFAULT_CLIENT_ID,
+            "d3590ed6-52b3-4102-aeff-aad2292ab01c"
+        );
+        let source = include_str!("providers.rs");
+        assert!(
+            source.contains("/// Built-in default OAuth client ID for Microsoft 365 (Outlook Graph)")
+                && source.contains("changing this constant alone"),
+            "OUTLOOK_GRAPH_DEFAULT_CLIENT_ID must carry its product-position doc comment"
+        );
+
+        let _settings = SETTINGS_TEST_LOCK.lock().await;
+        let bundle_id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+        let settings_id = "11111111-2222-4333-8444-555555555555";
+
+        // 1. Account bundle wins over Settings and built-in default.
+        set_configured(Provider::Microsoft, settings_id, "");
+        let (resolved, secret) =
+            resolve_outlook_graph_credentials(Some((bundle_id, Some("ignored")))).unwrap();
+        assert_eq!(resolved, bundle_id);
+        assert_eq!(secret, None);
+
+        // 2. Settings override wins over built-in default when no bundle exists.
+        let (resolved, secret) = resolve_outlook_graph_credentials(None).unwrap();
+        assert_eq!(resolved, settings_id);
+        assert_eq!(secret, None);
+
+        // 3. Empty setting falls back to the built-in default constant.
+        set_configured(Provider::Microsoft, "", "");
+        let (resolved, secret) = resolve_outlook_graph_credentials(None).unwrap();
+        assert_eq!(resolved, OUTLOOK_GRAPH_DEFAULT_CLIENT_ID);
+        assert_eq!(secret, None);
+
+        // Connect path calls the OOB entry with the resolved client ID and Graph /.default scope.
+        let mut opened = None;
+        let pending = super::super::flow::authorize_with_registration_oob(
+            Provider::Microsoft,
+            &resolved,
+            secret.as_deref(),
+            &[MS_GRAPH_DEFAULT_SCOPE],
+            None,
+            |url| {
+                opened = Some(url);
+                Ok(())
+            },
+        )
+        .await
+        .unwrap();
+        let parsed = url::Url::parse(&opened.unwrap()).unwrap();
+        let query: HashMap<_, _> = parsed.query_pairs().collect();
+        assert_eq!(query["redirect_uri"], super::super::flow::OAUTH_OOB_REDIRECT_URI);
+        assert_eq!(query["client_id"], OUTLOOK_GRAPH_DEFAULT_CLIENT_ID);
+        assert!(query["scope"].contains(MS_GRAPH_DEFAULT_SCOPE));
+        assert_eq!(pending.client_id, OUTLOOK_GRAPH_DEFAULT_CLIENT_ID);
     }
 }

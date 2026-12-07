@@ -40,3 +40,15 @@ pub const MICROSOFT: ProviderServers = ProviderServers {
     smtp_port: 587,
     smtp_security: ConnectionSecurity::Starttls,
 };
+
+/// Microsoft 365 (Outlook Graph) synchronizes and sends through Microsoft Graph.
+/// The Graph endpoint is recorded for schema completeness.
+pub const MICROSOFT_GRAPH: ProviderServers = ProviderServers {
+    mail_protocol: MailProtocol::OutlookGraph,
+    incoming_host: "graph.microsoft.com",
+    incoming_port: 443,
+    incoming_security: ConnectionSecurity::Tls,
+    smtp_host: "graph.microsoft.com",
+    smtp_port: 443,
+    smtp_security: ConnectionSecurity::Tls,
+};

@@ -1,6 +1,7 @@
 pub mod engine;
 pub mod folder_map;
 pub mod gmail;
+pub(crate) mod graph;
 pub(crate) mod ingest;
 pub(crate) mod local;
 pub mod pacing;
@@ -93,8 +94,10 @@ pub(crate) async fn is_local_only_draft(ctx: &SyncCtx, message_id: i64) -> Resul
                     )?;
                     Ok(!moved_from_server)
                 }
-                // Drafts never leave the device.
-                MailProtocol::Pop3 | MailProtocol::Local => Ok(!creating()?),
+                // These accounts have no remote draft uploads.
+                MailProtocol::OutlookGraph | MailProtocol::Pop3 | MailProtocol::Local => {
+                    Ok(!creating()?)
+                }
             }
         })
         .await

@@ -17,7 +17,7 @@ import { AgentAccessPage } from "../components/agent-access-page.slint";
 import { AppIconPicker } from "../components/app-icon-picker.slint";
 import { MessageColors } from "../message-colors.slint";
 import { MailAdvancedFields, MailPorts, MailSecurityFields } from "../components/mail-security-fields.slint";
-import { OAuthBrowserHelp } from "../components/oauth-browser-help.slint";
+import { OAuthBrowserHelp, OAuthOobPasteCode } from "../components/oauth-browser-help.slint";
 import { OAuthSetupDialog } from "oauth-setup-dialog.slint";
 import { HorizontalBox, ScrollView, VerticalBox } from "std-widgets.slint";
 import { AccountProblem, AccountRow, CalendarConnectionRow, MailProfileRow, ProfileMemberRow, StorageUsageRow } from "../models.slint";
@@ -558,9 +558,13 @@ export component SettingsDialog inherits Rectangle {
     private property <bool> keeps_smtp_password: false;
     in property <string> oauth_authorization_url;
     in property <bool> oauth_browser_error;
+    in property <bool> oauth_oob_pending: false;
+    in property <bool> oauth_oob_submitting: false;
+    in property <string> oauth_oob_error: "";
     callback retry_oauth_browser();
     callback copy_oauth_link();
     callback submit_oauth_redirect(string);
+    callback submit_oauth_oob_code(string);
     callback import_mail_certificate();
     in-out property <string> incoming_host: "";
     in-out property <string> incoming_port: "993";
@@ -3059,13 +3063,16 @@ export component SettingsDialog inherits Rectangle {
                                 }
                             }
                             Rectangle {
-                                height: root.compact ? (root.oauth_in_progress ? 260px : 208px) : (root.oauth_in_progress ? 152px : 92px);
+                                private property <length> graph-row-height: 56px;
+                                height: (root.compact ? (root.oauth_in_progress ? 260px : 208px) : (root.oauth_in_progress ? 152px : 92px)) + self.graph-row-height;
                                 background: root.surface;
                                 border-radius: LayoutMetrics.container-radius;
                                 border-width: 1px;
                                 border-color: root.border-subtle;
 
                                 if !root.compact : HorizontalBox {
+                                    y: 0px;
+                                    height: parent.height - parent.graph-row-height;
                                     padding: 20px;
                                     spacing: 10px;
                                     ProviderButton {
@@ -3114,6 +3121,8 @@ export component SettingsDialog inherits Rectangle {
                                     }
                                 }
                                 if root.compact : VerticalBox {
+                                    y: 0px;
+                                    height: parent.height - parent.graph-row-height;
                                     padding: 14px;
                                     spacing: 8px;
                                     ProviderButton { text: @tr("Add Gmail"); icon: @image-url("../icons/brand/gmail.svg"); enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving && root.google_oauth_available; tooltip-text: root.google_oauth_available ? "" : @tr("Add app keys in Sign-in settings to enable this provider."); foreground: root.body-text; muted: root.muted-text; surface: root.surface-raised; hover-surface: root.accent-soft; button-border: root.border-subtle; clicked => { root.start_oauth("gmail"); } }
@@ -3121,8 +3130,30 @@ export component SettingsDialog inherits Rectangle {
                                     ProviderButton { text: @tr("Add mail account"); icon: @image-url("../icons/lucide/outline/mail.svg"); colorize-icon: true; enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving; foreground: root.body-text; muted: root.muted-text; surface: root.surface-raised; hover-surface: root.accent-soft; button-border: root.border-subtle; clicked => { root.open_new_mail_account(); } }
                                     if root.oauth_in_progress : Button { height: LayoutMetrics.touch-target; text: @tr("Cancel sign-in"); clicked => { root.cancel_oauth(); } }
                                 }
+                                ProviderButton {
+                                    x: root.compact ? 14px : 20px;
+                                    y: parent.height - (root.compact ? 14px : 20px) - self.height;
+                                    width: parent.width - 2 * self.x;
+                                    text: @tr("Microsoft 365 (Outlook Graph)");
+                                    icon: @image-url("../icons/brand/outlook.svg");
+                                    enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving;
+                                    foreground: root.body-text;
+                                    muted: root.muted-text;
+                                    surface: root.surface-raised;
+                                    hover-surface: root.accent-soft;
+                                    button-border: root.border-subtle;
+                                    clicked => { root.start_oauth("outlookGraph"); }
+                                }
                             }
-                            if root.oauth_in_progress && root.oauth_authorization_url != "" : OAuthBrowserHelp {
+                            if root.oauth_in_progress && root.oauth_oob_pending : OAuthOobPasteCode {
+                                launch-failed: root.oauth_browser_error;
+                                submitting: root.oauth_oob_submitting;
+                                error-text: root.oauth_oob_error;
+                                retry => { root.retry_oauth_browser(); }
+                                copy-link => { root.copy_oauth_link(); }
+                                submit-code(code) => { root.submit_oauth_oob_code(code); }
+                            }
+                            if root.oauth_in_progress && !root.oauth_oob_pending && root.oauth_authorization_url != "" : OAuthBrowserHelp {
                                 launch-failed: root.oauth_browser_error;
                                 retry => { root.retry_oauth_browser(); }
                                 copy-link => { root.copy_oauth_link(); }
@@ -3304,7 +3335,7 @@ export component SettingsDialog inherits Rectangle {
                                             spacing: 2px;
                                             account-name := Text { height: max(19px, self.preferred-height); text: account.name; color: root.heading; font-size: TypeScale.body-large; font-weight: 700; overflow: elide; }
                                             account-email := Text { height: max(16px, self.preferred-height); text: account.email; color: root.secondary-text; font-size: TypeScale.caption; overflow: elide; }
-                                            account-state := Text { height: max(16px, self.preferred-height); text: account.status == "offline" ? @tr("Couldn't check mail · Retrying automatically") : account.status == "throttled" ? (account.resume_at == "" ? AccountStatusText.problem(AccountProblem.waiting) : @tr("two parts of a status line" => "{0} · {1}", AccountStatusText.problem(AccountProblem.waiting), AccountStatusText.checks-again(account.resume_day, account.resume_at))) : account.status == "needs_reauth" ? @tr("Sign-in required") : account.status == "syncing" ? @tr("Checking for new mail…") : account.status == "idle" ? (account.mail_protocol == "gmail" ? @tr("Connected · Gmail") : account.mail_protocol == "jmap" ? @tr("Connected · JMAP") : account.mail_protocol == "pop3" ? (account.receive_only ? (drop-target.unencrypted ? @tr("Connected without encryption · POP3") : @tr("Connected · POP3")) : drop-target.unencrypted ? @tr("Connected without encryption · POP3 + SMTP") : @tr("Connected · POP3 + SMTP")) : account.receive_only ? (drop-target.unencrypted ? @tr("Connected without encryption · IMAP") : @tr("Connected · IMAP")) : drop-target.unencrypted ? @tr("Connected without encryption · IMAP + SMTP") : @tr("Connected · IMAP + SMTP")) : @tr("Account status: {}", account.status); color: account.status == "needs_reauth" ? #c0392b : account.status == "idle" && drop-target.unencrypted ? AppTheme.destructive : root.faint-text; font-size: TypeScale.caption; overflow: elide; }
+                                            account-state := Text { height: max(16px, self.preferred-height); text: account.mail_protocol == "outlookGraph" ? @tr("Microsoft 365 (Outlook Graph)") : account.status == "offline" ? @tr("Couldn't check mail · Retrying automatically") : account.status == "throttled" ? (account.resume_at == "" ? AccountStatusText.problem(AccountProblem.waiting) : @tr("two parts of a status line" => "{0} · {1}", AccountStatusText.problem(AccountProblem.waiting), AccountStatusText.checks-again(account.resume_day, account.resume_at))) : account.status == "needs_reauth" ? @tr("Sign-in required") : account.status == "syncing" ? @tr("Checking for new mail…") : account.status == "idle" ? (account.mail_protocol == "gmail" ? @tr("Connected · Gmail") : account.mail_protocol == "jmap" ? @tr("Connected · JMAP") : account.mail_protocol == "pop3" ? (account.receive_only ? (drop-target.unencrypted ? @tr("Connected without encryption · POP3") : @tr("Connected · POP3")) : drop-target.unencrypted ? @tr("Connected without encryption · POP3 + SMTP") : @tr("Connected · POP3 + SMTP")) : account.receive_only ? (drop-target.unencrypted ? @tr("Connected without encryption · IMAP") : @tr("Connected · IMAP")) : drop-target.unencrypted ? @tr("Connected without encryption · IMAP + SMTP") : @tr("Connected · IMAP + SMTP")) : @tr("Account status: {}", account.status); color: account.status == "needs_reauth" ? #c0392b : account.status == "idle" && drop-target.unencrypted ? AppTheme.destructive : root.faint-text; font-size: TypeScale.caption; overflow: elide; }
                                             if account.checked_at != "" : Text { height: max(16px, self.preferred-height); text: AccountStatusText.last-checked(account.checked_day, account.checked_at); color: root.faint-text; font-size: TypeScale.caption; overflow: elide; }
                                         }
                                         // Same-sized ghost buttons, the opening one last. On a phone
@@ -3395,6 +3426,7 @@ export component SettingsDialog inherits Rectangle {
                                             y: drop-target.tabs-end + (root.compact ? 10px : 12px);
                                             width: parent.width - self.x - 8px;
                                             height: self.preferred-height;
+                                            mail-protocol: account.mail_protocol;
                                             section: !drop-target.mail-settings-shown ? ""
                                                 : root.account-tab == 1 ? "signatures"
                                                 : root.account-tab == 2 ? "composing"

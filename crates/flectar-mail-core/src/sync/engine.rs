@@ -174,8 +174,8 @@ pub struct AccountHandle {
     /// Separate channel + connection for on-demand body reads so opening a
     /// message never waits behind a long bulk-sync cycle on the main actor.
     body_tx: mpsc::Sender<PriorityFetchCmd>,
-    /// Coalesced wake-up for the dedicated SMTP submission worker. Gmail and
-    /// JMAP own their native send queues and therefore leave this unset.
+    /// Coalesced wake-up for the dedicated SMTP submission worker. API
+    /// protocols own their native send queues and leave this unset.
     send_tx: Option<mpsc::Sender<()>>,
     /// Set for accounts whose mail exists only on this device (POP3), where a
     /// message's original file can only be downloaded again from the server.
@@ -411,6 +411,44 @@ mod account_handle_tests {
     use super::*;
 
     #[tokio::test]
+    async fn outlook_graph_spawns_one_worker_without_an_smtp_queue() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = Paths::for_tests(directory.path());
+        let credentials = Arc::new(
+            crate::accounts::credentials::DevelopmentFileCredentialStore::new(
+                directory.path().join("credentials.json"),
+            ),
+        );
+        let core = crate::Core::start_mail_ui_with_credentials(paths, credentials)
+            .await
+            .unwrap();
+        let config = core
+            .db
+            .write(|conn| Ok(crate::db::testutil::outlook_graph_account(conn)))
+            .await
+            .unwrap();
+        crate::validate_portable_account(&(&config).into()).unwrap();
+
+        let account_id = config.id;
+        let handle = spawn_account(core.sync_ctx(), config);
+        assert_eq!(handle.account_id, account_id);
+        assert_eq!(handle.tasks.len(), 1);
+        assert!(handle.send_tx.is_none());
+
+        let (complete, finished) = oneshot::channel();
+        assert!(handle.send(SyncCmd::SyncNow {
+            complete: Some(complete)
+        }));
+        let error = finished.await.unwrap().unwrap_err();
+        // The real actor, not the stub: an Outlook Graph account that has
+        // never completed an oob connect stores no registration, so its
+        // first sync fails on the missing registration rather than on a
+        // capability gap.
+        assert!(error.contains("no stored credential"), "{error}");
+        handle.abort();
+    }
+
+    #[tokio::test]
     async fn action_nudge_wakes_sync_and_smtp_workers() {
         let (tx, mut rx) = mpsc::channel(1);
         let (body_tx, _body_rx) = mpsc::channel(1);
@@ -480,6 +518,11 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
                 joins.push(rules);
                 (joins, None, None)
             }
+            MailProtocol::OutlookGraph => (
+                crate::sync::graph::spawn(ctx, config, rx, body_rx, settings_rx),
+                None,
+                None,
+            ),
             MailProtocol::Jmap => (
                 crate::jmap::sync::spawn(
                     ctx,
@@ -1843,8 +1886,9 @@ pub async fn status_for_account(db: &Db, account_id: i64) -> Result<SyncStatus> 
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )?,
             // POP3 downloads whole messages in its foreground sync, and
-            // imported mail has nothing to download.
-            MailProtocol::Pop3 | MailProtocol::Local => (0, 0),
+            // imported mail has nothing to download. Outlook Graph has no
+            // history worker yet.
+            MailProtocol::OutlookGraph | MailProtocol::Pop3 | MailProtocol::Local => (0, 0),
         };
         let header_failed: i64 = conn.query_row(
             "SELECT COUNT(*)

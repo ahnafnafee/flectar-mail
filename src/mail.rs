@@ -3594,6 +3594,34 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    pub async fn is_outlook_graph_account(&self, account_id: i64) -> Result<bool, String> {
+        self.core
+            .is_outlook_graph_account(account_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub async fn start_outlook_graph_oob<F>(
+        &self,
+        account_id: Option<i64>,
+        open_url: F,
+    ) -> Result<flectar_mail_core::oauth::flow::PendingOobAuth, String>
+    where
+        F: FnOnce(String) -> Result<(), String> + Send + 'static,
+    {
+        self.core
+            .start_outlook_graph_oob(account_id, open_url)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub async fn finish_outlook_graph_oob(&self, code: &str) -> Result<Account, String> {
+        self.core
+            .finish_outlook_graph_oob(code)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     pub async fn save_draft(&self, args: SaveDraftArgs) -> Result<i64, String> {
         self.core
             .save_draft(args)

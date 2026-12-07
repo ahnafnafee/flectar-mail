@@ -10,6 +10,7 @@ use crate::accounts::credentials::{self, CredentialStoreHandle, Slot};
 use crate::error::{CoreError, Result};
 use crate::models::Provider;
 use crate::net::proxy::{Owner, SharedClient};
+use crate::oauth::flow::{OAuthOutcome, authorize_with_registration_and_broker};
 use crate::oauth::providers::for_provider;
 use crate::oauth::redirect::OAuthRedirectBrokerHandle;
 use base64::Engine;
@@ -27,8 +28,8 @@ struct CachedToken {
 pub struct TokenProvider {
     cache: Arc<Mutex<HashMap<i64, CachedToken>>>,
     /// OAuth providers can rotate refresh tokens. Serialize refresh-token
-    /// grants per account so a mail refresh and a Microsoft Graph refresh can
-    /// never race and persist different generations. Accounts remain fully
+    /// grants and consent per account so they cannot race and persist
+    /// different generations. Accounts remain fully
     /// independent, so one throttled tenant cannot block every mailbox.
     refresh_locks: Arc<Mutex<HashMap<i64, Arc<Mutex<()>>>>>,
     credentials: CredentialStoreHandle,
@@ -176,6 +177,20 @@ impl TokenProvider {
         self.refresh_locks.lock().await.remove(&account_id);
     }
 
+    /// Return the stored `(client_id, client_secret)` from an account's
+    /// `OAuthCredentialBundle`, or `Ok(None)` when the account has no stored
+    /// OAuth bundle yet.
+    pub async fn stored_registration(
+        &self,
+        account_id: i64,
+    ) -> Result<Option<(String, Option<String>)>> {
+        match self.oauth_credentials(account_id, None).await {
+            Ok(bundle) => Ok(Some((bundle.client_id, bundle.client_secret))),
+            Err(error) if is_missing_credential(&error) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Store initial tokens after the auth-code exchange.
     pub async fn store_initial(
         &self,
@@ -257,12 +272,69 @@ impl TokenProvider {
                 return Ok(tok.access_token.clone());
             }
         }
-        let refreshed = self.refresh(account_id, provider).await?;
+        let refreshed = self.refresh(account_id, provider, post_form).await?;
         self.cache
             .lock()
             .await
             .insert(account_id, refreshed.clone());
         Ok(refreshed.access_token)
+    }
+
+    /// Grant extra Microsoft Graph scopes using the account's stored OAuth
+    /// registration. `login_hint` must be the account's email address and is
+    /// checked against the verified sign-in before saving the refresh token.
+    /// A different client ID is rejected with an authentication error, leaving
+    /// the mail bundle authoritative. A matching grant updates only the refresh
+    /// token and preserves the cached mail access token.
+    pub async fn consent_extra_scopes(
+        &self,
+        account_id: i64,
+        provider: Provider,
+        extra_scopes: &[&str],
+        login_hint: &str,
+        open_url: impl FnOnce(String) -> std::result::Result<(), String> + Send,
+    ) -> Result<()> {
+        if provider != Provider::Microsoft {
+            return Err(CoreError::Auth("needs a Microsoft account".into()));
+        }
+        let refresh_lock = self.refresh_lock(account_id).await;
+        let _refresh_guard = refresh_lock.lock().await;
+        // A legacy account can migrate a saved registration. If it has none,
+        // require a reconnect instead of resolving the current Settings value.
+        let bundle = self.oauth_credentials(account_id, None).await?;
+        let outcome = authorize_with_registration_and_broker(
+            provider,
+            &bundle.client_id,
+            bundle.client_secret.as_deref(),
+            extra_scopes,
+            Some(login_hint),
+            self.oauth_platform.clone(),
+            open_url,
+        )
+        .await?;
+        self.merge_scope_consent(account_id, provider, login_hint, bundle, outcome)
+            .await
+    }
+
+    async fn merge_scope_consent(
+        &self,
+        account_id: i64,
+        provider: Provider,
+        login_hint: &str,
+        mut bundle: OAuthCredentialBundle,
+        outcome: OAuthOutcome,
+    ) -> Result<()> {
+        if outcome.client_id != bundle.client_id {
+            return Err(CoreError::Auth(
+                "Graph consent used a different OAuth client ID than the mail account".into(),
+            ));
+        }
+        crate::sign_in_respells(provider, login_hint, &outcome.email)?;
+        bundle.refresh_token = outcome.refresh_token.ok_or_else(|| {
+            CoreError::Auth("Graph consent did not return a refresh token".into())
+        })?;
+        validate_oauth_credentials(&bundle)?;
+        self.store_oauth_credentials(account_id, &bundle).await
     }
 
     /// Mint an access token for a *specific* resource scope (e.g. Microsoft
@@ -282,6 +354,17 @@ impl TokenProvider {
         provider: Provider,
         scope: &str,
     ) -> Result<String> {
+        self.access_token_for_scope_with_post(account_id, provider, scope, post_form)
+            .await
+    }
+
+    async fn access_token_for_scope_with_post(
+        &self,
+        account_id: i64,
+        provider: Provider,
+        scope: &str,
+        post: impl AsyncFnOnce(Owner, &str, &[(String, String)]) -> Result<String>,
+    ) -> Result<String> {
         let refresh_lock = self.refresh_lock(account_id).await;
         let _refresh_guard = refresh_lock.lock().await;
         let cfg =
@@ -299,7 +382,7 @@ impl TokenProvider {
             form.push(("client_secret".to_string(), cs));
         }
 
-        let body = post_form(Owner::Account(account_id), cfg.token_url, &form).await?;
+        let body = post(Owner::Account(account_id), cfg.token_url, &form).await?;
         let tok: TokenResponse = serde_json::from_str(&body).map_err(|_| {
             // invalid_grant / consent_required => the scope was never granted.
             if token_error_requires_reauth(&body) {
@@ -328,7 +411,12 @@ impl TokenProvider {
         Ok(tok.access_token)
     }
 
-    async fn refresh(&self, account_id: i64, provider: Provider) -> Result<CachedToken> {
+    async fn refresh(
+        &self,
+        account_id: i64,
+        provider: Provider,
+        post: impl AsyncFnOnce(Owner, &str, &[(String, String)]) -> Result<String>,
+    ) -> Result<CachedToken> {
         let cfg =
             for_provider(provider).ok_or_else(|| CoreError::Auth("not an oauth account".into()))?;
         let mut oauth = self.oauth_credentials(account_id, Some(provider)).await?;
@@ -366,7 +454,7 @@ impl TokenProvider {
             form.push(("client_secret".to_string(), cs));
         }
 
-        let body = post_form(Owner::Account(account_id), cfg.token_url, &form).await?;
+        let body = post(Owner::Account(account_id), cfg.token_url, &form).await?;
         let tok: TokenResponse = serde_json::from_str(&body).map_err(|_| {
             if token_error_requires_reauth(&body) {
                 CoreError::NeedsReauth
@@ -590,6 +678,160 @@ fn token_error_is_transient(body: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(desktop)]
+    async fn microsoft_mail_tokens() -> (tempfile::TempDir, TokenProvider) {
+        let directory = tempfile::tempdir().unwrap();
+        let provider = TokenProvider::new(
+            Arc::new(credentials::DevelopmentFileCredentialStore::new(
+                directory.path().join("credentials.json"),
+            )),
+            Arc::new(crate::oauth::redirect::LoopbackRedirectBroker::default()),
+        );
+        provider
+            .store_initial(
+                17,
+                "mail-access".into(),
+                Some(3600),
+                Some("mail-refresh".into()),
+                "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee".into(),
+                Some("stored-secret".into()),
+            )
+            .await
+            .unwrap();
+        (directory, provider)
+    }
+
+    #[cfg(desktop)]
+    #[tokio::test]
+    async fn incremental_graph_consent_uses_the_bundle_registration() {
+        use crate::oauth::providers::{self, MS_MAIL_READ_SCOPE, MS_MAIL_SEND_SCOPE};
+
+        let (_directory, tokens) = microsoft_mail_tokens().await;
+        let _settings = providers::tests::SETTINGS_TEST_LOCK.lock().await;
+        let provider = Provider::Microsoft;
+        let settings_id = "11111111-2222-4333-8444-555555555555";
+        providers::set_configured(provider, settings_id, "");
+        let configured = providers::resolve_credentials(provider);
+        let mut opened = None;
+        let result = tokens
+            .consent_extra_scopes(
+                17,
+                provider,
+                &[MS_MAIL_READ_SCOPE, MS_MAIL_SEND_SCOPE],
+                "account@example.com",
+                |url| {
+                    opened = Some(url);
+                    Err("test stopped before opening browser".into())
+                },
+            )
+            .await;
+        providers::set_configured(provider, "", "");
+
+        assert_eq!(configured.unwrap().0, settings_id);
+        assert!(matches!(result, Err(CoreError::Auth(message)) if message ==
+            "could not open sign-in browser: test stopped before opening browser"));
+        let url = url::Url::parse(&opened.unwrap()).unwrap();
+        let query: HashMap<_, _> = url.query_pairs().collect();
+        assert_eq!(query["client_id"], "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee");
+        assert_eq!(query["login_hint"], "account@example.com");
+        assert_eq!(
+            query["scope"],
+            format!(
+                "{} {MS_MAIL_READ_SCOPE} {MS_MAIL_SEND_SCOPE}",
+                providers::MICROSOFT.scopes.join(" ")
+            )
+        );
+    }
+
+    #[cfg(desktop)]
+    #[tokio::test]
+    async fn graph_mail_grant_uses_rotated_refresh_and_preserves_mail_access() {
+        use crate::oauth::providers::{MICROSOFT, MS_MAIL_READ_SCOPE, MS_MAIL_SEND_SCOPE};
+
+        let (_directory, tokens) = microsoft_mail_tokens().await;
+        let provider = Provider::Microsoft;
+        let account_id = 17;
+        let email = "account@example.com";
+        let bundle = tokens.oauth_credentials(account_id, None).await.unwrap();
+        let outcome = |client_id| OAuthOutcome {
+            email: email.into(),
+            display_name: None,
+            avatar_url: None,
+            access_token: "consent-access".into(),
+            expires_in: Some(3600),
+            refresh_token: Some("consent-refresh".into()),
+            client_id,
+            client_secret: None,
+        };
+        let result = tokens
+            .merge_scope_consent(
+                account_id,
+                provider,
+                email,
+                bundle.clone(),
+                outcome("different-client".into()),
+            )
+            .await;
+        assert!(
+            matches!(result, Err(CoreError::Auth(message)) if message.contains("different OAuth client ID"))
+        );
+        assert_eq!(
+            tokens
+                .oauth_credentials(account_id, None)
+                .await
+                .unwrap()
+                .refresh_token,
+            "mail-refresh"
+        );
+
+        let outcome = outcome(bundle.client_id.clone());
+        tokens
+            .merge_scope_consent(account_id, provider, email, bundle, outcome)
+            .await
+            .unwrap();
+
+        let scope = format!("{MS_MAIL_READ_SCOPE} {MS_MAIL_SEND_SCOPE}");
+        let graph_token = tokens
+            .access_token_for_scope_with_post(account_id, provider, &scope, async |_, url, form| {
+                assert_eq!(url, MICROSOFT.token_url);
+                let form: HashMap<_, _> = form
+                    .iter()
+                    .map(|(key, value)| (key.as_str(), value.as_str()))
+                    .collect();
+                assert_eq!(form["grant_type"], "refresh_token");
+                assert_eq!(form["client_id"], "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee");
+                assert_eq!(form["client_secret"], "stored-secret");
+                assert_eq!(form["refresh_token"], "consent-refresh");
+                assert_eq!(form["scope"], format!("{scope} offline_access"));
+                Ok(r#"{"access_token":"graph-access","refresh_token":"graph-refresh"}"#.into())
+            })
+            .await
+            .unwrap();
+        assert_eq!(graph_token, "graph-access");
+        assert_eq!(
+            tokens.access_token(account_id, provider).await.unwrap(),
+            "mail-access"
+        );
+
+        let refreshed = tokens
+            .refresh(account_id, provider, async |_, url, form| {
+                assert_eq!(url, MICROSOFT.token_url);
+                let form: HashMap<_, _> = form
+                    .iter()
+                    .map(|(key, value)| (key.as_str(), value.as_str()))
+                    .collect();
+                assert_eq!(form["grant_type"], "refresh_token");
+                assert_eq!(form["client_id"], "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee");
+                assert_eq!(form["client_secret"], "stored-secret");
+                assert_eq!(form["refresh_token"], "graph-refresh");
+                assert_eq!(form["scope"], MICROSOFT.scopes.join(" "));
+                Ok(r#"{"access_token":"refreshed-mail-access"}"#.into())
+            })
+            .await
+            .unwrap();
+        assert_eq!(refreshed.access_token, "refreshed-mail-access");
+    }
 
     #[cfg(desktop)]
     #[tokio::test]

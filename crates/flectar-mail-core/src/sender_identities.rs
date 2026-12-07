@@ -94,8 +94,10 @@ impl Core {
                 let connected = crate::jmap::client::connect(&account, &secret).await?;
                 jmap_sender_identities(&account, &connected).await?
             }
-            // SMTP servers publish no identity list.
-            MailProtocol::Imap | MailProtocol::Pop3 => vec![primary_identity(&account)],
+            // These accounts have no identity discovery here.
+            MailProtocol::Imap | MailProtocol::OutlookGraph | MailProtocol::Pop3 => {
+                vec![primary_identity(&account)]
+            }
             // It has no address to send from.
             MailProtocol::Local => Vec::new(),
         };
@@ -448,7 +450,9 @@ pub fn manual_identity_policy(account: &AccountConfig) -> ManualIdentityPolicy {
 
 pub(crate) fn manual_identity_policy_for(protocol: MailProtocol) -> ManualIdentityPolicy {
     match protocol {
-        MailProtocol::Gmail | MailProtocol::Local => ManualIdentityPolicy::Never,
+        MailProtocol::Gmail | MailProtocol::OutlookGraph | MailProtocol::Local => {
+            ManualIdentityPolicy::Never
+        }
         MailProtocol::Jmap => ManualIdentityPolicy::WithinWildcard,
         MailProtocol::Imap | MailProtocol::Pop3 => ManualIdentityPolicy::Any,
     }

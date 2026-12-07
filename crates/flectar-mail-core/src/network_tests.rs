@@ -42,6 +42,16 @@ fn reset() {
     proxy::set_account(1, None);
 }
 
+#[test]
+fn outlook_graph_uses_the_graph_https_proxy_endpoint() {
+    let conn = crate::db::testutil::conn();
+    let config = crate::db::testutil::outlook_graph_account(&conn);
+    assert_eq!(
+        incoming_server(&config),
+        Some(("https", "graph.microsoft.com".into(), 443))
+    );
+}
+
 #[tokio::test]
 async fn manual_proxy_is_saved_with_its_password_and_used() {
     let _turn = proxy::test_turns::take();
