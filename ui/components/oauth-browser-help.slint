@@ -130,10 +130,14 @@ export component OAuthOobEmbeddedPending inherits VerticalBox {
         wrap: word-wrap;
         height: self.preferred-height;
     }
-    Button {
-        height: LayoutMetrics.small-control-height;
-        text: @tr("Use browser instead");
-        clicked => { root.use-browser-instead(); }
+    HorizontalLayout {
+        alignment: start;
+        Button {
+            width: self.content-width;
+            height: LayoutMetrics.small-control-height;
+            text: @tr("Use browser instead");
+            clicked => { root.use-browser-instead(); }
+        }
     }
 }
 
