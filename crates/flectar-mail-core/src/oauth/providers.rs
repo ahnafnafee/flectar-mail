@@ -294,20 +294,18 @@ pub fn resolve_credentials(provider: Provider) -> Result<(String, Option<String>
 /// Resolve the OAuth registration `(client_id, client_secret)` for an Outlook
 /// Graph OOB connect or reconnect in strict order:
 /// 1. The account's stored `OAuthCredentialBundle`, when one exists.
-/// 2. The Microsoft client ID configured in Settings, when non-empty.
-/// 3. `OUTLOOK_GRAPH_DEFAULT_CLIENT_ID` (public client, no secret).
+/// 2. `OUTLOOK_GRAPH_DEFAULT_CLIENT_ID` (public client, no secret).
+///
+/// The Microsoft client ID configured in Settings deliberately does NOT
+/// participate: that field steers the IMAP/SMTP Microsoft flow, and letting
+/// it win here sent Drexel's oob round to a third-party registration the
+/// tenant has not approved ("Need admin approval" for Thunderbird) instead
+/// of the first-party client the tenant preauthorizes.
 pub fn resolve_outlook_graph_credentials(
     bundle_registration: Option<(&str, Option<&str>)>,
 ) -> Result<(String, Option<String>)> {
     if let Some((client_id, client_secret)) = bundle_registration {
         return checked_credentials(Provider::Microsoft, client_id, client_secret);
-    }
-    if let Some(entry) = configured()
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(&Provider::Microsoft)
-    {
-        return checked_credentials(Provider::Microsoft, &entry.0, entry.1.as_deref());
     }
     checked_credentials(Provider::Microsoft, OUTLOOK_GRAPH_DEFAULT_CLIENT_ID, None)
 }
@@ -514,12 +512,15 @@ pub(super) mod tests {
         assert_eq!(resolved, bundle_id);
         assert_eq!(secret, None);
 
-        // 2. Settings override wins over built-in default when no bundle exists.
+        // 2. The Settings field steers the IMAP/SMTP flow only: with a
+        //    third-party id configured and no bundle, the Graph path still
+        //    resolves the built-in default constant (Drexel's oob round must
+        //    not land on an unapproved third-party registration).
         let (resolved, secret) = resolve_outlook_graph_credentials(None).unwrap();
-        assert_eq!(resolved, settings_id);
+        assert_eq!(resolved, OUTLOOK_GRAPH_DEFAULT_CLIENT_ID);
         assert_eq!(secret, None);
 
-        // 3. Empty setting falls back to the built-in default constant.
+        // 3. An empty setting behaves identically.
         set_configured(Provider::Microsoft, "", "");
         let (resolved, secret) = resolve_outlook_graph_credentials(None).unwrap();
         assert_eq!(resolved, OUTLOOK_GRAPH_DEFAULT_CLIENT_ID);
