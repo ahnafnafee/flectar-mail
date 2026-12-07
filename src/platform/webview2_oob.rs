@@ -136,7 +136,8 @@ mod windows_impl {
     use windows::Win32::UI::WindowsAndMessaging::{
         CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
         GWLP_USERDATA, GetClientRect, GetMessageW, GetWindowLongPtrW, GetWindowRect,
-        IDC_ARROW, KillTimer, LoadCursorW, MSG, PostMessageW, PostQuitMessage, RegisterClassExW,
+        HICON, IDC_ARROW, IMAGE_ICON, KillTimer, LR_SHARED, LoadCursorW, LoadImageW, MSG,
+        PostMessageW, PostQuitMessage, RegisterClassExW,
         SW_SHOWNORMAL, SetForegroundWindow, SetTimer, SetWindowLongPtrW, ShowWindow,
         TranslateMessage, WINDOW_EX_STYLE, WM_CLOSE, WM_DESTROY, WM_NCDESTROY, WM_SIZE, WM_TIMER,
         WNDCLASSEXW, WS_CAPTION, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_THICKFRAME,
@@ -305,10 +306,17 @@ mod windows_impl {
 
         let class_wide = to_wide(WINDOW_CLASS_NAME);
         let title_wide = to_wide(WINDOW_TITLE);
+        let icon = unsafe {
+            LoadImageW(Some(hinstance.into()), PCWSTR(1 as _), IMAGE_ICON, 0, 0, LR_SHARED)
+        }
+        .map(|handle| HICON(handle.0))
+        .unwrap_or_default();
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(wnd_proc),
             hInstance: hinstance.into(),
+            hIcon: icon,
+            hIconSm: icon,
             hCursor: unsafe { LoadCursorW(None, IDC_ARROW) }.unwrap_or_default(),
             lpszClassName: PCWSTR(class_wide.as_ptr()),
             ..Default::default()
