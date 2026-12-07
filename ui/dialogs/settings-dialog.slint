@@ -17,7 +17,7 @@ import { AgentAccessPage } from "../components/agent-access-page.slint";
 import { AppIconPicker } from "../components/app-icon-picker.slint";
 import { MessageColors } from "../message-colors.slint";
 import { MailAdvancedFields, MailPorts, MailSecurityFields } from "../components/mail-security-fields.slint";
-import { OAuthBrowserHelp, OAuthOobPasteCode } from "../components/oauth-browser-help.slint";
+import { OAuthBrowserHelp, OAuthOobEmbeddedPending, OAuthOobPasteCode } from "../components/oauth-browser-help.slint";
 import { OAuthSetupDialog } from "oauth-setup-dialog.slint";
 import { HorizontalBox, ScrollView, VerticalBox } from "std-widgets.slint";
 import { AccountProblem, AccountRow, CalendarConnectionRow, MailProfileRow, ProfileMemberRow, StorageUsageRow } from "../models.slint";
@@ -558,13 +558,16 @@ export component SettingsDialog inherits Rectangle {
     private property <bool> keeps_smtp_password: false;
     in property <string> oauth_authorization_url;
     in property <bool> oauth_browser_error;
+    in property <bool> oauth_oob_embedded_pending: false;
     in property <bool> oauth_oob_pending: false;
     in property <bool> oauth_oob_submitting: false;
+    in property <string> oauth_oob_notice: "";
     in property <string> oauth_oob_error: "";
     callback retry_oauth_browser();
     callback copy_oauth_link();
     callback submit_oauth_redirect(string);
     callback submit_oauth_oob_code(string);
+    callback use_oauth_oob_browser();
     callback import_mail_certificate();
     in-out property <string> incoming_host: "";
     in-out property <string> incoming_port: "993";
@@ -3145,15 +3148,20 @@ export component SettingsDialog inherits Rectangle {
                                     clicked => { root.start_oauth("outlookGraph"); }
                                 }
                             }
+                            if root.oauth_in_progress && root.oauth_oob_embedded_pending : OAuthOobEmbeddedPending {
+                                error-text: root.oauth_oob_error;
+                                use-browser-instead => { root.use_oauth_oob_browser(); }
+                            }
                             if root.oauth_in_progress && root.oauth_oob_pending : OAuthOobPasteCode {
                                 launch-failed: root.oauth_browser_error;
                                 submitting: root.oauth_oob_submitting;
+                                notice-text: root.oauth_oob_notice;
                                 error-text: root.oauth_oob_error;
                                 retry => { root.retry_oauth_browser(); }
                                 copy-link => { root.copy_oauth_link(); }
                                 submit-code(code) => { root.submit_oauth_oob_code(code); }
                             }
-                            if root.oauth_in_progress && !root.oauth_oob_pending && root.oauth_authorization_url != "" : OAuthBrowserHelp {
+                            if root.oauth_in_progress && !root.oauth_oob_pending && !root.oauth_oob_embedded_pending && root.oauth_authorization_url != "" : OAuthBrowserHelp {
                                 launch-failed: root.oauth_browser_error;
                                 retry => { root.retry_oauth_browser(); }
                                 copy-link => { root.copy_oauth_link(); }

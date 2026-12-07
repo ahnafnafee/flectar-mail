@@ -3601,6 +3601,7 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    #[allow(dead_code)]
     pub async fn start_outlook_graph_oob<F>(
         &self,
         account_id: Option<i64>,
@@ -3611,6 +3612,25 @@ impl CoreMailSource {
     {
         self.core
             .start_outlook_graph_oob(account_id, open_url)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub async fn start_outlook_graph_oob_with_capture<C, CFut, O>(
+        &self,
+        account_id: Option<i64>,
+        capture_embedded: C,
+        open_browser: O,
+    ) -> Result<flectar_mail_core::OutlookGraphOobConnectOutcome, String>
+    where
+        C: FnOnce(flectar_mail_core::oauth::flow::PendingOobAuth) -> CFut + Send + 'static,
+        CFut: std::future::Future<Output = flectar_mail_core::oauth::oob_capture::OobCaptureResult>
+            + Send
+            + 'static,
+        O: FnOnce(String) -> Result<(), String> + Send + 'static,
+    {
+        self.core
+            .start_outlook_graph_oob_with_capture(account_id, capture_embedded, open_browser)
             .await
             .map_err(|error| error.to_string())
     }

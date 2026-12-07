@@ -5470,8 +5470,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             }
             if update.finishes_oauth {
                 app.set_oauth_in_progress(false);
+                app.set_oauth_oob_embedded_pending(false);
                 app.set_oauth_oob_pending(false);
                 app.set_oauth_oob_submitting(false);
+                app.set_oauth_oob_notice("".into());
                 app.set_oauth_oob_error("".into());
                 app.set_oauth_authorization_url("".into());
                 app.set_oauth_browser_error(false);
@@ -7192,11 +7194,14 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         },
     );
 
+    let embedded_oob_host = platform::webview2_oob::EmbeddedOobHostHandle::new();
+
     let app_weak = app.as_weak();
     let state_for_oauth = Rc::clone(&state);
     let runtime_for_oauth = runtime.clone();
     let ui_task_tx_for_oauth = ui_task_tx.clone();
     let opener_for_oauth = platform.external_urls.clone();
+    let embedded_host_for_oauth = embedded_oob_host.clone();
     app.on_start_oauth(move |provider| {
         let Some(app) = app_weak.upgrade() else {
             return;
@@ -7220,34 +7225,148 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             app.set_oauth_authorization_url("".into());
             app.set_oauth_browser_error(false);
             app.set_oauth_oob_error("".into());
+            app.set_oauth_oob_notice("".into());
             app.set_oauth_oob_submitting(false);
-            app.set_oauth_oob_pending(true);
+            app.set_oauth_oob_pending(false);
+            app.set_oauth_oob_embedded_pending(true);
             app.set_oauth_in_progress(true);
-            app.set_sync_status(UiMessage::plain("Sign in, copy the code, paste it here"));
+            app.set_sync_status(UiMessage::plain(
+                flectar_mail_core::oauth::oob_capture::EMBEDDED_PENDING_PROMPT,
+            ));
+            #[cfg(target_os = "windows")]
+            let owner_hwnd = crate::window_chrome::main_window().map(|h| h as isize);
+            #[cfg(not(target_os = "windows"))]
+            let owner_hwnd: Option<isize> = None;
             let updates = ui_task_tx_for_oauth.clone();
             let browser_app = app.as_weak();
             let opener = opener_for_oauth.clone();
+            let host_handle = embedded_host_for_oauth.clone();
             runtime_for_oauth.spawn(async move {
-                if let Err(error) = core
-                    .start_outlook_graph_oob(None, move |url| {
-                        oauth_browser::begin(browser_app.clone(), url, opener.clone())
-                    })
-                    .await
-                {
-                    let _ = updates
-                        .send(UiTaskUpdate {
-                            message: UiMessage::detail("OAuth failed: {}", error),
-                            accounts: None,
-                            calendar_connections: None,
-                            carddav_connections: None,
-                            calendar_error: None,
-                            account_removal: None,
-                            clear_account_form: false,
-                            finishes_account_setup: false,
-                            finishes_oauth: true,
-                            close_to_tray: None,
-                        })
-                        .await;
+                let ui_app_capture = browser_app.clone();
+                let ui_app_result = browser_app.clone();
+                let result = core
+                    .start_outlook_graph_oob_with_capture(
+                        None,
+                        move |pending| async move {
+                            let url_for_ui = pending.auth_url.clone();
+                            let _ = ui_app_capture.upgrade_in_event_loop(move |app| {
+                                if app.get_oauth_in_progress() {
+                                    app.set_oauth_authorization_url(url_for_ui.into());
+                                }
+                            });
+                            let outcome = platform::webview2_oob::capture_oob_code(
+                                pending.auth_url,
+                                pending.state,
+                                owner_hwnd,
+                                flectar_mail_core::oauth::redirect::OAUTH_REDIRECT_TIMEOUT,
+                                host_handle,
+                            )
+                            .await;
+                            if matches!(
+                                outcome,
+                                flectar_mail_core::oauth::oob_capture::OobCaptureResult::Captured(_)
+                            ) {
+                                let _ = ui_app_capture.upgrade_in_event_loop(|app| {
+                                    if app.get_oauth_in_progress() {
+                                        app.set_oauth_oob_submitting(true);
+                                        app.set_sync_status(UiMessage::plain("Finishing sign-in…"));
+                                    }
+                                });
+                            }
+                            outcome
+                        },
+                        move |url| oauth_browser::begin(browser_app.clone(), url, opener.clone()),
+                    )
+                    .await;
+                match result {
+                    Ok(flectar_mail_core::OutlookGraphOobConnectOutcome::Connected(account)) => {
+                        let accounts = core.load_account_snapshot().await.ok();
+                        let _ = updates
+                            .send(UiTaskUpdate {
+                                message: UiMessage::detail(
+                                    "Connected {}. Initial sync is running in the background.",
+                                    account.email,
+                                ),
+                                accounts,
+                                calendar_connections: core.load_calendar_connections().await.ok(),
+                                carddav_connections: core.load_carddav_connections().await.ok(),
+                                calendar_error: None,
+                                account_removal: None,
+                                clear_account_form: false,
+                                finishes_account_setup: false,
+                                finishes_oauth: true,
+                                close_to_tray: None,
+                            })
+                            .await;
+                    }
+                    Ok(flectar_mail_core::OutlookGraphOobConnectOutcome::FallbackToPaste {
+                        pending,
+                        notice,
+                    }) => {
+                        let _ = ui_app_result.upgrade_in_event_loop(move |app| {
+                            if app.get_oauth_in_progress() {
+                                app.set_oauth_oob_embedded_pending(false);
+                                app.set_oauth_oob_pending(true);
+                                app.set_oauth_oob_submitting(false);
+                                app.set_oauth_oob_error("".into());
+                                app.set_oauth_oob_notice(notice.into());
+                                app.set_oauth_authorization_url(pending.auth_url.into());
+                                app.set_sync_status(UiMessage::plain(
+                                    "Sign in, copy the code, paste it here",
+                                ));
+                            }
+                        });
+                    }
+                    Ok(flectar_mail_core::OutlookGraphOobConnectOutcome::SwitchedToBrowser {
+                        ..
+                    }) => {}
+                    Ok(flectar_mail_core::OutlookGraphOobConnectOutcome::TimedOut { pending }) => {
+                        let _ = ui_app_result.upgrade_in_event_loop(move |app| {
+                            if app.get_oauth_in_progress() && app.get_oauth_oob_embedded_pending() {
+                                app.set_oauth_authorization_url(pending.auth_url.into());
+                                app.set_oauth_oob_error(
+                                    "Sign-in timed out. Continue in your browser instead.".into(),
+                                );
+                                app.set_sync_status(UiMessage::plain(
+                                    "Sign-in timed out. Continue in your browser instead.",
+                                ));
+                            }
+                        });
+                    }
+                    Ok(flectar_mail_core::OutlookGraphOobConnectOutcome::Cancelled) => {
+                        let _ = updates
+                            .send(UiTaskUpdate {
+                                message: UiMessage::plain(
+                                    flectar_mail_core::oauth::oob_capture::EMBEDDED_CANCELLED_MESSAGE,
+                                ),
+                                accounts: None,
+                                calendar_connections: None,
+                                carddav_connections: None,
+                                calendar_error: None,
+                                account_removal: None,
+                                clear_account_form: false,
+                                finishes_account_setup: false,
+                                finishes_oauth: true,
+                                close_to_tray: None,
+                            })
+                            .await;
+                    }
+                    Err(error) => {
+                        let _ = updates
+                            .send(UiTaskUpdate {
+                                message: UiMessage::detail("OAuth failed: {}", error),
+                                accounts: None,
+                                calendar_connections: None,
+                                carddav_connections: None,
+                                calendar_error: None,
+                                account_removal: None,
+                                clear_account_form: false,
+                                finishes_account_setup: false,
+                                finishes_oauth: true,
+                                close_to_tray: None,
+                            })
+                            .await;
+                    }
                 }
             });
             return;
@@ -7329,6 +7448,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let runtime_for_reauth = runtime.clone();
     let ui_task_tx_for_reauth = ui_task_tx.clone();
     let opener_for_reauth = platform.external_urls.clone();
+    let embedded_host_for_reauth = embedded_oob_host.clone();
     app.on_reauth_account(move |account_id| {
         let Some(app) = app_weak.upgrade() else {
             return;
@@ -7354,9 +7474,14 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         app.set_sync_status(UiMessage::plain(
             "Complete sign-in in your browser, or choose Cancel here.",
         ));
+        #[cfg(target_os = "windows")]
+        let owner_hwnd = crate::window_chrome::main_window().map(|h| h as isize);
+        #[cfg(not(target_os = "windows"))]
+        let owner_hwnd: Option<isize> = None;
         let updates = ui_task_tx_for_reauth.clone();
         let browser_app = app.as_weak();
         let opener = opener_for_reauth.clone();
+        let host_handle = embedded_host_for_reauth.clone();
         runtime_for_reauth.spawn(async move {
             let id = i64::from(account_id);
             if matches!(core.is_outlook_graph_account(id).await, Ok(true)) {
@@ -7364,33 +7489,140 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 let _ = ui_app.upgrade_in_event_loop(|app| {
                     if app.get_oauth_in_progress() {
                         app.set_oauth_oob_error("".into());
+                        app.set_oauth_oob_notice("".into());
                         app.set_oauth_oob_submitting(false);
-                        app.set_oauth_oob_pending(true);
+                        app.set_oauth_oob_pending(false);
+                        app.set_oauth_oob_embedded_pending(true);
                         app.set_sync_status(UiMessage::plain(
-                            "Sign in, copy the code, paste it here",
+                            flectar_mail_core::oauth::oob_capture::EMBEDDED_PENDING_PROMPT,
                         ));
                     }
                 });
-                if let Err(error) = core
-                    .start_outlook_graph_oob(Some(id), move |url| {
-                        oauth_browser::begin(browser_app.clone(), url, opener.clone())
-                    })
-                    .await
-                {
-                    let _ = updates
-                        .send(UiTaskUpdate {
-                            message: UiMessage::detail("Reconnection failed: {}", error),
-                            accounts: None,
-                            calendar_connections: None,
-                            carddav_connections: None,
-                            calendar_error: None,
-                            account_removal: None,
-                            clear_account_form: false,
-                            finishes_account_setup: false,
-                            finishes_oauth: true,
-                            close_to_tray: None,
-                        })
-                        .await;
+                let ui_app_capture = browser_app.clone();
+                let ui_app_result = browser_app.clone();
+                let result = core
+                    .start_outlook_graph_oob_with_capture(
+                        Some(id),
+                        move |pending| async move {
+                            let url_for_ui = pending.auth_url.clone();
+                            let _ = ui_app_capture.upgrade_in_event_loop(move |app| {
+                                if app.get_oauth_in_progress() {
+                                    app.set_oauth_authorization_url(url_for_ui.into());
+                                }
+                            });
+                            let outcome = platform::webview2_oob::capture_oob_code(
+                                pending.auth_url,
+                                pending.state,
+                                owner_hwnd,
+                                flectar_mail_core::oauth::redirect::OAUTH_REDIRECT_TIMEOUT,
+                                host_handle,
+                            )
+                            .await;
+                            if matches!(
+                                outcome,
+                                flectar_mail_core::oauth::oob_capture::OobCaptureResult::Captured(_)
+                            ) {
+                                let _ = ui_app_capture.upgrade_in_event_loop(|app| {
+                                    if app.get_oauth_in_progress() {
+                                        app.set_oauth_oob_submitting(true);
+                                        app.set_sync_status(UiMessage::plain("Finishing sign-in…"));
+                                    }
+                                });
+                            }
+                            outcome
+                        },
+                        move |url| oauth_browser::begin(browser_app.clone(), url, opener.clone()),
+                    )
+                    .await;
+                match result {
+                    Ok(flectar_mail_core::OutlookGraphOobConnectOutcome::Connected(account)) => {
+                        let accounts = core.load_account_snapshot().await.ok();
+                        let _ = updates
+                            .send(UiTaskUpdate {
+                                message: UiMessage::detail(
+                                    "Reconnected {}. Synchronization is resuming.",
+                                    account.email,
+                                ),
+                                accounts,
+                                calendar_connections: core.load_calendar_connections().await.ok(),
+                                carddav_connections: core.load_carddav_connections().await.ok(),
+                                calendar_error: None,
+                                account_removal: None,
+                                clear_account_form: false,
+                                finishes_account_setup: false,
+                                finishes_oauth: true,
+                                close_to_tray: None,
+                            })
+                            .await;
+                    }
+                    Ok(flectar_mail_core::OutlookGraphOobConnectOutcome::FallbackToPaste {
+                        pending,
+                        notice,
+                    }) => {
+                        let _ = ui_app_result.upgrade_in_event_loop(move |app| {
+                            if app.get_oauth_in_progress() {
+                                app.set_oauth_oob_embedded_pending(false);
+                                app.set_oauth_oob_pending(true);
+                                app.set_oauth_oob_submitting(false);
+                                app.set_oauth_oob_error("".into());
+                                app.set_oauth_oob_notice(notice.into());
+                                app.set_oauth_authorization_url(pending.auth_url.into());
+                                app.set_sync_status(UiMessage::plain(
+                                    "Sign in, copy the code, paste it here",
+                                ));
+                            }
+                        });
+                    }
+                    Ok(flectar_mail_core::OutlookGraphOobConnectOutcome::SwitchedToBrowser {
+                        ..
+                    }) => {}
+                    Ok(flectar_mail_core::OutlookGraphOobConnectOutcome::TimedOut { pending }) => {
+                        let _ = ui_app_result.upgrade_in_event_loop(move |app| {
+                            if app.get_oauth_in_progress() && app.get_oauth_oob_embedded_pending() {
+                                app.set_oauth_authorization_url(pending.auth_url.into());
+                                app.set_oauth_oob_error(
+                                    "Sign-in timed out. Continue in your browser instead.".into(),
+                                );
+                                app.set_sync_status(UiMessage::plain(
+                                    "Sign-in timed out. Continue in your browser instead.",
+                                ));
+                            }
+                        });
+                    }
+                    Ok(flectar_mail_core::OutlookGraphOobConnectOutcome::Cancelled) => {
+                        let _ = updates
+                            .send(UiTaskUpdate {
+                                message: UiMessage::plain(
+                                    flectar_mail_core::oauth::oob_capture::EMBEDDED_CANCELLED_MESSAGE,
+                                ),
+                                accounts: None,
+                                calendar_connections: None,
+                                carddav_connections: None,
+                                calendar_error: None,
+                                account_removal: None,
+                                clear_account_form: false,
+                                finishes_account_setup: false,
+                                finishes_oauth: true,
+                                close_to_tray: None,
+                            })
+                            .await;
+                    }
+                    Err(error) => {
+                        let _ = updates
+                            .send(UiTaskUpdate {
+                                message: UiMessage::detail("Reconnection failed: {}", error),
+                                accounts: None,
+                                calendar_connections: None,
+                                carddav_connections: None,
+                                calendar_error: None,
+                                account_removal: None,
+                                clear_account_form: false,
+                                finishes_account_setup: false,
+                                finishes_oauth: true,
+                                close_to_tray: None,
+                            })
+                            .await;
+                    }
                 }
                 return;
             }
@@ -7496,21 +7728,53 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     });
 
     let app_weak = app.as_weak();
+    let opener_for_oob_browser = platform.external_urls.clone();
+    let embedded_host_for_browser = embedded_oob_host.clone();
+    app.on_use_oauth_oob_browser(move || {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        if !app.get_oauth_in_progress() || !app.get_oauth_oob_embedded_pending() {
+            return;
+        }
+        embedded_host_for_browser.switch_to_browser();
+        app.set_oauth_oob_embedded_pending(false);
+        app.set_oauth_oob_pending(true);
+        app.set_oauth_oob_submitting(false);
+        app.set_oauth_oob_error("".into());
+        app.set_oauth_oob_notice("".into());
+        app.set_sync_status(UiMessage::plain("Sign in, copy the code, paste it here"));
+        let url = app.get_oauth_authorization_url().to_string();
+        if !url.is_empty() {
+            let _ = oauth_browser::begin(app.as_weak(), url, opener_for_oob_browser.clone());
+        }
+    });
+
+    let app_weak = app.as_weak();
     let state_for_oauth_cancel = Rc::clone(&state);
+    let embedded_host_for_cancel = embedded_oob_host.clone();
     app.on_cancel_oauth(move || {
         let Some(app) = app_weak.upgrade() else {
             return;
         };
+        embedded_host_for_cancel.cancel();
         if let Some(core) = state_for_oauth_cancel.borrow().core.as_ref() {
             core.cancel_oauth();
-            if app.get_oauth_oob_pending() {
+            if app.get_oauth_oob_pending() || app.get_oauth_oob_embedded_pending() {
+                let was_embedded = app.get_oauth_oob_embedded_pending();
                 app.set_oauth_in_progress(false);
+                app.set_oauth_oob_embedded_pending(false);
                 app.set_oauth_oob_pending(false);
                 app.set_oauth_oob_submitting(false);
+                app.set_oauth_oob_notice("".into());
                 app.set_oauth_oob_error("".into());
                 app.set_oauth_authorization_url("".into());
                 app.set_oauth_browser_error(false);
-                app.set_sync_status(UiMessage::plain("Sign-in cancelled."));
+                app.set_sync_status(UiMessage::plain(if was_embedded {
+                    flectar_mail_core::oauth::oob_capture::EMBEDDED_CANCELLED_MESSAGE
+                } else {
+                    "Sign-in cancelled."
+                }));
             } else {
                 app.set_sync_status(UiMessage::plain("Cancelling browser sign-in…"));
             }

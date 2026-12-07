@@ -110,9 +110,37 @@ export component OAuthBrowserHelp inherits VerticalBox {
     }
 }
 
+export component OAuthOobEmbeddedPending inherits VerticalBox {
+    in property <string> error-text: "";
+    callback use-browser-instead();
+    padding: 0px;
+    spacing: 8px;
+
+    Text {
+        text: @tr("Finish sign-in in the Microsoft window.");
+        color: AppTheme.secondary;
+        font-size: TypeScale.caption;
+        wrap: word-wrap;
+        height: self.preferred-height;
+    }
+    if root.error-text != "" : Text {
+        text: root.error-text;
+        color: AppTheme.destructive;
+        font-size: TypeScale.caption;
+        wrap: word-wrap;
+        height: self.preferred-height;
+    }
+    Button {
+        height: LayoutMetrics.small-control-height;
+        text: @tr("Use browser instead");
+        clicked => { root.use-browser-instead(); }
+    }
+}
+
 export component OAuthOobPasteCode inherits VerticalBox {
     in property <bool> launch-failed: false;
     in property <bool> submitting: false;
+    in property <string> notice-text: "";
     in property <string> error-text: "";
     callback retry();
     callback copy-link();
@@ -121,6 +149,13 @@ export component OAuthOobPasteCode inherits VerticalBox {
     padding: 0px;
     spacing: 8px;
 
+    if root.notice-text != "" : Text {
+        text: root.notice-text;
+        color: AppTheme.heading;
+        font-size: TypeScale.caption;
+        wrap: word-wrap;
+        height: self.preferred-height;
+    }
     Text {
         text: @tr("Sign in, copy the code, paste it here");
         color: AppTheme.secondary;

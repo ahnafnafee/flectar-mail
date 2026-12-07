@@ -54,6 +54,10 @@ pub(crate) mod windows_install;
 #[cfg(target_os = "windows")]
 pub(crate) mod windows_security;
 
+/// Embedded WebView2 host for Outlook Graph OOB sign-in capture (Windows
+/// implementation; non-Windows returns `Unavailable`).
+pub(crate) mod webview2_oob;
+
 /// The operating system's proxy settings.
 mod system_proxy;
 // Whether the connection is metered (#253).

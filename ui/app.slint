@@ -1700,13 +1700,16 @@ export component AppWindow inherits Window {
     in-out property <string> smtp_password;
     in property <string> oauth_authorization_url;
     in property <bool> oauth_browser_error;
+    in-out property <bool> oauth_oob_embedded_pending: false;
     in-out property <bool> oauth_oob_pending: false;
     in-out property <bool> oauth_oob_submitting: false;
+    in-out property <string> oauth_oob_notice: "";
     in-out property <string> oauth_oob_error: "";
     callback retry_oauth_browser();
     callback copy_oauth_link();
     callback submit_oauth_redirect(string);
     callback submit_oauth_oob_code(string);
+    callback use_oauth_oob_browser();
     callback copy_oauth_authorization_url();
     copy_oauth_authorization_url => {
         if root.oauth_in_progress && root.oauth_authorization_url != "" {
@@ -2697,13 +2700,16 @@ export component AppWindow inherits Window {
             smtp_password <=> root.smtp_password;
             oauth_authorization_url: root.oauth_authorization_url;
             oauth_browser_error: root.oauth_browser_error;
+            oauth_oob_embedded_pending: root.oauth_oob_embedded_pending;
             oauth_oob_pending: root.oauth_oob_pending;
             oauth_oob_submitting: root.oauth_oob_submitting;
+            oauth_oob_notice: root.oauth_oob_notice;
             oauth_oob_error: root.oauth_oob_error;
             retry_oauth_browser => { root.retry_oauth_browser(); }
             copy_oauth_link => { root.copy_oauth_link(); }
             submit_oauth_redirect(address) => { root.submit_oauth_redirect(address); }
             submit_oauth_oob_code(code) => { root.submit_oauth_oob_code(code); }
+            use_oauth_oob_browser => { root.use_oauth_oob_browser(); }
             import_mail_certificate => { root.import_mail_certificate(); }
             incoming_host <=> root.incoming_host;
             incoming_port <=> root.incoming_port;
@@ -3256,8 +3262,10 @@ export component AppWindow inherits Window {
         startup-ready: root.startup_ready;
         account-setup-in-progress: root.account_setup_in_progress;
         oauth-in-progress: root.oauth_in_progress;
+        oauth-oob-embedded-pending: root.oauth_oob_embedded_pending;
         oauth-oob-pending: root.oauth_oob_pending;
         oauth-oob-submitting: root.oauth_oob_submitting;
+        oauth-oob-notice: root.oauth_oob_notice;
         oauth-oob-error: root.oauth_oob_error;
         oauth-settings-saving: root.oauth_settings_saving;
         oauth-settings-error <=> root.oauth_settings_error;
@@ -3299,6 +3307,7 @@ export component AppWindow inherits Window {
         copy-oauth-link => { root.copy_oauth_link(); }
         submit-oauth-redirect(address) => { root.submit_oauth_redirect(address); }
         submit-oauth-oob-code(code) => { root.submit_oauth_oob_code(code); }
+        use-oauth-oob-browser => { root.use_oauth_oob_browser(); }
         import-mail-certificate => { root.import_mail_certificate(); }
         incoming-host <=> root.incoming_host;
         incoming-port <=> root.incoming_port;

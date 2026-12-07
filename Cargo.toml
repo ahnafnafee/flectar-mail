@@ -205,6 +205,7 @@ windows = { version = "0.62", default-features = false, features = [
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
+    "Win32_System_LibraryLoader",
     "Win32_System_Variant",
     "Win32_UI_Notifications",
     "Win32_UI_Shell",
@@ -216,6 +217,9 @@ windows-core = { version = "0.62", default-features = false, features = ["std"] 
 # A portable copy registers its toast identity; already in the build through
 # the `windows` crate's dependents.
 windows-registry = "0.6"
+# Embedded Microsoft WebView2 host for Outlook Graph OOB sign-in capture.
+# The `windows` crate does not ship WebView2 COM interfaces or WebView2Loader.
+webview2-com = "0.39.1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

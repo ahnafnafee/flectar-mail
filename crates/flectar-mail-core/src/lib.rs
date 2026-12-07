@@ -1030,6 +1030,34 @@ struct PendingOutlookGraphOob {
     reauth_account_id: Option<i64>,
 }
 
+/// Outcome of an Outlook Graph out-of-band sign-in attempt that first tries
+/// embedded WebView2 capture and falls through to browser + paste on failure.
+#[derive(Debug)]
+pub enum OutlookGraphOobConnectOutcome {
+    /// Embedded capture returned a code and `finish_outlook_graph_oob` succeeded.
+    Connected(Account),
+    /// Embedded capture was unavailable or failed to start; the system browser
+    /// was opened (or attempted) and the UI should show the paste field with
+    /// `notice`.
+    FallbackToPaste {
+        pending: oauth::flow::PendingOobAuth,
+        notice: String,
+    },
+    /// User chose "Use browser instead" while the embedded host was active;
+    /// `pending_oob` stays alive for the paste flow.
+    SwitchedToBrowser {
+        pending: oauth::flow::PendingOobAuth,
+    },
+    /// Embedded capture timed out; `pending_oob` stays active so the UI can
+    /// stay in the pending state with an error and "Use browser instead".
+    TimedOut {
+        pending: oauth::flow::PendingOobAuth,
+    },
+    /// User closed the embedded sign-in window without completing sign-in;
+    /// `pending_oob` has been cleared.
+    Cancelled,
+}
+
 #[derive(Clone)]
 pub struct Core {
     /// Mail, contacts, folders, and mail-side durable actions.
@@ -3360,6 +3388,80 @@ impl Core {
             reauth_account_id: account_id,
         });
         Ok(pending)
+    }
+
+    /// Start an Outlook Graph OOB sign-in round, trying embedded capture first
+    /// (e.g. Windows WebView2) and feeding any captured code directly into
+    /// [`Core::finish_outlook_graph_oob`]. When embedded capture is unavailable
+    /// or fails to start, opens `open_browser` and returns
+    /// [`OutlookGraphOobConnectOutcome::FallbackToPaste`] with the one-line
+    /// fallback notice so the user can complete sign-in via the paste field.
+    pub async fn start_outlook_graph_oob_with_capture<C, CFut, O>(
+        &self,
+        account_id: Option<i64>,
+        capture_embedded: C,
+        open_browser: O,
+    ) -> Result<OutlookGraphOobConnectOutcome>
+    where
+        C: FnOnce(oauth::flow::PendingOobAuth) -> CFut + Send,
+        CFut: Future<Output = oauth::oob_capture::OobCaptureResult> + Send,
+        O: FnOnce(String) -> std::result::Result<(), String> + Send,
+    {
+        self.start_outlook_graph_oob_with_capture_and_finish(
+            account_id,
+            capture_embedded,
+            open_browser,
+            |code| async move { self.finish_outlook_graph_oob(&code).await },
+        )
+        .await
+    }
+
+    async fn start_outlook_graph_oob_with_capture_and_finish<C, CFut, O, F, FFut>(
+        &self,
+        account_id: Option<i64>,
+        capture_embedded: C,
+        open_browser: O,
+        finish_code: F,
+    ) -> Result<OutlookGraphOobConnectOutcome>
+    where
+        C: FnOnce(oauth::flow::PendingOobAuth) -> CFut + Send,
+        CFut: Future<Output = oauth::oob_capture::OobCaptureResult> + Send,
+        O: FnOnce(String) -> std::result::Result<(), String> + Send,
+        F: FnOnce(String) -> FFut + Send,
+        FFut: Future<Output = Result<Account>> + Send,
+    {
+        let pending = self.start_outlook_graph_oob(account_id, |_| Ok(())).await?;
+        match capture_embedded(pending.clone()).await {
+            oauth::oob_capture::OobCaptureResult::Captured(code) => {
+                let account = finish_code(code).await?;
+                Ok(OutlookGraphOobConnectOutcome::Connected(account))
+            }
+            oauth::oob_capture::OobCaptureResult::Unavailable(reason) => {
+                tracing::info!(
+                    %reason,
+                    "oauth: embedded oob capture unavailable; falling back to browser paste flow"
+                );
+                let _ = open_browser(pending.auth_url.clone());
+                Ok(OutlookGraphOobConnectOutcome::FallbackToPaste {
+                    pending,
+                    notice: oauth::oob_capture::EMBEDDED_UNAVAILABLE_NOTICE.to_owned(),
+                })
+            }
+            oauth::oob_capture::OobCaptureResult::SwitchedToBrowser => {
+                Ok(OutlookGraphOobConnectOutcome::SwitchedToBrowser { pending })
+            }
+            oauth::oob_capture::OobCaptureResult::TimedOut => {
+                Ok(OutlookGraphOobConnectOutcome::TimedOut { pending })
+            }
+            oauth::oob_capture::OobCaptureResult::Cancelled => {
+                let mut guard = self
+                    .pending_oob
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                *guard = None;
+                Ok(OutlookGraphOobConnectOutcome::Cancelled)
+            }
+        }
     }
 
     /// Complete the active Outlook Graph out-of-band sign-in with the pasted
@@ -20164,6 +20266,173 @@ mod label_list_visibility_tests {
             core.set_label_list_visibility(41, LabelListVisibility::Hide)
                 .await
                 .is_err()
+        );
+    }
+}
+
+#[cfg(test)]
+mod outlook_graph_oob_fallthrough_tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    fn dummy_account() -> Account {
+        Account {
+            id: 42,
+            email: "student@drexel.edu".into(),
+            display_name: Some("Student".into()),
+            name: None,
+            avatar_url: None,
+            provider: Provider::Microsoft,
+            auth_kind: AuthKind::Oauth2,
+            mail_protocol: MailProtocol::OutlookGraph,
+            sync_state: "idle".into(),
+            sync_error: None,
+            sync_retry_at: None,
+            can_create_top_level_mailbox: true,
+            server_keeps_mail_days: None,
+            caught_up_at: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn unavailable_embedded_capture_falls_through_to_browser_and_paste_state() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let browser_urls = Arc::new(Mutex::new(Vec::<String>::new()));
+        let finish_calls = Arc::new(Mutex::new(Vec::<String>::new()));
+
+        let urls_for_open = browser_urls.clone();
+        let calls_for_finish = finish_calls.clone();
+        let outcome = core
+            .start_outlook_graph_oob_with_capture_and_finish(
+                None,
+                |_pending| async {
+                    oauth::oob_capture::OobCaptureResult::Unavailable(
+                        "WebView2 runtime not installed".into(),
+                    )
+                },
+                move |url| {
+                    urls_for_open.lock().unwrap().push(url);
+                    Ok(())
+                },
+                move |code| async move {
+                    calls_for_finish.lock().unwrap().push(code);
+                    Ok(dummy_account())
+                },
+            )
+            .await
+            .unwrap();
+
+        match outcome {
+            OutlookGraphOobConnectOutcome::FallbackToPaste { pending, notice } => {
+                assert_eq!(notice, oauth::oob_capture::EMBEDDED_UNAVAILABLE_NOTICE);
+                let opened = browser_urls.lock().unwrap();
+                assert_eq!(opened.len(), 1);
+                assert_eq!(opened[0], pending.auth_url);
+            }
+            other => panic!("expected FallbackToPaste, got {other:?}"),
+        }
+        assert!(
+            finish_calls.lock().unwrap().is_empty(),
+            "finish_oob_code must not run on Unavailable"
+        );
+        assert!(
+            core.pending_oob.lock().unwrap().is_some(),
+            "pending_oob must stay active for manual paste"
+        );
+    }
+
+    #[tokio::test]
+    async fn captured_code_feeds_straight_into_finish_without_opening_browser() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let browser_urls = Arc::new(Mutex::new(Vec::<String>::new()));
+        let finish_calls = Arc::new(Mutex::new(Vec::<String>::new()));
+
+        let urls_for_open = browser_urls.clone();
+        let calls_for_finish = finish_calls.clone();
+        let outcome = core
+            .start_outlook_graph_oob_with_capture_and_finish(
+                None,
+                |pending| async move {
+                    assert!(pending.auth_url.contains("urn%3Aietf%3Awg%3Aoauth%3A2.0%3Aoob"));
+                    oauth::oob_capture::OobCaptureResult::Captured(
+                        "0.AXEA_captured-embedded-code".into(),
+                    )
+                },
+                move |url| {
+                    urls_for_open.lock().unwrap().push(url);
+                    Ok(())
+                },
+                move |code| async move {
+                    calls_for_finish.lock().unwrap().push(code);
+                    Ok(dummy_account())
+                },
+            )
+            .await
+            .unwrap();
+
+        match outcome {
+            OutlookGraphOobConnectOutcome::Connected(account) => {
+                assert_eq!(account.email, "student@drexel.edu");
+            }
+            other => panic!("expected Connected, got {other:?}"),
+        }
+        assert!(
+            browser_urls.lock().unwrap().is_empty(),
+            "system browser must not launch on the happy path"
+        );
+        assert_eq!(
+            *finish_calls.lock().unwrap(),
+            vec!["0.AXEA_captured-embedded-code".to_owned()]
+        );
+    }
+
+    #[tokio::test]
+    async fn cancelled_and_timed_out_embedded_capture_preserve_expected_pending_state() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+
+        let timed_out = core
+            .start_outlook_graph_oob_with_capture_and_finish(
+                None,
+                |_| async { oauth::oob_capture::OobCaptureResult::TimedOut },
+                |_| Ok(()),
+                |_| async { Ok(dummy_account()) },
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            timed_out,
+            OutlookGraphOobConnectOutcome::TimedOut { .. }
+        ));
+        assert!(
+            core.pending_oob.lock().unwrap().is_some(),
+            "pending_oob must stay active on timeout so Use browser instead works"
+        );
+
+        let cancelled = core
+            .start_outlook_graph_oob_with_capture_and_finish(
+                None,
+                |_| async { oauth::oob_capture::OobCaptureResult::Cancelled },
+                |_| Ok(()),
+                |_| async { Ok(dummy_account()) },
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            cancelled,
+            OutlookGraphOobConnectOutcome::Cancelled
+        ));
+        assert!(
+            core.pending_oob.lock().unwrap().is_none(),
+            "pending_oob must be cleared when user closes embedded sign-in"
         );
     }
 }
