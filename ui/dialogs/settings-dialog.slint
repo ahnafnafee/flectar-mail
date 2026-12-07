@@ -3118,7 +3118,6 @@ export component SettingsDialog inherits Rectangle {
                                         clicked => { root.open_new_mail_account(); }
                                     }
                                     if root.oauth_in_progress : Button {
-                                        height: 52px;
                                         text: @tr("Cancel sign-in");
                                         clicked => { root.cancel_oauth(); }
                                     }
