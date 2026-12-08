@@ -11,7 +11,7 @@
 #
 # The staged layout mirrors the installed directory: the exe, pdfium.dll, the
 # root notices, LICENSES (repo texts plus the two bundled font families) and
-# the pdfium license folder that pdfium-render's build script downloads.
+# PDFium licenses from the same pinned archive as CI.
 param(
     [ValidateSet("x64", "arm64")]
     [string]$Arch = "x64",
@@ -19,24 +19,30 @@ param(
 )
 $ErrorActionPreference = "Stop"
 $repo = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
-$pkg = Join-Path $repo "target\package\windows"
-
-Remove-Item $pkg -Recurse -Force -ErrorAction SilentlyContinue
-New-Item -ItemType Directory -Path $pkg -Force | Out-Null
-
-$exe = Join-Path $repo "target\release\flectar-mail.exe"
-if (-not (Test-Path $exe)) {
+$target = Join-Path $repo "target"
+$packageRoot = Join-Path $target "package"
+$pkg = Join-Path $packageRoot "windows"
+$exe = Join-Path $target "release\flectar-mail.exe"
+if (-not (Test-Path -LiteralPath $exe)) {
     throw "target\release\flectar-mail.exe is missing; run cargo build --release first."
 }
-Copy-Item $exe $pkg
 
-$pdfium = Get-ChildItem (Join-Path $repo "target\release") -Recurse -Filter "pdfium.dll" -ErrorAction SilentlyContinue |
-    Select-Object -First 1
-if ($pdfium) {
-    Copy-Item $pdfium.FullName $pkg
-} else {
-    Write-Warning "pdfium.dll not found under target\release; the installer will omit it."
+foreach ($directory in @($target, $packageRoot, $pkg)) {
+    if (Test-Path -LiteralPath $directory) {
+        $item = Get-Item -LiteralPath $directory
+        if ($item.FullName -ine $directory -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "Unexpected Windows staging path: $directory"
+        }
+    }
 }
+if (Test-Path -LiteralPath $pkg) {
+    Remove-Item -LiteralPath $pkg -Recurse -Force
+}
+New-Item -ItemType Directory -Path $pkg -Force | Out-Null
+Copy-Item -LiteralPath $exe -Destination $pkg
+
+& python (Join-Path $repo "scripts\stage-pdfium.py") "win-$Arch" $pkg --cache (Join-Path $target "pdfium-cache")
+if ($LASTEXITCODE -ne 0) { throw "PDFium staging failed." }
 
 foreach ($doc in @("LICENSE", "README.md", "THIRD_PARTY_NOTICES.md")) {
     Copy-Item (Join-Path $repo $doc) $pkg
@@ -51,17 +57,14 @@ foreach ($family in @(
     Copy-Item (Join-Path $repo "resources\fonts\$($family.Dir)") (Join-Path $lic $family.Name) -Recurse
 }
 
-$pdfLic = Get-ChildItem (Join-Path $repo "target\release\build") -Recurse -Directory -Filter "pdfium-licenses" -ErrorAction SilentlyContinue |
-    Select-Object -First 1
-if ($pdfLic) {
-    Copy-Item $pdfLic.FullName (Join-Path $pkg "pdfium-licenses") -Recurse
-} else {
-    Write-Warning "pdfium-licenses not found under target\release\build; the installer will omit it."
-}
-
-$core = Get-Content (Join-Path $repo "crates\flectar-mail-core\Cargo.toml") -Raw
-$version = [regex]::Match($core, 'version = "([^"]+)"').Groups[1].Value
+$manifest = Get-Content -LiteralPath (Join-Path $repo "Cargo.toml") -Raw
+$version = [regex]::Match($manifest, '(?m)^version\s*=\s*"([^"]+)"').Groups[1].Value
+if (-not $version) { throw "The app version is missing from Cargo.toml." }
 $nativeVersion = ($version -replace '[-+].*$', "") + ".0"
+
+$fileCount = (Get-ChildItem -LiteralPath $pkg -Recurse -File | Measure-Object).Count
+Write-Host "Staged $fileCount files; version $version (native $nativeVersion)."
+if ($SkipIscc) { return }
 
 $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
 if (-not $iscc) {
@@ -70,9 +73,6 @@ if (-not $iscc) {
 if (-not $iscc -or -not (Test-Path $iscc)) {
     throw "ISCC.exe not found; install Inno Setup 6 (winget install JRSoftware.InnoSetup)."
 }
-
-Write-Host "Staged $(Get-ChildItem $pkg -Recurse -File | Measure-Object).Count files; version $version (native $nativeVersion)."
-if ($SkipIscc) { return }
 
 & $iscc "/DAppVersion=$version" "/DNativeVersion=$nativeVersion" "/DArch=$Arch" `
     (Join-Path $repo "platform\windows\installer.iss")
