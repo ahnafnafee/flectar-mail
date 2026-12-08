@@ -1207,6 +1207,7 @@ fn show_preferences(
     app.global::<MessageColors>()
         .set_preference(settings.message_appearance.as_str().into());
     app.set_monochrome_sidebar_icons(settings.monochrome_sidebar_icons);
+    crate::sidebar_views::apply(app, state, &settings.sidebar_views);
     crate::corners::apply(app, settings.corners);
     app.set_show_avatars(settings.show_avatars);
     app.set_show_tabs(settings.show_tabs);
@@ -1296,7 +1297,6 @@ fn reload_accounts(
                 clear_account_form: false,
                 finishes_account_setup: false,
                 finishes_oauth: false,
-                close_to_tray: None,
             })
             .await;
     });

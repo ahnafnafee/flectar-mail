@@ -1,7 +1,7 @@
 # Installing Flectar Mail
 
 Flectar Mail is in development and isn't stable yet. Preview builds are
-published on [GitHub Releases](https://github.com/flectar/mail/releases). The
+published on [GitHub Releases](https://github.com/flectar/mail/releases/latest). The
 [README](../README.md#-get-flectar-mail) lists the files for each platform.
 
 The builds from GitHub Releases tell you when a newer version is out. Once a
@@ -59,11 +59,14 @@ The commands below install the x64 files, and the arm64 files install the same
 way.
 
 ```bash
+sudo apt install ./flectar-mail-<version>-linux-x64.deb
 sudo dnf install ./flectar-mail-<version>-linux-x64.rpm
 sudo zypper install ./flectar-mail-<version>-linux-x64.rpm
 flatpak install --user ./flectar-mail-<version>-linux-x64.flatpak
 flatpak run com.flectar.mail
 ```
+
+The Debian package needs Debian 12 or later, or Ubuntu 22.04 or later.
 
 ### Raspberry Pi
 
@@ -118,13 +121,13 @@ while waiting for an RPM release built with the compatibility checks above.
 The Flatpak preview is provided as a standalone test bundle. It is not yet a
 Flathub package and therefore does not receive automatic Flathub updates. It has
 no tray icon, because the tray backend can't use a sandbox-safe D-Bus name yet.
-Instead, **Keep running in the background** in Settings → General keeps it
-checking for new mail after you close the window, once the desktop's Background
-portal allows it. Open Flectar Mail again to bring the window back, and press
-Ctrl+Q in it to quit. GNOME also lists it under Background Apps in the system
-menu, where you can quit it too.
+Instead, **Keep running in the background** in Settings → General → System
+integration keeps it checking for new mail after you close the window, once the
+desktop's Background portal allows it. Open Flectar Mail again to bring the
+window back, and press Ctrl+Q in it to quit. GNOME also lists it under
+Background Apps in the system menu, where you can quit it too.
 Starting automatically at sign-in goes through the same portal, and starts
-without a window while background mode is on. The app icon stays orange there,
+without a window while **Start in the background** is on. The app icon stays orange there,
 because the sandbox cannot change the launcher icon on the host.
 
 ### Keyring
@@ -204,7 +207,7 @@ ID:
   it.
 - [Sideloadly](https://sideloadly.io) on Windows or macOS: install
   `flectar-mail-<version>-ios-arm64.ipa` from the
-  [release](https://github.com/flectar/mail/releases) with your Apple ID.
+  [release](https://github.com/flectar/mail/releases/latest) with your Apple ID.
 
 After the first install, turn on **Settings > Privacy & Security > Developer
 Mode**. With a free Apple ID, sideloaded apps stop opening after 7 days unless

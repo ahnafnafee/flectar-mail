@@ -8502,8 +8502,13 @@ impl Core {
                     .and_then(|raw| crate::mime::extract_attachment(&raw, part_id));
                 match cached {
                     Ok(value) => Some(value),
-                    Err(error) if imap_section.is_none()
-                        && self.account_protocol(row.account_id).await? != MailProtocol::OutlookGraph => return Err(error),
+                    Err(error)
+                        if imap_section.is_none()
+                            && self.account_protocol(row.account_id).await?
+                                != MailProtocol::OutlookGraph =>
+                    {
+                        return Err(error);
+                    }
                     Err(_) => None,
                 }
             }
@@ -9182,10 +9187,13 @@ impl Core {
         Ok(events)
     }
 
-    /// Create a meeting. The event lands on the local calendar immediately;
-    /// if it has attendees, an invite email with an ICS (METHOD:REQUEST) is
-    /// drafted and queued through the normal send pipeline (undo window,
-    /// offline queueing, sent-folder append all apply).
+    /// Create a meeting. The event lands on the local calendar immediately,
+    /// in the calendar chosen for it or else the account's default, and goes
+    /// up to that calendar's server. Its guests hear of it once: from that
+    /// server when it invites them, else by an invitation mail with an ICS
+    /// (METHOD:REQUEST), drafted and queued through the normal send pipeline
+    /// (undo window, offline queueing, sent-folder append all apply). See
+    /// [`guests_of`].
     pub async fn create_event(&self, args: CreateEventArgs) -> Result<CalendarEvent> {
         if args.summary.trim().is_empty() {
             return Err(CoreError::Other("event needs a title".into()));
@@ -9209,18 +9217,6 @@ impl Core {
                 "connect a mail account before inviting attendees".into(),
             ));
         }
-        // Invitations go by mail, so an account that only receives can't
-        // invite anyone, and nothing is saved for them (#252).
-        if !args.attendees.is_empty()
-            && let Some(config) = self
-                .db
-                .read(move |conn| repo::accounts::get_config(conn, account_id))
-                .await?
-            && !config.sends_mail()
-        {
-            return Err(receive_only_error(&config));
-        }
-
         if let Some(calendar_id) = args.calendar_id {
             let cal = self
                 .calendar_db
@@ -9254,34 +9250,108 @@ impl Core {
             })
             .collect();
 
+        let (config, own) = if args.attendees.is_empty() {
+            (None, repo::sender_identities::OwnAddresses::default())
+        } else {
+            self.db
+                .read(move |conn| {
+                    Ok((
+                        repo::accounts::get_config(conn, account_id)?,
+                        repo::sender_identities::own_addresses(conn, account_id)?,
+                    ))
+                })
+                .await?
+        };
         let ev = args.clone();
         let organizer_email = account
             .as_ref()
             .map(|a| a.email.clone())
             .unwrap_or_default();
         let uid_for_db = uid.clone();
-        let event_id = self
-            .calendar_db
-            .write(move |conn| {
-                repo::calendar::insert_local(
-                    conn,
-                    account_id,
-                    ev.calendar_id,
-                    &uid_for_db,
-                    ev.summary.trim(),
-                    ev.location.as_deref(),
-                    ev.description.as_deref(),
-                    ev.join_url.as_deref(),
-                    &organizer_email,
-                    &attendees,
-                    ev.starts_at,
-                    ev.ends_at,
-                    ev.all_day,
-                )
-            })
+        let (event_id, guests) =
+            self.calendar_db
+                .write(move |conn| {
+                    let tx = conn.transaction()?;
+                    // None chosen: the account's default calendar, which the
+                    // event goes up to anyway (see caldav::route::destination),
+                    // so that its invitations and later edits go by that calendar.
+                    let calendar_id = match ev.calendar_id {
+                        Some(calendar_id) => Some(calendar_id),
+                        None => repo::caldav::default_calendar(&tx, account_id)?
+                            .map(|calendar| calendar.id),
+                    };
+                    let event_id = repo::calendar::insert_local(
+                        &tx,
+                        account_id,
+                        calendar_id,
+                        &uid_for_db,
+                        ev.summary.trim(),
+                        ev.location.as_deref(),
+                        ev.description.as_deref(),
+                        ev.join_url.as_deref(),
+                        &organizer_email,
+                        &attendees,
+                        ev.starts_at,
+                        ev.ends_at,
+                        ev.all_day,
+                    )?;
+                    let guests = if attendees.is_empty() {
+                        Vec::new()
+                    } else {
+                        let (row, calendar, scheduling) = edit_context_in(&tx, event_id)?;
+                        guests_of(
+                            &row,
+                            calendar.as_ref(),
+                            scheduling.as_ref(),
+                            &own,
+                            &organizer_email,
+                        )
+                    };
+                    // Invitations by mail need an account that sends it, and
+                    // nothing is saved without them (#252).
+                    if !guests.is_empty()
+                        && let Some(config) = &config
+                        && !config.sends_mail()
+                    {
+                        return Err(receive_only_error(config));
+                    }
+                    tx.commit()?;
+                    Ok((event_id, guests))
+                })
+                .await?;
+
+        self.enqueue_cal_push(event_id, account_id, "cal_put")
             .await?;
 
-        if !args.attendees.is_empty() {
+        // Microsoft accounts have no CalDAV endpoint, so also write the event
+        // into their Outlook / Microsoft 365 calendar via Graph - that is what
+        // Teams and Outlook show, and Exchange then invites its guests. Best-
+        // effort: a Graph failure (e.g. the account predates the calendar
+        // consent) must not fail event creation, which already succeeded
+        // locally, and its guests are invited by mail then. Skipped when the
+        // account has a calendar connection: the sync task pushes the event
+        // to its calendar (and a second direct POST would duplicate the event
+        // in Outlook).
+        let mut exchange_invites = false;
+        if account
+            .as_ref()
+            .is_some_and(|account| account.provider == Provider::Microsoft)
+        {
+            let has_connection = self
+                .calendar_db
+                .read(move |conn| repo::caldav::account_has_connections(conn, account_id))
+                .await?;
+            if !has_connection {
+                match self.push_event_to_graph(account_id, &args).await {
+                    Ok(()) => exchange_invites = true,
+                    Err(e) => {
+                        tracing::warn!(error = %e, "graph: could not sync event to Outlook calendar");
+                    }
+                }
+            }
+        }
+
+        if !guests.is_empty() && !exchange_invites {
             let Some(account) = account.as_ref() else {
                 return Err(CoreError::Other(
                     "connect a mail account before inviting attendees".into(),
@@ -9308,7 +9378,7 @@ impl Core {
             self.send_calendar_mail(CalendarMail {
                 account_id,
                 from: None,
-                to: args.attendees.clone(),
+                to: guests,
                 subject: format!("Invitation: {}", args.summary.trim()),
                 body_text,
                 ics: &ics,
@@ -9316,29 +9386,6 @@ impl Core {
                 in_reply_to: None,
             })
             .await?;
-        }
-
-        self.enqueue_cal_push(event_id, account_id, "cal_put")
-            .await?;
-
-        // Microsoft accounts have no CalDAV endpoint, so also write the event
-        // into their Outlook / Microsoft 365 calendar via Graph - that is what
-        // Teams and Outlook show. Best-effort: a Graph failure (e.g. the
-        // account predates the calendar consent) must not fail event creation,
-        // which already succeeded locally. Skipped when the account has a
-        // calendar connection: the sync task pushes the event to its calendar
-        // (and a second direct POST would duplicate the event in Outlook).
-        if account
-            .as_ref()
-            .is_some_and(|account| account.provider == Provider::Microsoft)
-        {
-            let has_connection = self
-                .calendar_db
-                .read(move |conn| repo::caldav::account_has_connections(conn, account_id))
-                .await?;
-            if !has_connection && let Err(e) = self.push_event_to_graph(account_id, &args).await {
-                tracing::warn!(error = %e, "graph: could not sync event to Outlook calendar");
-            }
         }
 
         self.bus.emit(CoreEvent::RemindersChanged);
@@ -9738,22 +9785,7 @@ impl Core {
         Option<caldav::discovery::Scheduling>,
     )> {
         self.calendar_db
-            .read(move |conn| {
-                let row = repo::calendar::sync_row_for(conn, event_id)?
-                    .ok_or_else(|| CoreError::NotFound("event".into()))?;
-                let calendar = row
-                    .event
-                    .calendar_id
-                    .map(|id| repo::caldav::get_calendar(conn, id))
-                    .transpose()?
-                    .flatten();
-                let scheduling = match &calendar {
-                    Some(calendar) => repo::caldav::scheduling(conn, calendar.connection_id)?
-                        .map(|(scheduling, _)| scheduling),
-                    None => None,
-                };
-                Ok((row, calendar, scheduling))
-            })
+            .read(move |conn| edit_context_in(conn, event_id))
             .await
     }
 
@@ -12572,14 +12604,30 @@ impl Core {
         self.db.read(|conn| repo::settings::get(conn)).await
     }
 
+    /// Save `settings` in place of the saved settings, whole. Whatever was
+    /// saved since `settings` was read is lost, so a change to some settings
+    /// goes through [`Self::update_settings`] instead (#642).
     pub async fn set_settings(&self, settings: Settings) -> Result<()> {
-        let oauth_settings = settings.clone();
+        self.update_settings(move |current| *current = settings)
+            .await
+    }
+
+    /// Change the saved settings in one write: `change` gets them as saved,
+    /// on the writer thread, so a save made meanwhile, such as preferences
+    /// from another device, isn't undone by an older copy (#642). Returns
+    /// what `change` returns.
+    pub async fn update_settings<T: Send + 'static>(
+        &self,
+        change: impl FnOnce(&mut Settings) -> T + Send + 'static,
+    ) -> Result<T> {
         let now_ms = chrono::Utc::now().timestamp_millis();
-        let synced = self
+        let (settings, value, synced, reminders) = self
             .db
             .write(move |conn| {
                 let tx = conn.transaction()?;
                 let previous = repo::settings::get(&tx)?;
+                let mut settings = previous.clone();
+                let value = change(&mut settings);
                 // Allow unrelated settings to be saved even if an older build
                 // persisted invalid OAuth keys; validate any newly supplied ID.
                 if settings.google_client_id != previous.google_client_id {
@@ -12606,15 +12654,12 @@ impl Core {
                 tx.commit()?;
                 let reminders = previous.event_reminders != settings.event_reminders
                     || previous.default_reminders != settings.default_reminders;
-                Ok((
-                    device_sync::synced_settings_changed(&previous, &settings) || app_keys,
-                    reminders,
-                ))
+                let synced = device_sync::synced_settings_changed(&previous, &settings) || app_keys;
+                Ok((settings, value, synced, reminders))
             })
             .await?;
-        let (synced, reminders) = synced;
         // Keep the resolver in the same order as persisted writes.
-        apply_oauth_settings(&oauth_settings);
+        apply_oauth_settings(&settings);
         if synced {
             self.device_sync_now();
         }
@@ -12624,11 +12669,11 @@ impl Core {
         // Downloads that waited for an unmetered connection go on (#253).
         if self
             .metered
-            .set_pause(oauth_settings.pause_downloads_when_metered)
+            .set_pause(settings.pause_downloads_when_metered)
         {
             self.downloads_may_go_on().await;
         }
-        Ok(())
+        Ok(value)
     }
 
     /// Tell how this device finds out whether its connection is metered,
@@ -13127,9 +13172,8 @@ impl Core {
                 "unsupported sync interval: {minutes} minutes"
             )));
         }
-        let mut settings = self.get_settings().await?;
-        settings.sync_interval_minutes = minutes;
-        self.set_settings(settings).await?;
+        self.update_settings(move |settings| settings.sync_interval_minutes = minutes)
+            .await?;
 
         // Wake every live provider so the newly persisted cadence takes effect
         // now instead of after its previous timeout expires.
@@ -14135,9 +14179,36 @@ pub(crate) fn mark_invitations(
     }
 }
 
-/// The guests of the meeting `row` that this app tells of a change to it by
-/// mail, as its copy here reads (see [`event_edit::guests_to_tell`]). None
-/// for an event no one organizes.
+/// [`Core::edit_context`], read through `conn`.
+fn edit_context_in(
+    conn: &rusqlite::Connection,
+    event_id: i64,
+) -> Result<(
+    repo::calendar::SyncRow,
+    Option<Calendar>,
+    Option<caldav::discovery::Scheduling>,
+)> {
+    let row = repo::calendar::sync_row_for(conn, event_id)?
+        .ok_or_else(|| CoreError::NotFound("event".into()))?;
+    let calendar = row
+        .event
+        .calendar_id
+        .map(|id| repo::caldav::get_calendar(conn, id))
+        .transpose()?
+        .flatten();
+    let scheduling = match &calendar {
+        Some(calendar) => repo::caldav::scheduling(conn, calendar.connection_id)?
+            .map(|(scheduling, _)| scheduling),
+        None => None,
+    };
+    Ok((row, calendar, scheduling))
+}
+
+/// The guests of the meeting `row` that this app tells of it or of a change
+/// to it by mail, as its copy here reads (see [`event_edit::guests_to_tell`]).
+/// None for an event no one organizes, and for one in a Microsoft 365
+/// calendar, whose guests Exchange invites and tells of every change itself
+/// (Microsoft Graph's create and update event).
 fn guests_of(
     row: &repo::calendar::SyncRow,
     calendar: Option<&Calendar>,
@@ -14153,6 +14224,9 @@ fn guests_of(
     else {
         return Vec::new();
     };
+    if calendar.is_some_and(|calendar| calendar.kind == CalendarConnectionKind::Microsoft) {
+        return Vec::new();
+    }
     let copy = caldav::push::build_put_body(row, Some(email));
     event_edit::guests_to_tell(&copy, organizer, calendar.is_some(), scheduling, own)
 }
@@ -21027,7 +21101,11 @@ mod outlook_graph_oob_fallthrough_tests {
             .start_outlook_graph_oob_with_capture_and_finish(
                 None,
                 |pending| async move {
-                    assert!(pending.auth_url.contains("urn%3Aietf%3Awg%3Aoauth%3A2.0%3Aoob"));
+                    assert!(
+                        pending
+                            .auth_url
+                            .contains("urn%3Aietf%3Awg%3Aoauth%3A2.0%3Aoob")
+                    );
                     oauth::oob_capture::OobCaptureResult::Captured(
                         "0.AXEA_captured-embedded-code".into(),
                     )
@@ -21102,5 +21180,74 @@ mod outlook_graph_oob_fallthrough_tests {
             core.pending_oob.lock().unwrap().is_none(),
             "pending_oob must be cleared when user closes embedded sign-in"
         );
+    }
+}
+
+#[cfg(test)]
+mod settings_update_tests {
+    use super::*;
+
+    /// A change that waits for the writer behind another save, such as
+    /// preferences from another device, keeps that save (#642).
+    #[tokio::test]
+    async fn a_change_keeps_what_was_saved_while_it_waited() {
+        let tmp = tempfile::tempdir().unwrap();
+        let core = Core::start(Paths::for_tests(tmp.path())).await.unwrap();
+        let before = core.get_settings().await.unwrap();
+        assert_ne!(before.theme, "carbon");
+
+        // Hold the writer, as a long sync does.
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let hold = core.db.write(move |_| {
+            let _ = held.recv();
+            Ok(())
+        });
+        tokio::pin!(hold);
+        assert!(futures::poll!(hold.as_mut()).is_pending());
+
+        // A theme chosen on another device is saved first, then a change
+        // made here.
+        let synced = core.db.write(|conn| {
+            let mut settings = repo::settings::get(conn)?;
+            settings.theme = "carbon".into();
+            repo::settings::set(conn, &settings)
+        });
+        tokio::pin!(synced);
+        assert!(futures::poll!(synced.as_mut()).is_pending());
+        let change = core.update_settings(|settings| settings.show_tabs = !settings.show_tabs);
+        tokio::pin!(change);
+        assert!(futures::poll!(change.as_mut()).is_pending());
+
+        release.send(()).unwrap();
+        hold.await.unwrap();
+        synced.await.unwrap();
+        change.await.unwrap();
+
+        let saved = core.get_settings().await.unwrap();
+        assert_eq!(saved.theme, "carbon");
+        assert_eq!(saved.show_tabs, !before.show_tabs);
+    }
+
+    /// What the change returns comes back, after the same checks a whole
+    /// save gets.
+    #[tokio::test]
+    async fn a_change_returns_its_value_and_is_checked_like_a_save() {
+        let tmp = tempfile::tempdir().unwrap();
+        let core = Core::start(Paths::for_tests(tmp.path())).await.unwrap();
+        let before = core.get_settings().await.unwrap().sync_interval_minutes;
+        assert_ne!(before, 15);
+
+        let was = core
+            .update_settings(|settings| std::mem::replace(&mut settings.sync_interval_minutes, 15))
+            .await
+            .unwrap();
+        assert_eq!(was, before);
+        assert_eq!(core.get_settings().await.unwrap().sync_interval_minutes, 15);
+
+        let invalid = core
+            .update_settings(|settings| settings.google_client_id = "not a client id".into())
+            .await;
+        assert!(invalid.is_err());
+        assert_eq!(core.get_settings().await.unwrap().google_client_id, "");
     }
 }

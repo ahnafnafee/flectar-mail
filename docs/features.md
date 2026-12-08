@@ -10,6 +10,7 @@ A closer look at what the [README](../README.md) summarizes.
 - [Advanced account settings](#advanced-account-settings)
 - [Special folders](#special-folders)
 - [Choosing folders](#choosing-folders)
+- [Mailboxes in the sidebar](#mailboxes-in-the-sidebar)
 - [Sender addresses](#sender-addresses)
 - [Automatic Cc and Bcc](#automatic-cc-and-bcc)
 - [New-mail notifications](#new-mail-notifications)
@@ -358,10 +359,10 @@ accounts.
 
 A Gmail account's labels show as Gmail's own label list shows them, which
 **Show in label list** in Gmail's settings sets. A label Gmail hides waits under
-**More** below the account's other labels, and one Gmail shows only while it
-has unread mail waits there while it has none. **Hide label** and **Show label**
-in a label's menu change it in Gmail too, so Gmail on the web and your other
-devices follow.
+**More**, after the account's other labels, and opening **More** lists it below.
+One Gmail shows only while it has unread mail waits there while it has none.
+**Hide label** and **Show label** in a label's menu change it in Gmail too, so
+Gmail on the web and your other devices follow.
 
 An IMAP or JMAP account can also leave folders out of what this device syncs,
 such as a large archive. Turn off a folder's **Sync** switch in **Folders**, and
@@ -369,6 +370,22 @@ its mail stops downloading in the background, while the mail already here
 stays. Opening the folder checks it then. Mail that's in a synced folder too
 keeps syncing. The Inbox, Sent and Drafts always sync, and each device keeps its
 own choice.
+
+## Mailboxes in the sidebar
+
+Starred, Snoozed, Sent, Scheduled, Archive, Spam, Trash and Drafts each show in
+the sidebar when you choose. **Show in sidebar** in a mailbox's menu offers
+**Always**, **If not empty**, which shows it only while it holds mail, and
+**Under More**, which keeps it under a **More** row after the other mailboxes,
+shut until you open it. **Sidebar** in Settings → General lists every mailbox
+with its choice. A choice applies to the mailbox in every account and in All
+accounts, and Flectar Mail Sync takes it to your other devices.
+
+Snoozed and Scheduled show only while they hold mail, and the others always,
+until you choose otherwise. Sent and Archive hold mail from an account's first
+days, so they offer no **If not empty**. The Inbox always shows, and so does the
+mailbox you have open, below **More** when it's under it. A mailbox with folders
+in it keeps its row while it's empty.
 
 ## Sender addresses
 
@@ -425,8 +442,9 @@ an archive, without opening the window. A notification goes away by itself once
 its message is read, leaves the Inbox, is snoozed, or is deleted, here or on
 another device. Only mail from people plays a sound, once per batch; turn it off
 with **Notification sounds** in Settings → Notifications. To keep getting
-notifications with the window closed, turn on **Keep running in system tray** in
-Settings → General, or **Keep running in the background** in the Flatpak.
+notifications with the window closed, turn on **Minimize to tray on close** in
+Settings → General → System integration, or **Keep running in the background**
+in the Flatpak.
 
 macOS asks for permission the first time Flectar Mail has a notification to
 show. If notifications are turned off for Flectar Mail in the system's settings,
@@ -460,9 +478,9 @@ turn it off with **Unread count on the app icon** in Settings → Notifications.
 macOS shows it on the Dock and iOS on the Home Screen icon when badges are
 allowed for Flectar Mail in its notification settings, Windows on the taskbar
 button, and Linux on docks that show counts, such as KDE Plasma's, Ubuntu Dock
-and Dash to Dock, elementary OS's and Plank. With **Keep running in system
-tray** on, the tray icon shows the count too on Windows and Linux, so it stays
-in sight while the window is closed. Pointing at the tray icon shows the number
+and Dash to Dock, elementary OS's and Plank. With **Show tray icon** on, the
+tray icon shows the count too on Windows and Linux, so it stays in sight while
+the window is closed. Pointing at the tray icon shows the number
 as well, except in GNOME, whose top bar has no tooltips.
 
 ## Event reminders
@@ -523,9 +541,9 @@ system shows them as they were when Flectar Mail last ran, so an event added,
 moved or cancelled on another device after you quit reminds you as it now is
 once the app runs again. If Windows can't show a reminder at its time, as when
 the computer is off, Flectar Mail shows it once it runs, until the event ends.
-On Linux, to get reminders with the window closed, turn on **Keep running in
-system tray** in Settings → General, or **Keep running in the background** in
-the Flatpak.
+On Linux, to get reminders with the window closed, turn on **Minimize to tray
+on close** in Settings → General → System integration, or **Keep running in the
+background** in the Flatpak.
 
 ## Profiles and account colors
 
@@ -630,6 +648,35 @@ message moved into a window of its own opens at the size the last one had. With
 **Write in a new window** on in Settings → General → Writing, new messages,
 replies, forwards and drafts open in a window of their own, so your mail stays
 in view while you write.
+
+## System integration
+
+**Show tray icon** in Settings → General → System integration keeps a Flectar
+Mail icon in the system tray, or in the menu bar on macOS. On Windows and Linux,
+clicking the icon hides the window you're looking at, and brings it back
+otherwise. Its menu shows the window or quits Flectar Mail. With **Minimize to
+tray on close** on, closing the window keeps Flectar Mail running in the tray,
+so mail keeps syncing and notifications keep coming until you choose **Quit**
+there. Opening Flectar Mail again also brings the window back. On Linux the
+icon needs a desktop with a tray, which GNOME has only with an extension such as
+AppIndicator.
+
+**Start automatically** opens Flectar Mail when you sign in, and is also listed
+in your system's startup apps. With **Start minimized to tray** on too, it
+starts with its window closed while mail syncs, unless Linux has no tray to
+bring the window back from. Opening Flectar Mail yourself always shows the
+window. Closing to the tray and starting in it both need the icon, so turning
+either on shows it, and hiding the icon turns both off.
+
+The Flatpak has no tray icon. **Keep running in the background** and **Start in
+the background** keep it running with the window closed instead, once the
+desktop's Background portal allows it, and opening Flectar Mail again brings the
+window back.
+
+**Make default** under **Default email app** has Flectar Mail open the email
+links in browsers and other apps, as a new message for you to review. Windows
+opens Default apps in Windows Settings for you to choose Flectar Mail there, and
+macOS asks you to confirm the change.
 
 ## Calendar, contacts, and files
 
@@ -946,14 +993,18 @@ brings it back to the top. Choose **Snooze…** in a message's menu or the mail
 list's, also for several checked conversations at once, and pick **Later
 today** (in the evening, offered until 5 PM), **Tomorrow** or **Next week**
 (in the morning), **This weekend** (Saturday morning), or a date and time of
-your own. Snoozed conversations wait in **Snoozed** in the sidebar, each with
-the time it comes back, and **Unsnooze** there brings one back at once.
+your own. A notice says when they come back. Snoozed conversations wait in
+**Snoozed** in the sidebar, each with the time it comes back, and **Unsnooze**
+there brings one back at once. Snoozed shows while it holds a conversation,
+unless you [choose otherwise](#mailboxes-in-the-sidebar).
 
 ## Send later
 
 The clock beside **Send** in the composer schedules the message for
 **Tomorrow morning**, **Tomorrow afternoon**, **Monday morning**, or a date and
-time of your own. Scheduled messages wait in **Scheduled** in the sidebar.
+time of your own. Scheduled messages wait in **Scheduled** in the sidebar, which
+shows while it holds one unless you
+[choose otherwise](#mailboxes-in-the-sidebar).
 Open one to send it now, pick another time, or **Cancel send**, which makes it
 a draft again. Moving a scheduled message, or a conversation with one, to
 Trash cancels the send, so Flectar Mail asks first. **Undo** brings the mail
@@ -963,9 +1014,9 @@ Deleting a scheduled message for good, also by emptying Trash, cancels its
 send. A message that is being sent can't be deleted until it has gone out.
 
 The device you scheduled a message on sends it at its time, as long as
-Flectar Mail runs there. With **Keep running in system tray** (**Keep running
-in the background** where there is no tray) in Settings → General, closing
-the window keeps it running. If Flectar Mail isn't running at the time, the
+Flectar Mail runs there. With **Minimize to tray on close** (**Keep running in
+the background** in the Flatpak) in Settings → General → System integration,
+closing the window keeps it running. If Flectar Mail isn't running at the time, the
 message goes out as soon as it starts again. A JMAP server that holds
 scheduled mail itself, in a Scheduled mailbox, sends the message even with
 all your devices off.

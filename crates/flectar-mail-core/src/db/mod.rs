@@ -219,6 +219,10 @@ pub(crate) fn startup_presentation(path: &Path) -> StartupPresentation {
     let Some(value) = startup_settings_value(path) else {
         return StartupPresentation::default();
     };
+    let close_to_tray = value
+        .get("closeToTray")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or_default();
     StartupPresentation {
         workspace_list_pane_width: value
             .get("workspaceListPaneWidth")
@@ -228,10 +232,11 @@ pub(crate) fn startup_presentation(path: &Path) -> StartupPresentation {
             .get("windowFrame")
             .and_then(serde_json::Value::as_str)
             .map(|frame| normalized_window_frame(frame).to_owned()),
-        close_to_tray: value
-            .get("closeToTray")
+        close_to_tray,
+        start_minimized: value
+            .get("startMinimized")
             .and_then(serde_json::Value::as_bool)
-            .unwrap_or_default(),
+            .unwrap_or(close_to_tray),
         app_icon: value
             .get("appIcon")
             .and_then(serde_json::Value::as_str)
@@ -244,6 +249,10 @@ pub(crate) fn startup_presentation(path: &Path) -> StartupPresentation {
             Some(false) => MailGrouping::Messages,
             _ => MailGrouping::Conversations,
         },
+        sidebar_views: value
+            .get("sidebarViews")
+            .and_then(|views| serde_json::from_value(views.clone()).ok())
+            .unwrap_or_default(),
     }
 }
 
@@ -947,6 +956,27 @@ mod startup_preference_tests {
     }
 
     #[test]
+    fn startup_sidebar_shows_the_mailboxes_where_they_were_chosen() {
+        use crate::models::{SidebarView, SidebarVisibility};
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("mail.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO app_settings (key, value)
+             VALUES ('settings', '{\"sidebarViews\": {\"spam\": \"underMore\"}}');",
+        )
+        .unwrap();
+        drop(conn);
+        let views = startup_presentation(&path).sidebar_views;
+        assert_eq!(views.get(SidebarView::Spam), SidebarVisibility::UnderMore);
+        assert_eq!(
+            views.get(SidebarView::Snoozed),
+            SidebarVisibility::IfNotEmpty
+        );
+    }
+
+    #[test]
     fn startup_width_is_bounded_and_missing_state_is_non_fatal() {
         let temp = tempfile::tempdir().unwrap();
         let missing = temp.path().join("missing.db");
@@ -1016,6 +1046,32 @@ mod startup_preference_tests {
             conn.execute("UPDATE app_settings SET value = ?1", [value])
                 .unwrap();
             assert!(!startup_presentation(&path).close_to_tray, "{value}");
+        }
+    }
+
+    #[test]
+    fn startup_minimized_follows_close_to_tray_until_chosen() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("mail.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO app_settings (key, value) VALUES ('settings', '{}');",
+        )
+        .unwrap();
+        for (value, minimized) in [
+            ("{}", false),
+            ("{\"closeToTray\": true}", true),
+            ("{\"closeToTray\": true, \"startMinimized\": false}", false),
+            ("{\"closeToTray\": false, \"startMinimized\": true}", true),
+        ] {
+            conn.execute("UPDATE app_settings SET value = ?1", [value])
+                .unwrap();
+            assert_eq!(
+                startup_presentation(&path).start_minimized,
+                minimized,
+                "{value}"
+            );
         }
     }
 

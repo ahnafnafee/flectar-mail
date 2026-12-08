@@ -88,7 +88,7 @@ pub use notifications::engine::{
 pub use notifications::{
     Act, Alert, AlertId, Availability, Badge, Controls, EventRoute, Failure, FixedWords,
     HostFuture, NewMailNotification, NotificationHost, Response, Route, parse_payload, payload,
-    respond,
+    refresh_notification_availability, respond,
 };
 mod app_language;
 mod automatic_copies;
@@ -139,6 +139,7 @@ mod signature_pictures;
 pub mod spelling;
 pub use spelling::{SpellingHost, SpellingSession};
 mod sidebar_model;
+mod sidebar_views;
 #[cfg(desktop)]
 mod single_instance;
 mod startup;
@@ -626,7 +627,6 @@ struct UiTaskUpdate {
     clear_account_form: bool,
     finishes_account_setup: bool,
     finishes_oauth: bool,
-    close_to_tray: Option<bool>,
 }
 
 #[derive(Clone, Default)]
@@ -751,6 +751,10 @@ struct InboxState {
     mailboxes: Vec<MailboxEntry>,
     unified_mailboxes: Vec<MailboxEntry>,
     sidebar_badges: SidebarBadges,
+    /// Where the sidebar shows each built-in mailbox (#665).
+    sidebar_views: flectar_mail_core::models::SidebarViews,
+    /// The built-in mailboxes of the shown accounts that hold mail.
+    non_empty_views: sidebar_views::NonEmptyViews,
     /// Unread mail only on the server of the scope it was counted for.
     server_only: Option<(Scope, u32)>,
     /// The searches the sidebar keeps, with their unread mail.
@@ -1423,6 +1427,8 @@ impl InboxState {
             mailboxes: Vec::new(),
             unified_mailboxes: Vec::new(),
             sidebar_badges: SidebarBadges::default(),
+            sidebar_views: Default::default(),
+            non_empty_views: Default::default(),
             server_only: None,
             saved_searches: Vec::new(),
             server_search: Default::default(),
@@ -1431,6 +1437,8 @@ impl InboxState {
             collapsed_sidebar_sections: HashSet::from([
                 "categories".into(),
                 "global-labels".into(),
+                // The mailboxes under More wait there, as in Gmail.
+                sidebar_views::UNIFIED_MORE.into(),
             ]),
             mail_favorites: Vec::new(),
             initialized_sidebar_accounts: HashSet::new(),
@@ -1551,6 +1559,7 @@ impl InboxState {
         self.mailboxes = metadata.mailboxes;
         self.unified_mailboxes = metadata.unified_mailboxes;
         self.sidebar_badges = metadata.sidebar_badges;
+        self.non_empty_views = metadata.non_empty_views;
         self.saved_searches = metadata.saved_searches;
         self.inbox_count = metadata.inbox_count;
         self.server_only = Some((metadata.scope, metadata.server_only_unread));
@@ -1703,6 +1712,7 @@ impl InboxState {
                 messages: &self.messages,
                 mailboxes: &self.mailboxes,
                 unified_mailboxes: &self.unified_mailboxes,
+                non_empty_views: &self.non_empty_views,
             }));
     }
 }
@@ -2159,13 +2169,14 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // the system picker on mobile. The document entry points (compose
     // attachments, account backups, database snapshots) stay available.
     app.set_document_apis_supported(true);
-    // A sign-in launch stays hidden only when the user keeps the app running
-    // with its window closed and has a way back to it; otherwise the window
-    // opens. So does a launch for a click on a notification: a button needs
-    // no window, and a click on the notification itself shows it.
+    // A sign-in launch stays hidden when the user chose to start minimized
+    // and has a way back to the window; otherwise the window opens. A launch
+    // for a click on a notification stays hidden while the app keeps running
+    // with its window closed: a button needs no window, and a click on the
+    // notification itself shows it.
     #[cfg(desktop)]
-    let start_hidden = (background_launch || notifications::launched_for_click())
-        && startup_presentation.close_to_tray
+    let start_hidden = ((background_launch && startup_presentation.start_minimized)
+        || (notifications::launched_for_click() && startup_presentation.close_to_tray))
         && window_controller::can_start_hidden(&runtime);
     #[cfg(mobile)]
     let start_hidden = false;
@@ -2222,6 +2233,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         false,
         warm_start_cache,
     );
+    // The first sidebar, and the cached one, show the mailboxes where they
+    // were chosen.
+    initial_state.sidebar_views = startup_presentation.sidebar_views.clone();
     let kept_resource_wake = resource_wake.clone();
     initial_state
         .kept
@@ -2257,9 +2271,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // A start in the tray needs its icon now; a visible start registers it
     // once full settings are applied, after the first frame.
     if start_hidden {
-        app.set_close_to_tray(true);
+        app.set_close_to_tray(startup_presentation.close_to_tray);
+        app.set_show_tray_icon(true);
     }
-    let tray = create_and_register_window_lifecycle(&app, &runtime)?;
+    // Held until the app quits: the icon goes with it.
+    let _tray = create_and_register_window_lifecycle(&app, &runtime)?;
     #[cfg(desktop)]
     if let Some(instance) = instance.as_mut() {
         let app = app.as_weak();
@@ -5083,7 +5099,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let startup_notification_host = platform.notifications.clone();
     let startup_app = app.as_weak();
     let startup_paths_for_ui = platform.paths.clone();
-    let startup_tray = tray.as_ref().map(|tray| tray.as_weak());
     let startup_metrics_for_ui = startup_metrics.clone();
     let startup_benchmark_disable_background = benchmark_disable_background;
     app.on_drain_startup_updates(move || {
@@ -5231,15 +5246,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
 
                     if let Some(settings) = settings.as_ref() {
                         apply_settings(&app, settings);
-                        if let Some(tray) =
-                            startup_tray.as_ref().and_then(|tray| tray.upgrade())
-                        {
-                            tray.set_enabled(app.get_close_to_tray());
-                        }
+                        sidebar_views::apply(&app, &startup_state, &settings.sidebar_views);
                         // A start in the background, now in the user's
                         // language.
                         #[cfg(feature = "flatpak")]
-                        if app.get_close_to_tray() && !app.window().is_visible() {
+                        if !app.window().is_visible() {
                             window_controller::describe_background(&app, &startup_runtime);
                         }
                     }
@@ -5547,7 +5558,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let ui_task_state = Rc::clone(&state);
     let ui_task_runtime = runtime.clone();
     let ui_task_app = app.as_weak();
-    let ui_task_tray = tray.as_ref().map(|tray| tray.as_weak());
     let removal_contacts = contact_state.clone();
     let removal_contact_generation = contact_load_generation.clone();
     let removal_contacts_loaded = contacts_loaded.clone();
@@ -5579,12 +5589,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 app.set_oauth_oob_error("".into());
                 app.set_oauth_authorization_url("".into());
                 app.set_oauth_browser_error(false);
-            }
-            if let Some(enabled) = update.close_to_tray {
-                app.set_close_to_tray(enabled);
-                if let Some(tray) = ui_task_tray.as_ref().and_then(|tray| tray.upgrade()) {
-                    tray.set_enabled(enabled);
-                }
             }
             let removed_account_id = update
                 .account_removal
@@ -5775,7 +5779,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         }
     });
 
-    register_window_preference_callbacks(&app, tray.as_ref(), &state, &runtime, &ui_task_tx);
+    register_window_preference_callbacks(&app, &state, &runtime);
     tabs::register(
         &app,
         tabs::TabContext {
@@ -5841,7 +5845,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     clear_account_form: false,
                     finishes_account_setup: false,
                     finishes_oauth: false,
-                    close_to_tray: None,
                 })
                 .await;
         });
@@ -5944,7 +5947,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     clear_account_form: false,
                     finishes_account_setup: true,
                     finishes_oauth: false,
-                    close_to_tray: None,
                 })
                 .await;
         });
@@ -5987,7 +5989,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     clear_account_form: false,
                     finishes_account_setup: false,
                     finishes_oauth: false,
-                    close_to_tray: None,
                 })
                 .await;
         });
@@ -6029,7 +6030,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     clear_account_form: false,
                     finishes_account_setup: false,
                     finishes_oauth: false,
-                    close_to_tray: None,
                 })
                 .await;
         });
@@ -6071,7 +6071,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     clear_account_form: false,
                     finishes_account_setup: false,
                     finishes_oauth: false,
-                    close_to_tray: None,
                 })
                 .await;
         });
@@ -6115,7 +6114,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     clear_account_form: false,
                     finishes_account_setup: false,
                     finishes_oauth: false,
-                    close_to_tray: None,
                 })
                 .await;
         });
@@ -6154,7 +6152,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     clear_account_form: false,
                     finishes_account_setup: false,
                     finishes_oauth: false,
-                    close_to_tray: None,
                 })
                 .await;
         });
@@ -6193,7 +6190,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     clear_account_form: false,
                     finishes_account_setup: false,
                     finishes_oauth: false,
-                    close_to_tray: None,
                 })
                 .await;
         });
@@ -6236,7 +6232,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     clear_account_form: false,
                     finishes_account_setup: false,
                     finishes_oauth: false,
-                    close_to_tray: None,
                 })
                 .await;
         });
@@ -6276,7 +6271,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     clear_account_form: false,
                     finishes_account_setup: false,
                     finishes_oauth: false,
-                    close_to_tray: None,
                 })
                 .await;
         });
@@ -6319,7 +6313,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     clear_account_form: false,
                     finishes_account_setup: false,
                     finishes_oauth: false,
-                    close_to_tray: None,
                 })
                 .await;
         });
@@ -7065,6 +7058,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     network::install(&app, &state, &runtime);
     block_sender::install(&app, &state, &runtime);
     saved_searches::install(&app, &state, &runtime);
+    sidebar_views::install(&app, &state, &runtime);
     server_search::install(&app, &state, &runtime);
     mail_rules::install(&app, &state, &runtime, platform.external_urls.clone());
     invitation::install(&app, &state, &calendar_state, &runtime);
@@ -7276,7 +7270,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                             clear_account_form: true,
                             finishes_account_setup: true,
                             finishes_oauth: false,
-                            close_to_tray: None,
                         }
                     }
                     Err(error) => UiTaskUpdate {
@@ -7289,7 +7282,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         clear_account_form: false,
                         finishes_account_setup: true,
                         finishes_oauth: false,
-                        close_to_tray: None,
                     },
                 };
                 let _ = updates.send(update).await;
@@ -7334,7 +7326,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             app.set_oauth_oob_embedded_pending(true);
             app.set_oauth_in_progress(true);
             app.set_sync_status(UiMessage::plain(
-                flectar_mail_core::oauth::oob_capture::EMBEDDED_PENDING_PROMPT,
+                "Finish sign-in in the Microsoft window.",
             ));
             #[cfg(target_os = "windows")]
             let owner_hwnd = crate::window_chrome::main_window().map(|h| h as isize);
@@ -7398,7 +7390,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                                 clear_account_form: false,
                                 finishes_account_setup: false,
                                 finishes_oauth: true,
-                                close_to_tray: None,
                             })
                             .await;
                     }
@@ -7440,7 +7431,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         let _ = updates
                             .send(UiTaskUpdate {
                                 message: UiMessage::plain(
-                                    flectar_mail_core::oauth::oob_capture::EMBEDDED_CANCELLED_MESSAGE,
+                                    "Sign-in was canceled.",
                                 ),
                                 accounts: None,
                                 calendar_connections: None,
@@ -7450,7 +7441,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                                 clear_account_form: false,
                                 finishes_account_setup: false,
                                 finishes_oauth: true,
-                                close_to_tray: None,
                             })
                             .await;
                     }
@@ -7466,7 +7456,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                                 clear_account_form: false,
                                 finishes_account_setup: false,
                                 finishes_oauth: true,
-                                close_to_tray: None,
                             })
                             .await;
                     }
@@ -7526,7 +7515,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         clear_account_form: false,
                         finishes_account_setup: false,
                         finishes_oauth: true,
-                        close_to_tray: None,
                     }
                 }
                 Err(error) => UiTaskUpdate {
@@ -7539,7 +7527,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     clear_account_form: false,
                     finishes_account_setup: false,
                     finishes_oauth: true,
-                    close_to_tray: None,
                 },
             };
             let _ = updates.send(update).await;
@@ -7597,7 +7584,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         app.set_oauth_oob_pending(false);
                         app.set_oauth_oob_embedded_pending(true);
                         app.set_sync_status(UiMessage::plain(
-                            flectar_mail_core::oauth::oob_capture::EMBEDDED_PENDING_PROMPT,
+                            "Finish sign-in in the Microsoft window.",
                         ));
                     }
                 });
@@ -7654,7 +7641,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                                 clear_account_form: false,
                                 finishes_account_setup: false,
                                 finishes_oauth: true,
-                                close_to_tray: None,
                             })
                             .await;
                     }
@@ -7696,7 +7682,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         let _ = updates
                             .send(UiTaskUpdate {
                                 message: UiMessage::plain(
-                                    flectar_mail_core::oauth::oob_capture::EMBEDDED_CANCELLED_MESSAGE,
+                                    "Sign-in was canceled.",
                                 ),
                                 accounts: None,
                                 calendar_connections: None,
@@ -7706,7 +7692,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                                 clear_account_form: false,
                                 finishes_account_setup: false,
                                 finishes_oauth: true,
-                                close_to_tray: None,
                             })
                             .await;
                     }
@@ -7722,7 +7707,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                                 clear_account_form: false,
                                 finishes_account_setup: false,
                                 finishes_oauth: true,
-                                close_to_tray: None,
                             })
                             .await;
                     }
@@ -7750,7 +7734,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         clear_account_form: false,
                         finishes_account_setup: false,
                         finishes_oauth: true,
-                        close_to_tray: None,
                     }
                 }
                 Err(error) => UiTaskUpdate {
@@ -7763,7 +7746,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     clear_account_form: false,
                     finishes_account_setup: false,
                     finishes_oauth: true,
-                    close_to_tray: None,
                 },
             };
             let _ = updates.send(update).await;
@@ -7812,7 +7794,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                             clear_account_form: false,
                             finishes_account_setup: false,
                             finishes_oauth: true,
-                            close_to_tray: None,
                         })
                         .await;
                 }
@@ -7873,11 +7854,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 app.set_oauth_oob_error("".into());
                 app.set_oauth_authorization_url("".into());
                 app.set_oauth_browser_error(false);
-                app.set_sync_status(UiMessage::plain(if was_embedded {
-                    flectar_mail_core::oauth::oob_capture::EMBEDDED_CANCELLED_MESSAGE
+                app.set_sync_status(if was_embedded {
+                    UiMessage::plain("Sign-in was canceled.")
                 } else {
-                    "Sign-in cancelled."
-                }));
+                    UiMessage::plain("Sign-in cancelled.")
+                });
             } else {
                 app.set_sync_status(UiMessage::plain("Cancelling browser sign-in…"));
             }
@@ -7951,7 +7932,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     clear_account_form: false,
                     finishes_account_setup: false,
                     finishes_oauth: true,
-                    close_to_tray: None,
                 })
                 .await;
         });
@@ -7991,7 +7971,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     clear_account_form: false,
                     finishes_account_setup: false,
                     finishes_oauth: false,
-                    close_to_tray: None,
                 })
                 .await;
         });
@@ -8025,7 +8004,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     clear_account_form: false,
                     finishes_account_setup: false,
                     finishes_oauth: false,
-                    close_to_tray: None,
                 })
                 .await;
         });
@@ -8088,7 +8066,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     clear_account_form: false,
                     finishes_account_setup: false,
                     finishes_oauth: false,
-                    close_to_tray: None,
                 })
                 .await;
         });
@@ -8146,7 +8123,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     clear_account_form: false,
                     finishes_account_setup: false,
                     finishes_oauth: false,
-                    close_to_tray: None,
                 })
                 .await;
         });
@@ -8181,7 +8157,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     clear_account_form: false,
                     finishes_account_setup: false,
                     finishes_oauth: false,
-                    close_to_tray: None,
                 })
                 .await;
         });
@@ -8212,7 +8187,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     clear_account_form: false,
                     finishes_account_setup: false,
                     finishes_oauth: false,
-                    close_to_tray: None,
                 })
                 .await;
         });
@@ -8283,7 +8257,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     clear_account_form: false,
                     finishes_account_setup: false,
                     finishes_oauth: true,
-                    close_to_tray: None,
                 })
                 .await;
         });

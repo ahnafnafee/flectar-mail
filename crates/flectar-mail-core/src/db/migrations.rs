@@ -101,8 +101,10 @@ const MIGRATIONS: &[Migration] = &[
         "migrations/079_gmail_label_list_visibility.sql"
     )),
     Migration::Plain(include_str!("migrations/080_server_rule_mirrors.sql")),
-    Migration::TableRebuild(include_str!("migrations/081_outlook_graph.sql")),
-    Migration::Plain(include_str!("migrations/082_outlook_graph_sync.sql")),
+    Migration::Plain(include_str!("migrations/081_starred_conversations.sql")),
+    Migration::TableRebuild(include_str!("migrations/082_outlook_graph.sql")),
+    // Fork databases already at version 82 still need the upstream index.
+    Migration::Plain(include_str!("migrations/081_starred_conversations.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -114,6 +116,19 @@ fn convert(conn: &Connection, version: i64) -> Result<()> {
         19 => clean_snippets(conn),
         21 => find_verification_codes(conn),
         55 => sync_existing_snoozes(conn),
+        83 => {
+            // Fork databases that already ran Graph sync's migration have
+            // all four columns. Its DDL and version update were atomic.
+            let has_graph_columns: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('folders') WHERE name = 'graph_cursor')",
+                [],
+                |row| row.get(0),
+            )?;
+            if !has_graph_columns {
+                conn.execute_batch(include_str!("migrations/083_outlook_graph_sync.sql"))?;
+            }
+            Ok(())
+        }
         _ => Ok(()),
     }
 }
@@ -335,6 +350,48 @@ mod tests {
         conn.pragma_update(None, "foreign_keys", "ON").unwrap();
         upgrade_to(&mut conn, version).unwrap();
         conn
+    }
+
+    #[test]
+    fn upgrades_both_starred_and_outlook_graph_profiles() {
+        for legacy_graph_version in [None, Some(81), Some(82)] {
+            let mut conn = staged(if legacy_graph_version.is_some() {
+                80
+            } else {
+                81
+            });
+            seed_mail_graph(&conn);
+            if let Some(version) = legacy_graph_version {
+                rebuild(
+                    &mut conn,
+                    include_str!("migrations/082_outlook_graph.sql"),
+                    81,
+                )
+                .unwrap();
+                if version == 82 {
+                    apply(
+                        &mut conn,
+                        &Migration::Plain(include_str!("migrations/083_outlook_graph_sync.sql")),
+                        82,
+                    )
+                    .unwrap();
+                    conn.execute("UPDATE folders SET graph_cursor = 'existing-cursor'", [])
+                        .unwrap();
+                }
+            }
+            run(&mut conn).unwrap();
+            let (accounts, starred_index, existing_cursor): (i64, bool, bool) = conn
+                .query_row(
+                    "SELECT (SELECT COUNT(*) FROM accounts WHERE id = 1),
+                            EXISTS(SELECT 1 FROM sqlite_schema WHERE name = 'idx_threads_starred'),
+                            EXISTS(SELECT 1 FROM folders WHERE graph_cursor = 'existing-cursor')",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .unwrap();
+            assert_eq!((accounts, starred_index), (1, true));
+            assert_eq!(existing_cursor, legacy_graph_version == Some(82));
+        }
     }
 
     fn application_tables(conn: &Connection) -> BTreeSet<String> {
