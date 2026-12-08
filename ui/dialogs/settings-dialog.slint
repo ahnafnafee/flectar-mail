@@ -517,6 +517,7 @@ export component SettingsDialog inherits Rectangle {
     in-out property <bool> contact_suggest_all_accounts: false;
     in-out property <bool> suggest_learned_contacts: true;
     in-out property <bool> remote-images-enabled: false;
+    in-out property <bool> remote-images-in-spam: false;
     in-out property <bool> close_to_tray: false;
     in-out property <bool> show_tray_icon: false;
     in-out property <bool> start_minimized: false;
@@ -727,6 +728,7 @@ export component SettingsDialog inherits Rectangle {
             : provider == "microsoft" ? root.microsoft_oauth_available : true;
     }
     callback set-remote-images(bool);
+    callback set-remote-images-in-spam(bool);
     pure callback make_account_transfer(string) -> data-transfer;
     pure callback read_account_transfer(data-transfer) -> string;
     callback reorder_account(string, int, bool);
@@ -2141,28 +2143,44 @@ export component SettingsDialog inherits Rectangle {
                             }
 
                             Rectangle {
-                                height: (root.compact ? 54px : 58px) + remote-title.height + remote-description.height + remote-note.height;
+                                height: self.preferred-height;
                                 background: root.surface;
                                 border-radius: LayoutMetrics.corner-radius;
                                 border-width: 1px;
                                 border-color: root.border-subtle;
-                                HorizontalBox {
+                                VerticalBox {
                                     padding-top: 18px;
                                     padding-right: 20px;
                                     padding-bottom: 18px;
                                     padding-left: 20px;
-                                    spacing: 16px;
-                                    VerticalBox {
-                                        spacing: 5px;
-                                        remote-title := Text { height: max(20px, self.preferred-height); text: @tr("Remote images"); color: root.heading; font-size: TypeScale.subtitle; font-weight: 700; }
-                                        remote-description := Text { height: max(root.compact ? 38px : 17px, self.preferred-height); text: root.remote-images-available ? @tr("Load sender favicons and images embedded in message bodies.") : @tr("Unavailable in this minimal build."); color: root.faint-text; font-size: TypeScale.secondary; wrap: word-wrap; }
-                                        remote-note := Text { height: max(root.compact ? 34px : 17px, self.preferred-height); text: @tr("Off by default to block tracking pixels and minimize memory use."); color: root.faint-text; font-size: TypeScale.caption; wrap: word-wrap; }
+                                    spacing: 10px;
+                                    HorizontalBox {
+                                        padding: 0px;
+                                        spacing: 16px;
+                                        VerticalBox {
+                                            padding: 0px;
+                                            spacing: 5px;
+                                            Text { height: max(20px, self.preferred-height); text: @tr("Remote images"); color: root.heading; font-size: TypeScale.subtitle; font-weight: 700; }
+                                            Text { text: root.remote-images-available ? @tr("Load sender favicons and images embedded in message bodies.") : @tr("Unavailable in this minimal build."); color: root.faint-text; font-size: TypeScale.secondary; wrap: word-wrap; }
+                                            Text { text: @tr("Off by default to block tracking pixels and minimize memory use."); color: root.faint-text; font-size: TypeScale.caption; wrap: word-wrap; }
+                                        }
+                                        Rectangle { horizontal-stretch: 1; }
+                                        Switch {
+                                            enabled: root.remote-images-available;
+                                            checked: root.remote-images-enabled;
+                                            toggled => { root.set-remote-images(self.checked); }
+                                        }
                                     }
-                                    Rectangle { horizontal-stretch: 1; }
-                                    Switch {
-                                        enabled: root.remote-images-available;
-                                        checked: root.remote-images-enabled;
-                                        toggled => { root.set-remote-images(self.checked); }
+                                    if root.remote-images-available : Rectangle { height: 1px; background: root.border-subtle; }
+                                    if root.remote-images-available : SettingsSwitchRow {
+                                        compact: root.compact;
+                                        title: @tr("Load remote images in Spam");
+                                        description: @tr("Allow automatic image loading in Spam when remote images are on.");
+                                        enabled: root.remote-images-enabled;
+                                        checked <=> root.remote-images-in-spam;
+                                        title-color: root.body-text;
+                                        description-color: root.faint-text;
+                                        toggled(enabled) => { root.set-remote-images-in-spam(enabled); }
                                     }
                                 }
                             }

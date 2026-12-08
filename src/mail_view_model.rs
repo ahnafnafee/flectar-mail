@@ -94,6 +94,7 @@ pub(super) fn carry_selected_detail(
     let Some(summary) = refreshed.iter_mut().find(|message| message.id == selected_id) else {
         return;
     };
+    summary.in_spam = selected_detail.in_spam;
     summary.html = selected_detail.html.take();
     summary.text = selected_detail.text.take();
     summary.to = std::mem::take(&mut selected_detail.to);
@@ -495,22 +496,17 @@ pub(super) fn render_current(
         )
     };
 
-    let (selection_changed, allow_remote_images, checked_ids) = {
+    let (selection_changed, checked_ids) = {
         let mut state = state.borrow_mut();
         let selection_changed = state.rendered_id != selected_id;
         state.selected_id = selected_id;
         state.rendered_id = selected_id;
         state.checked_ids.retain(|id| visible_ids.contains(id));
-        let allow_remote_images = state.remote_images_enabled
-            || selected_id.is_some_and(|id| state.remote_images_override_id == Some(id));
-        (
-            selection_changed,
-            allow_remote_images,
-            state.checked_ids.clone(),
-        )
+        (selection_changed, state.checked_ids.clone())
     };
     if selection_changed {
         let mut state = state.borrow_mut();
+        state.remote_images_override_id = None;
         state.conversation_owner_id = None;
         state.conversation_messages.clear();
         state.conversation_selected_index = 0;
@@ -736,6 +732,11 @@ pub(super) fn render_current(
         );
         reminder.set_open_due(display_email.reply_reminder_due);
         reminder.set_can_remind(sent_here);
+        let allow_remote_images = {
+            let state = state.borrow();
+            state.remote_images_override_id == Some(display_email.id)
+                || allows_automatic_remote_images(app, &state, state.scope, &display_email)
+        };
         let applied = apply_email(
             &ReaderRef::main(app),
             display_email,
@@ -2039,6 +2040,17 @@ fn scope_title(
     }
 }
 
+pub(super) fn allows_automatic_remote_images(
+    app: &AppWindow,
+    state: &InboxState,
+    scope: Scope,
+    message: &MailMessage,
+) -> bool {
+    state.remote_images_enabled
+        && (app.get_remote_images_in_spam()
+            || !(message.body_pending || message.in_spam || is_spam_scope(scope)))
+}
+
 fn is_spam_scope(scope: Scope) -> bool {
     matches!(
         scope,
@@ -2320,6 +2332,7 @@ mod tests {
             can_unsubscribe: false,
             can_block: false,
             sender_blocked: false,
+            in_spam: false,
             invitation: None,
             receipt: None,
             returned_receipts: Vec::new(),

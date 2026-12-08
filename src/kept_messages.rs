@@ -217,8 +217,13 @@ pub(super) fn reconcile(app: &AppWindow, state: &mut InboxState, active: i32) {
         if !open.is_kept_open(message.id) {
             continue;
         }
-        let allow_remote =
-            state.remote_images_enabled || state.remote_images_override_id == Some(message.id);
+        let allow_remote = state.remote_images_override_id == Some(message.id)
+            || crate::mail_view_model::allows_automatic_remote_images(
+                app,
+                state,
+                state.scope,
+                message,
+            );
         let html = shown_html(message);
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         html.hash(&mut hash);
@@ -254,6 +259,7 @@ pub(super) fn reconcile(app: &AppWindow, state: &mut InboxState, active: i32) {
             (height as f32 * scale).ceil() as u32,
             scale,
         );
+        kept.renderer.clear();
         match kept.renderer.prepare_email_html(&html, allow_remote) {
             Ok(prepared) => kept.renderer.set_email(prepared),
             Err(error) => {

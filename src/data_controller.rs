@@ -497,6 +497,13 @@ fn restore_preferences(
     {
         settings.load_remote_images = false;
     }
+    if preferences
+        .get("loadRemoteImagesInSpam")
+        .and_then(|value| value.as_bool())
+        == Some(false)
+    {
+        settings.load_remote_images_in_spam = false;
+    }
     if let Some(choice) = exported_mark_read(preferences) {
         settings.mark_read = choice;
     }
@@ -822,6 +829,7 @@ pub(super) fn restore_account_backup(
     state.borrow_mut().mark_read = settings.mark_read;
     crate::startup::apply_reading(app, &settings);
     app.set_remote_images_enabled(settings.load_remote_images && cfg!(feature = "remote-content"));
+    app.set_remote_images_in_spam(settings.load_remote_images_in_spam);
     crate::startup::apply_tray(app, &settings);
     Ok(restore)
 }
@@ -1466,6 +1474,7 @@ pub(super) fn register_data_management_callbacks(
                     "timeFormat": settings.time_format,
                     "calendarWeekStart": settings.calendar_week_start,
                     "loadRemoteImages": settings.load_remote_images,
+                    "loadRemoteImagesInSpam": settings.load_remote_images_in_spam,
                     "markRead": settings.mark_read.as_str(),
                     "collectOutgoingContacts": settings.collect_outgoing_contacts,
                     "collectIncomingContacts": settings.collect_incoming_contacts,

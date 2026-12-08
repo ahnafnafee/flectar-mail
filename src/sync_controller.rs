@@ -1260,10 +1260,15 @@ fn show_preferences(
     app.global::<SyncUi>()
         .set_sync_sign_ins(settings.sync_sign_ins);
     settings_controller::apply_account_presentation_settings(app, state, runtime, settings);
+    let spam_preference_changed =
+        app.get_remote_images_in_spam() != settings.load_remote_images_in_spam;
+    app.set_remote_images_in_spam(settings.load_remote_images_in_spam);
     let remote_images = settings.load_remote_images && cfg!(feature = "remote-content");
     if app.get_remote_images_enabled() != remote_images {
         // Through the toggle's own handler: it also starts or stops loading.
         app.invoke_set_remote_images(remote_images);
+    } else if spam_preference_changed {
+        settings_controller::refresh_remote_image_policy(app, state, runtime);
     }
 }
 

@@ -28,8 +28,8 @@ struct WindowReader {
     selected: Cell<usize>,
     renderer: Rc<RefCell<GpuEmailRenderer>>,
     thread_rows: Rc<VecModel<ThreadMessageRow>>,
-    /// The user loaded remote images in this conversation here.
-    remote_images: Cell<bool>,
+    /// The message whose remote images the user chose to load here.
+    remote_images_override_id: Cell<Option<i32>>,
     /// Counts loads, so that only the latest one shows.
     loads: Cell<u64>,
     /// The message whose body a load is reading, so asking again waits.
@@ -259,7 +259,7 @@ fn open(row_id: i32) {
         selected: Cell::new(0),
         renderer,
         thread_rows: Rc::new(VecModel::default()),
-        remote_images: Cell::new(false),
+        remote_images_override_id: Cell::new(None),
         loads: Cell::new(0),
         loading: Cell::new(None),
         resources_pending: Cell::new(false),
@@ -512,7 +512,13 @@ fn render(windows: &Windows, reader: &WindowReader) {
             &host,
             state.favicon_icons.get(&shown.domain),
         );
-        let allow_remote = state.remote_images_enabled || reader.remote_images.get();
+        let allow_remote = reader.remote_images_override_id.get() == Some(shown.id)
+            || crate::mail_view_model::allows_automatic_remote_images(
+                &app,
+                &state,
+                reader.scope,
+                &shown,
+            );
         (shown, sent_here, allow_remote)
     };
     reader
@@ -659,6 +665,15 @@ fn copy_local_mail(app: &AppWindow, host: &ReaderRef) {
     to.set_can_send(from.get_can_send());
     to.set_messages(from.get_messages());
     to.set_size(from.get_size());
+}
+
+/// The Spam preference changed while conversation windows were open.
+pub(super) fn refresh_remote_image_policy() {
+    if let Some(windows) = registry() {
+        for reader in all() {
+            render(&windows, &reader);
+        }
+    }
 }
 
 /// Remote images were allowed or blocked in Settings.
@@ -1035,8 +1050,7 @@ fn open_in_browser(id: u64) {
     }
 }
 
-/// "Load images" on the window's message: remote images show in this
-/// conversation here, as they do in the main window for its selection.
+/// "Load images" on the window's current message.
 fn load_remote_images(id: u64) {
     let (Some(windows), Some(reader)) = (registry(), find(id)) else {
         return;
@@ -1047,7 +1061,9 @@ fn load_remote_images(id: u64) {
         }
         return;
     }
-    reader.remote_images.set(true);
+    reader
+        .remote_images_override_id
+        .set(Some(reader.shown().id));
     reader.renderer.borrow_mut().loaded_key = None;
     render(&windows, &reader);
 }

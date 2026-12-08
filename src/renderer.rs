@@ -396,19 +396,19 @@ impl GpuEmailRenderer {
     pub fn prepare_email_html(
         &self,
         html: &str,
-        allow_remote_override: bool,
+        allow_remote: bool,
     ) -> Result<PreparedEmail, String> {
         let _runtime = self
             .resource_runtime
             .as_ref()
             .map(tokio::runtime::Handle::enter);
-        let provider = if allow_remote_override && !self.remote_resources_enabled {
+        let provider = if allow_remote != self.remote_resources_enabled {
             self.net_waker
                 .as_ref()
                 .map(|waker| {
                     crate::remote::email_image_provider_prioritized(
                         Arc::clone(waker),
-                        true,
+                        allow_remote,
                         self.resources.clone(),
                         self.resource_priorities.clone(),
                     )
@@ -3190,6 +3190,28 @@ mod tests {
         assert!(!selected.chars().any(char::is_whitespace));
     }
 
+    #[cfg(feature = "remote-content")]
+    #[test]
+    fn document_can_block_remote_images_when_the_renderer_allows_them() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut renderer = GpuEmailRenderer::default();
+        renderer
+            .configure_resources(runtime.handle().clone(), true)
+            .unwrap();
+        let url = "https://media.example.invalid/pixel.png";
+        let prepared = renderer
+            .prepare_email_html(&format!(r#"<img src="{url}">"#), false)
+            .unwrap();
+        let key = crate::remote::resource_key(prepared.document.id(), url);
+        assert!(matches!(
+            renderer.resources.lock().unwrap().get(&key),
+            Some(crate::remote::ResourceState::Blocked)
+        ));
+    }
+
     #[test]
     fn blitz_resource_provider_loads_embedded_images() {
         use std::time::Duration;
@@ -3300,7 +3322,7 @@ mod tests {
                 &format!(
                     r#"<html><body><img alt="remote pixel" src="http://{address}/pixel.png"></body></html>"#
                 ),
-                false,
+                true,
             )
             .expect("email should parse");
         renderer.set_email(prepared);

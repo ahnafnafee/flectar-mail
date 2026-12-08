@@ -80,6 +80,7 @@ pub(crate) const SYNCED_PREFERENCES: &[&str] = &[
     "calendarWeekStart",
     "undoSendSeconds",
     "loadRemoteImages",
+    "loadRemoteImagesInSpam",
     "markRead",
     "messageView",
     "readReceipts",

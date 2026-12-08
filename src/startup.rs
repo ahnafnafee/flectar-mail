@@ -160,6 +160,7 @@ impl From<WarmStartMessage> for mail::MailMessage {
             can_unsubscribe: false,
             can_block: false,
             sender_blocked: false,
+            in_spam: false,
             invitation: None,
             receipt: None,
             returned_receipts: Vec::new(),
@@ -1014,6 +1015,7 @@ pub(crate) fn apply_tray(app: &AppWindow, settings: &Settings) {
 }
 
 pub(crate) fn apply_settings(app: &AppWindow, settings: &Settings) {
+    app.set_remote_images_in_spam(settings.load_remote_images_in_spam);
     app.global::<MessageColors>()
         .set_preference(settings.message_appearance.as_str().into());
     apply_reading(app, settings);
@@ -1501,6 +1503,7 @@ mod warm_start_tests {
             can_unsubscribe: false,
             can_block: false,
             sender_blocked: false,
+            in_spam: false,
             invitation: None,
             receipt: None,
             returned_receipts: Vec::new(),

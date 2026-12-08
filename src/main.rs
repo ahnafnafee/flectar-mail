@@ -6443,7 +6443,16 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 .borrow_mut()
                 .loaded_key = None;
             let mut state = state_for_message_images.borrow_mut();
-            state.remote_images_override_id = state.selected_id;
+            state.remote_images_override_id = state.selected_id.map(|id| {
+                if state.conversation_owner_id == Some(id) {
+                    state
+                        .conversation_messages
+                        .get(state.conversation_selected_index)
+                        .map_or(id, |message| message.id)
+                } else {
+                    id
+                }
+            });
         }
         if let Err(error) =
             render_current(&app, &state_for_message_images, &runtime_for_message_images)

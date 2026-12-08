@@ -73,6 +73,7 @@ mod tests {
         s.message_appearance = crate::models::MessageAppearance::Light;
         s.calendar_week_start = "sunday".into();
         s.notifications_enabled = false;
+        s.load_remote_images_in_spam = true;
         s.monochrome_sidebar_icons = true;
         s.app_icon = crate::models::AppIcon::Graphite;
         s.show_avatars = false;
@@ -120,6 +121,7 @@ mod tests {
         set(&c, &s).unwrap();
 
         let back = get(&c).unwrap();
+        assert!(back.load_remote_images_in_spam);
         assert_eq!(back.theme, "carbon");
         assert_eq!(
             back.message_appearance,
@@ -169,6 +171,7 @@ mod tests {
         assert_eq!(s.compose_font, "default");
         assert_eq!(s.compose_text_size, "normal");
         assert!(s.load_remote_images);
+        assert!(!s.load_remote_images_in_spam);
         assert_eq!(s.mark_read, MarkRead::Immediately);
         assert!(!s.monochrome_sidebar_icons);
         assert_eq!(s.app_icon, crate::models::AppIcon::Orange);

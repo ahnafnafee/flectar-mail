@@ -1275,3 +1275,30 @@ fn messages_growing_as_images_load_paint_with_the_software_renderer() {
     assert!(!view.app.global::<ReaderUi>().get_text_mode());
     view.app.hide().unwrap();
 }
+
+#[test]
+fn spam_remote_images_follow_the_reader_preference() {
+    let mut spam = blocks_message();
+    spam.in_spam = true;
+    spam.html_part = true;
+    spam.html = Some(r#"<img src="https://media.example.invalid/pixel.png">"#.into());
+    let view = SoftwareReader::new(vec![spam]);
+    view.state.borrow_mut().remote_images_enabled = true;
+
+    let ui = view.app.global::<ReaderUi>();
+    view.render();
+    assert!(ui.get_remote_images_blocked());
+
+    view.app.set_remote_images_in_spam(true);
+    view.render();
+    assert!(!ui.get_remote_images_blocked());
+
+    view.state.borrow_mut().remote_images_enabled = false;
+    view.render();
+    assert!(ui.get_remote_images_blocked());
+
+    let id = view.state.borrow().selected_id;
+    view.state.borrow_mut().remote_images_override_id = id;
+    view.render();
+    assert!(!ui.get_remote_images_blocked());
+}

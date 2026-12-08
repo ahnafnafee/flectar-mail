@@ -111,11 +111,50 @@ pub(super) fn register_update_callbacks(
     });
 }
 
+pub(super) fn refresh_remote_image_policy(
+    app: &AppWindow,
+    state: &Rc<RefCell<InboxState>>,
+    runtime: &tokio::runtime::Handle,
+) {
+    #[cfg(desktop)]
+    crate::reader_window::refresh_remote_image_policy();
+    if let Err(error) = render_current(app, state, runtime) {
+        app.set_render_status(UiMessage::detail(
+            "Could not refresh message images: {}",
+            error,
+        ));
+    }
+}
+
 pub(super) fn register_settings_preference_callbacks(
     app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
     runtime: &tokio::runtime::Handle,
 ) {
+    let app_weak = app.as_weak();
+    let state_for_spam_images = Rc::clone(state);
+    let runtime_for_spam_images = runtime.clone();
+    app.on_set_remote_images_in_spam(move |enabled| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        let core = state_for_spam_images.borrow().core.clone();
+        if let Some(core) = core
+            && let Err(error) = runtime_for_spam_images.block_on(
+                core.update_settings(move |settings| settings.load_remote_images_in_spam = enabled),
+            )
+        {
+            app.set_remote_images_in_spam(!enabled);
+            app.set_sync_status(UiMessage::detail(
+                "Could not save remote-image setting: {}",
+                error,
+            ));
+            return;
+        }
+        app.set_remote_images_in_spam(enabled);
+        refresh_remote_image_policy(&app, &state_for_spam_images, &runtime_for_spam_images);
+    });
+
     let app_weak = app.as_weak();
     let state_for_notifications = Rc::clone(state);
     let runtime_for_notifications = runtime.clone();

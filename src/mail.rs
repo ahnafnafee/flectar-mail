@@ -128,6 +128,8 @@ pub struct MailMessage {
     pub can_block: bool,
     /// Its sender is blocked: their mail goes to Spam.
     pub sender_blocked: bool,
+    /// In the account's Spam folder or label. Known when message details load.
+    pub in_spam: bool,
     /// The calendar the message carries, as the card above it shows it
     /// (#228). Loaded with the message's body.
     pub invitation: Option<flectar_mail_core::models::InvitationCard>,
@@ -190,6 +192,7 @@ impl MailMessage {
             can_unsubscribe: false,
             can_block: false,
             sender_blocked: false,
+            in_spam: false,
             invitation: None,
             receipt: None,
             returned_receipts: Vec::new(),
@@ -4596,6 +4599,7 @@ fn summary_to_message(
         can_unsubscribe: false,
         can_block: false,
         sender_blocked: false,
+        in_spam: false,
         invitation: None,
         receipt: None,
         returned_receipts: Vec::new(),
@@ -4726,6 +4730,7 @@ fn message_summary_to_message(
         can_unsubscribe: false,
         can_block: false,
         sender_blocked: false,
+        in_spam: false,
         invitation: None,
         receipt: None,
         returned_receipts: Vec::new(),
@@ -4860,6 +4865,7 @@ fn detail_to_message(row: &MailMessage, message: &MessageDetail, body_loaded: bo
             }),
         can_block: !message.is_draft && !message.is_outgoing && message.from.email.contains('@'),
         sender_blocked: message.sender_blocked,
+        in_spam: message.in_spam,
         invitation: None,
         receipt: message.receipt_request.clone().map(|request| ReceiptAsk {
             message_id: message.id,
