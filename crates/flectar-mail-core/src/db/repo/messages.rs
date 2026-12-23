@@ -2032,6 +2032,11 @@ fn detail_from_row(row: &rusqlite::Row) -> rusqlite::Result<MessageDetail> {
         html_body: row.get("html_body")?,
         automation_note: (!automation_note.trim().is_empty()).then_some(automation_note),
         attachments: Vec::new(),
+        graph_categories: row
+            .get::<_, String>("graph_categories_json")
+            .ok()
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_default(),
         list_unsubscribe: row.get("list_unsubscribe")?,
         list_unsubscribe_post: row.get("list_unsubscribe_post")?,
         via: row.get("sender_addr")?,
@@ -2168,7 +2173,8 @@ fn detail_message_cols() -> String {
     m.local_subject_prefix AS local_subject_prefix, m.date AS date,
     m.is_read AS is_read, m.is_starred AS is_starred, m.is_draft AS is_draft,
     m.is_outgoing AS is_outgoing, m.snippet AS snippet, m.body_state AS body_state,
-    m.local_body_note AS local_body_note, m.list_unsubscribe AS list_unsubscribe,
+    m.local_body_note AS local_body_note, m.graph_categories_json AS graph_categories_json,
+    m.list_unsubscribe AS list_unsubscribe,
     m.list_unsubscribe_post AS list_unsubscribe_post, m.sender_addr AS sender_addr,
     m.sender_verification AS sender_verification, m.is_automated AS is_automated,
     m.receipt_to AS receipt_to, m.receipt_confirm AS receipt_confirm,

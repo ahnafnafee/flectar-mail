@@ -4691,6 +4691,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let animate = folder_toggle_app
             .upgrade()
             .is_some_and(|app| app.global::<MotionSettings>().get_movement());
+        sidebar_persistence::save_current(&folder_toggle_state.borrow());
         refresh_sidebar_with_motion(&folder_toggle_state, animate);
     });
 

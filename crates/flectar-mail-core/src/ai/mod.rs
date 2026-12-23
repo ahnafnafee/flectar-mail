@@ -1648,6 +1648,7 @@ mod tests {
             html_body: None,
             automation_note: None,
             attachments: vec![],
+            graph_categories: vec![],
             list_unsubscribe: None,
             list_unsubscribe_post: None,
             via: None,

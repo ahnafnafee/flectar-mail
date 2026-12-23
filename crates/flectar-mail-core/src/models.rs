@@ -2283,6 +2283,9 @@ pub struct MessageDetail {
     /// immutable received body and is never written back to the IMAP message.
     pub automation_note: Option<String>,
     pub attachments: Vec<AttachmentMeta>,
+    /// Outlook/Graph category display names for this message.
+    #[serde(default)]
+    pub graph_categories: Vec<String>,
     pub list_unsubscribe: Option<String>,
     /// Raw List-Unsubscribe-Post header; "List-Unsubscribe=One-Click" marks the
     /// HTTPS URI in `list_unsubscribe` as an RFC 8058 one-click endpoint.

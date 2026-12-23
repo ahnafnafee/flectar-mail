@@ -5501,7 +5501,7 @@ fn detail_to_message(row: &MailMessage, message: &MessageDetail, body_loaded: bo
         high_importance: row.high_importance,
         is_outgoing: message.is_outgoing,
         labels: row.labels.clone(),
-        graph_categories: row.graph_categories.clone(),
+        graph_categories: message.graph_categories.clone(),
         html,
         html_part,
         text: if body_loaded {

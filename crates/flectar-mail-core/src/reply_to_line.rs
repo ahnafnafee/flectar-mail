@@ -379,6 +379,7 @@ mod tests {
             html_body: None,
             automation_note: None,
             attachments: Vec::new(),
+            graph_categories: Vec::new(),
             list_unsubscribe: None,
             list_unsubscribe_post: None,
             via: None,
