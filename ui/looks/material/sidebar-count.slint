@@ -9,9 +9,10 @@ export component SidebarCount inherits Text {
     // `neutral`, or `accent` on the selected row, where it has the color and
     // the weight of the row's label.
     in property <string> tone;
+    in property <float> text-scale: 1;
 
     color: root.tone == "accent" ? M3.on-secondary-container : M3.on-surface-variant;
-    font-size: TypeScale.body;
+    font-size: TypeScale.body * root.text-scale;
     font-weight: root.tone == "accent" ? 700 : 500;
     horizontal-alignment: right;
     vertical-alignment: center;

@@ -7,9 +7,10 @@ import { TypeScale } from "../../typography.slint";
 export component SidebarCount inherits Text {
     // `neutral`, or `accent` on the selected row. This look draws both alike.
     in property <string> tone;
+    in property <float> text-scale: 1;
 
     color: AppTheme.accent;
-    font-size: TypeScale.caption;
+    font-size: TypeScale.caption * root.text-scale;
     font-weight: 600;
     horizontal-alignment: right;
     vertical-alignment: center;
