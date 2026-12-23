@@ -54,20 +54,29 @@ New-Item -ItemType Directory -Path $pkg -Force | Out-Null
 Copy-Item -LiteralPath $exe -Destination $pkg
 
 # Windows-style look: the app built again as a cdylib, loaded beside the exe
-# when Settings chose it (src/system_look.rs). Same flags as CI so the two
-# share every dependency built the same way.
+# when Settings chose it (src/system_look.rs).
 $lookDll = Join-Path $target "release\flectar_mail.dll"
 if ($BuildLook) {
     $savedRustflags = $env:RUSTFLAGS
     $env:RUSTFLAGS = "-C target-feature=+crt-static -C link-arg=/STACK:8000000"
+    $lookLog = Join-Path $target "windows-look-build.log"
+    # Fat LTO can make rustc exit without a diagnostic while building this DLL.
+    # Override LTO only for the final crate so Cargo can reuse its dependencies.
+    $cargoArgs = @(
+        "rustc", "--verbose", "--color", "never", "--release", "--lib", "--crate-type", "cdylib",
+        "--no-default-features", "--features", "remote-content,gpu-renderer,look-windows",
+        "--", "-C", "lto=thin"
+    )
+    $PSNativeCommandUseErrorActionPreference = $false
     try {
-        $cargo = if (Get-Command rustup -ErrorAction SilentlyContinue) { "rustup" } else { "cargo" }
-        if ($cargo -eq "rustup") {
-            & rustup run 1.99.1-x86_64-pc-windows-msvc cargo rustc --release --lib --crate-type cdylib --no-default-features --features remote-content,gpu-renderer,look-windows
+        if (Get-Command rustup -ErrorAction SilentlyContinue) {
+            & rustup run 1.99.1-x86_64-pc-windows-msvc cargo @cargoArgs 2>&1 |
+                ForEach-Object { $_.ToString() } | Tee-Object -FilePath $lookLog
         } else {
-            & cargo rustc --release --lib --crate-type cdylib --no-default-features --features remote-content,gpu-renderer,look-windows
+            & cargo @cargoArgs 2>&1 |
+                ForEach-Object { $_.ToString() } | Tee-Object -FilePath $lookLog
         }
-        if ($LASTEXITCODE -ne 0) { throw "look build failed with exit $LASTEXITCODE" }
+        if ($LASTEXITCODE -ne 0) { throw "Look build failed with exit $LASTEXITCODE. See $lookLog" }
     } finally {
         $env:RUSTFLAGS = $savedRustflags
     }
@@ -142,8 +151,10 @@ Get-Item $setup | Select-Object FullName, Length, LastWriteTime | Format-List
 
 if ($Install) {
     $dest = Join-Path $env:LOCALAPPDATA "Programs\Flectar Mail"
-    $proc = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
-    if ($proc.ExitCode -ne 0) { throw "Installed setup failed with exit $($proc.ExitCode)" }
+    $installLog = Join-Path $target "windows-setup-install.log"
+    $setupArgs = '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', ('/LOG="{0}"' -f $installLog)
+    $proc = Start-Process $setup -ArgumentList $setupArgs -Wait -PassThru
+    if ($proc.ExitCode -ne 0) { throw "Installed setup failed with exit $($proc.ExitCode). See $installLog" }
     foreach ($name in @("flectar-mail.exe", "flectar-mail-look.dll", "dxcompiler.dll", "pdfium.dll")) {
         if (-not (Test-Path -LiteralPath (Join-Path $dest $name))) { throw "Installed $name is missing in $dest" }
     }
