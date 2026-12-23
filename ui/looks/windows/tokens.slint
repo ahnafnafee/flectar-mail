@@ -99,7 +99,7 @@ export global AppTheme {
     // the one below, turned to the color the user chose in Windows at the
     // same lightness, so text on it keeps its contrast.
     private property <color> winui-accent: dark ? #60cdff : #005fb8;
-    private property <color> system-accent: Palette.accent-background;
+    private property <color> native-accent: Palette.accent-background;
     // Under an accent that shows through a little, as a hovered accent
     // button's does.
     private property <color> accent-layer: dark ? #282828 : #ffffff;
@@ -108,7 +108,7 @@ export global AppTheme {
     pure function tint(of-blue: color) -> color {
         let base = of-blue.to-oklch();
         let from = root.winui-accent.to-oklch();
-        let to = root.system-accent.to-oklch();
+        let to = root.native-accent.to-oklch();
         return oklch(base.lightness, base.chroma * min(1, to.chroma / from.chroma), base.hue + to.hue - from.hue);
     }
 
@@ -150,7 +150,7 @@ export global AppTheme {
     out property <color> muted-control-bg: root.fill-hover;
     // AccentFillColorDefault, and Secondary and Tertiary under the pointer
     // and pressed.
-    out property <color> primary: root.system-accent;
+    out property <color> primary: root.native-accent;
     out property <color> primary-hover: root.primary.mix(root.accent-layer, 0.9);
     out property <color> primary-pressed: root.primary.mix(root.accent-layer, 0.8);
     out property <color> accent: root.primary;
