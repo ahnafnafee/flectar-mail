@@ -586,3 +586,36 @@ async fn an_untrusted_session_or_wrong_offset_cannot_get_a_file_or_trigger_submi
     let requests = mock.finish().await;
     assert_eq!(requests.iter().filter(|r| r.method == "PUT").count(), 1);
 }
+
+#[tokio::test]
+async fn a_draft_is_saved_from_its_mime_and_large_files_follow_it_without_a_send() {
+    let raw = b"To: jo@example.com\r\nSubject: Plan\r\n\r\nFirst take\r\n";
+    let (_, files_raw, upload) = with_files();
+    let (_dir, mut mock, mail) = mailbox(vec![
+        created(json!({"id":"plain","isDraft":true})),
+        created(json!({"id":"sent","isDraft":false})),
+        created(json!({"id":"files","isDraft":true})),
+        created(json!({"id":"small"})),
+        status(500),
+        status(204),
+    ])
+    .await;
+    assert_eq!(mail.save_draft(raw, None).await.unwrap(), "plain");
+    // Graph must say the message it made is a draft.
+    assert!(mail.save_draft(raw, None).await.is_err());
+    assert!(matches!(
+        mail.save_draft(&vec![0; MAX_MIME + 1], None).await,
+        Err(CoreError::ExchangeRefused(_))
+    ));
+    // A file that doesn't go up takes its draft with it.
+    assert!(mail.save_draft(&files_raw, Some(&upload)).await.is_err());
+    let requests = mock.finish().await;
+    assert_eq!(requests.len(), 6);
+    assert_eq!(requests[0].method, "POST");
+    assert_eq!(requests[0].path, "/v1.0/me/messages");
+    assert_eq!(STANDARD.decode(requests[0].body.as_str().unwrap()).unwrap(), raw);
+    assert_eq!(requests[3].path, "/v1.0/me/messages/files/attachments");
+    assert_eq!(requests[5].method, "DELETE");
+    assert_eq!(requests[5].path, "/v1.0/me/mailFolders/drafts/messages/files");
+    assert!(requests.iter().all(|request| !request.path.ends_with("/send")));
+}

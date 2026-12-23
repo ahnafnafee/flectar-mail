@@ -17,6 +17,7 @@ use super::exchange::Mailbox;
 use crate::db::repo::{self, actions::PendingAction, ews::TreeFolder};
 use crate::error::{CoreError, Result};
 use crate::exchange::changes::{FolderRef, ItemUpdate, Saved};
+use crate::exchange::mail::ItemKind;
 use crate::exchange::{BeforeSend, Client, Problem};
 use crate::models::{AccountConfig, roles};
 use crate::sync::engine::SyncCtx;
@@ -56,6 +57,7 @@ pub(crate) async fn execute(
         "empty_trash" => empty_trash(ctx, config, client, action).await,
         "mark_folder_read" => mark_folder_read(ctx, config, client, action).await,
         "read_receipt" => read_receipt(ctx, config, client, action).await,
+        "save_draft" => save_draft(ctx, config, client, action).await,
         // Exchange has no labels of an account's own, as Gmail and JMAP
         // keywords are: they stay this device's, as on IMAP servers that
         // keep no keywords. Tabs are this device's alone.
@@ -442,6 +444,149 @@ async fn read_receipt(
         Ok(()) => Ok(()),
         Err(problem) => Err(client.send_failure(problem)),
     }
+}
+
+/// The draft `draft_id` while it's one to keep on the server: a draft of the
+/// account in Drafts with no send waiting, which files the message itself.
+/// Gives the id the server has its copy under, and that of the Drafts folder.
+fn draft_to_save(
+    conn: &rusqlite::Connection,
+    account_id: i64,
+    draft_id: i64,
+) -> Result<Option<(Option<String>, Option<String>)>> {
+    use rusqlite::OptionalExtension;
+    Ok(conn
+        .query_row(
+            "SELECT m.ews_id, f.ews_id FROM messages m JOIN folders f ON f.id = m.folder_id
+             WHERE m.id = ?1 AND m.account_id = ?2 AND m.is_draft = 1 AND f.role = ?3
+               AND NOT EXISTS (SELECT 1 FROM pending_actions a
+                 WHERE a.message_id = m.id AND a.kind = 'send'
+                   AND a.state IN ('pending', 'inflight'))",
+            rusqlite::params![draft_id, account_id, roles::DRAFTS],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?)
+}
+
+/// Saves a draft written here in the account's Drafts folder, in place of
+/// the copy saved before, so Outlook and the user's other devices have it.
+/// The draft here then names the new copy, which its folder's sync knows
+/// as this draft, with the version the server gave it.
+async fn save_draft(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    client: &Mailbox,
+    action: &PendingAction,
+) -> Result<()> {
+    let Some(draft_id) = action.payload["draftId"].as_i64().or(action.message_id) else {
+        return Ok(());
+    };
+    let account_id = config.id;
+    // Sent, thrown away or moved out of Drafts since: nothing to save.
+    let Some((_, drafts)) = ctx
+        .db
+        .read(move |conn| draft_to_save(conn, account_id, draft_id))
+        .await?
+    else {
+        return Ok(());
+    };
+    let outgoing = crate::queue::build_outgoing(&ctx.db, &ctx.paths, account_id, draft_id).await?;
+    let (id, version, size) = match client {
+        Mailbox::Ews(ews) => {
+            let folder = drafts
+                .as_deref()
+                .map_or(FolderRef::Distinguished("drafts"), FolderRef::Id);
+            let id = ews
+                .save_draft(folder, &outgoing.raw)
+                .await?
+                .map_err(|problem| ews.refusal(problem))?;
+            // The size the server gives it, which its sync compares.
+            let size = match ews
+                .items(ItemKind::Message, std::slice::from_ref(&id))
+                .await
+            {
+                Ok(items) => items
+                    .into_iter()
+                    .next()
+                    .and_then(|item| item.ok())
+                    .and_then(|item| item.size),
+                Err(error) => {
+                    tracing::debug!(account_id, %error, "Exchange: a saved draft's size wasn't read");
+                    None
+                }
+            };
+            (id, None, size)
+        }
+        Mailbox::Graph(graph) => {
+            let id = graph
+                .save_draft(&outgoing.raw, outgoing.graph_upload.as_ref())
+                .await?;
+            // Its version, which its sync compares, after the files went up.
+            let item = match graph.item(&id).await {
+                Ok(item) => Some(item),
+                Err(error) => {
+                    tracing::debug!(account_id, %error, "Graph: a saved draft's version wasn't read");
+                    None
+                }
+            };
+            let version = item.as_ref().and_then(|item| item.graph_draft_key.clone());
+            (id, version, item.and_then(|item| item.size))
+        }
+    };
+    let saved = id.clone();
+    let (kept, threads) = ctx
+        .db
+        .write(move |conn| {
+            let tx = conn.transaction()?;
+            let mut threads = Vec::new();
+            let Some((previous, _)) = draft_to_save(&tx, account_id, draft_id)? else {
+                return Ok((false, threads));
+            };
+            // A sync that met the new copy first kept it as a message of its
+            // own: it is this draft.
+            if let Some(twin) = repo::ews::message(&tx, account_id, &saved)?
+                && twin.id != draft_id
+            {
+                repo::messages::delete(&tx, twin.id)?;
+                if let Some(thread_id) = twin.thread_id {
+                    repo::threads::recompute(&tx, thread_id)?;
+                    threads.push(thread_id);
+                }
+            }
+            tx.execute(
+                "UPDATE messages SET ews_id = ?2, ews_unlisted = 0, graph_draft_key = ?3,
+                        size = COALESCE(?4, size)
+                 WHERE id = ?1",
+                rusqlite::params![draft_id, saved, version, size],
+            )?;
+            // The copy saved before goes; its folder's sync passes it over
+            // while that waits.
+            if let Some(previous) = previous.filter(|previous| *previous != saved) {
+                repo::actions::enqueue(
+                    &tx,
+                    account_id,
+                    "delete_permanently",
+                    None,
+                    None,
+                    &serde_json::json!({ "ewsId": previous }),
+                    None,
+                )?;
+            }
+            tx.commit()?;
+            Ok((true, threads))
+        })
+        .await?;
+    if !threads.is_empty() {
+        crate::sync::exchange::publish(ctx, threads, Vec::new()).await;
+    }
+    if !kept {
+        // Sent or thrown away while it went up: the new copy goes again.
+        match client {
+            Mailbox::Graph(graph) => graph.delete_draft(&id).await?,
+            Mailbox::Ews(ews) => delete_ews_item(ews, &id).await?,
+        }
+    }
+    Ok(())
 }
 
 /// How the server took a message to send.

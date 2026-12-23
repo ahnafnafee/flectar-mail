@@ -176,7 +176,7 @@ impl Started {
             .read(move |conn| {
                 let mut statement = conn.prepare(
                     "SELECT kind, last_error FROM pending_actions
-                     WHERE account_id = ?1 AND state <> 'done' ORDER BY id",
+                     WHERE account_id = ?1 AND state NOT IN ('done', 'cancelled') ORDER BY id",
                 )?;
                 Ok(statement
                     .query_map([account_id], |row| Ok((row.get(0)?, row.get(1)?)))?
@@ -375,6 +375,114 @@ async fn mail_sent_from_here_goes_once_and_its_copy_on_the_server_is_it() {
     account.sync().await;
     assert!(mailbox.item(&copy.id).unwrap().flagged);
     assert_eq!(mailbox.sent().len(), 1);
+    assert_eq!(account.unfinished().await, []);
+}
+
+#[tokio::test]
+async fn a_draft_written_here_is_kept_in_the_server_s_drafts_until_it_goes() {
+    let mailbox = Mailbox::new();
+    let account = started(&mailbox).await;
+    let (core, account_id) = (&account.core, account.account_id);
+    let draft = |draft_id: Option<i64>, text: &str| SaveDraftArgs {
+        draft_id,
+        account_id,
+        from: None,
+        to: vec![Address {
+            name: None,
+            email: "bo@example.test".into(),
+        }],
+        cc: Vec::new(),
+        bcc: Vec::new(),
+        subject: "Quarterly plan".into(),
+        body_text: text.into(),
+        body_html: None,
+        mode: "new".into(),
+        in_reply_to_message_id: None,
+        in_reply_to_header: None,
+        attachments: Vec::new(),
+        request_read_receipt: false,
+        importance: Default::default(),
+    };
+    let draft_id = core.save_draft(draft(None, "First take.")).await.unwrap();
+    account.sync().await;
+    let [saved] = <[Mail; 1]>::try_from(mailbox.items_in("f-drafts")).unwrap();
+    assert!(saved.is_draft);
+    assert!(saved.mime.contains("First take."), "{}", saved.mime);
+
+    // Saved again, the server keeps the new version alone, and its sync
+    // knows it as this draft.
+    let again = core
+        .save_draft(draft(Some(draft_id), "Second take."))
+        .await
+        .unwrap();
+    assert_eq!(again, draft_id);
+    account.sync().await;
+    account.sync().await;
+    let [saved] = <[Mail; 1]>::try_from(mailbox.items_in("f-drafts")).unwrap();
+    assert!(saved.mime.contains("Second take."), "{}", saved.mime);
+    assert_eq!(
+        mail(core, account_id).await,
+        vec![("Drafts".to_owned(), "Quarterly plan".to_owned(), true)]
+    );
+
+    // Sent, its copy leaves Drafts.
+    let queued = core
+        .queue_send(QueueSendArgs {
+            draft_id,
+            send_at: Some(now_ms()),
+            remind_at: None,
+        })
+        .await
+        .unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(20),
+        core.wait_for_send(queued.action_id),
+    )
+    .await
+    .expect("the send ended")
+    .unwrap();
+    account.sync().await;
+    account.sync().await;
+    assert!(mailbox.items_in("f-drafts").is_empty());
+    assert_eq!(mailbox.sent().len(), 1);
+    assert_eq!(
+        mail(core, account_id).await,
+        vec![("Sent Items".to_owned(), "Quarterly plan".to_owned(), true)]
+    );
+    assert_eq!(account.unfinished().await, []);
+}
+
+#[tokio::test]
+async fn a_draft_thrown_away_here_leaves_the_server_s_drafts() {
+    let mailbox = Mailbox::new();
+    let account = started(&mailbox).await;
+    let (core, account_id) = (&account.core, account.account_id);
+    let draft_id = core
+        .save_draft(SaveDraftArgs {
+            draft_id: None,
+            account_id,
+            from: None,
+            to: Vec::new(),
+            cc: Vec::new(),
+            bcc: Vec::new(),
+            subject: "Loose thought".into(),
+            body_text: "Maybe later.".into(),
+            body_html: None,
+            mode: "new".into(),
+            in_reply_to_message_id: None,
+            in_reply_to_header: None,
+            attachments: Vec::new(),
+            request_read_receipt: false,
+            importance: Default::default(),
+        })
+        .await
+        .unwrap();
+    account.sync().await;
+    assert_eq!(mailbox.items_in("f-drafts").len(), 1);
+    core.delete_draft(draft_id).await.unwrap();
+    account.sync().await;
+    account.sync().await;
+    assert!(mailbox.items_in("f-drafts").is_empty());
     assert_eq!(account.unfinished().await, []);
 }
 

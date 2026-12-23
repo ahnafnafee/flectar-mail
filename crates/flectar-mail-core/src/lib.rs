@@ -10055,12 +10055,16 @@ impl Core {
                 // Protected drafts stay local until explicit Send. Even incomplete
                 // recipient lists must never cause a plaintext server upload.
                 // IMAP files each save in the server's Drafts mailbox
-                // (queue::save_draft_on_imap), so other mail apps see it.
+                // (queue::save_draft_on_imap), and Exchange and Outlook in
+                // their Drafts folder, so other mail apps see it.
                 let uploads_drafts = match mail_protocol {
-                    MailProtocol::Gmail | MailProtocol::Jmap | MailProtocol::Imap => true,
-                    MailProtocol::Pop3
-                    | MailProtocol::Local
-                    | MailProtocol::Exchange | MailProtocol::Graph | MailProtocol::OutlookGraph => false,
+                    MailProtocol::Gmail
+                    | MailProtocol::Jmap
+                    | MailProtocol::Imap
+                    | MailProtocol::Exchange
+                    | MailProtocol::Graph
+                    | MailProtocol::OutlookGraph => true,
+                    MailProtocol::Pop3 | MailProtocol::Local => false,
                 };
                 let sync_remote_account = if !security.enabled() && uploads_drafts {
                     tx.execute(
@@ -10284,7 +10288,7 @@ impl Core {
                     .query_row(
                         "SELECT m.account_id, m.thread_id, m.folder_id, m.uid, m.is_draft,
                                 COALESCE(f.role, ''), m.gm_msgid, m.gmail_draft_id,
-                                a.mail_protocol, m.jmap_id, m.ews_id IS NOT NULL
+                                a.mail_protocol, m.jmap_id, m.ews_id IS NOT NULL, m.graph_id
                          FROM messages m LEFT JOIN folders f ON f.id = m.folder_id
                          JOIN accounts a ON a.id = m.account_id
                          WHERE m.id = ?1",
@@ -10302,6 +10306,7 @@ impl Core {
                                 row.get::<_, MailProtocol>(8)?,
                                 row.get::<_, Option<String>>(9)?,
                                 row.get::<_, bool>(10)?,
+                                row.get::<_, Option<String>>(11)?,
                             ))
                         },
                     )
@@ -10354,7 +10359,13 @@ impl Core {
                     }
                 }
 
-                if row.8 == MailProtocol::Imap {
+                if matches!(
+                    row.8,
+                    MailProtocol::Imap
+                        | MailProtocol::Exchange
+                        | MailProtocol::Graph
+                        | MailProtocol::OutlookGraph
+                ) {
                     // A filing still under way finds the draft gone and
                     // removes its copy itself.
                     conn.execute(
@@ -10446,12 +10457,28 @@ impl Core {
                         )?;
                         nudge_account = Some(row.0);
                     }
+                    MailProtocol::OutlookGraph => {
+                        // Its copy in the Outlook Drafts folder goes too.
+                        if let Some(graph_id) = row.11.as_deref() {
+                            repo::actions::enqueue(
+                                conn,
+                                row.0,
+                                "delete_draft",
+                                None,
+                                row.1,
+                                &serde_json::json!({ "graphId": graph_id }),
+                                None,
+                            )?;
+                            nudge_account = Some(row.0);
+                        }
+                        staged_paths = repo::messages::take_draft_attachment_paths(conn, draft_id)?;
+                        repo::messages::delete(conn, draft_id)?;
+                    }
                     MailProtocol::Imap
                     | MailProtocol::Pop3
                     | MailProtocol::Local
                     | MailProtocol::Exchange
-                    | MailProtocol::Graph
-                    | MailProtocol::OutlookGraph => {
+                    | MailProtocol::Graph => {
                         // Purely local drafts have no remote copy to preserve.
                         staged_paths = repo::messages::take_draft_attachment_paths(conn, draft_id)?;
                         repo::messages::delete(conn, draft_id)?;

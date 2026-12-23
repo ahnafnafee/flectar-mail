@@ -617,6 +617,20 @@ fn store_page(
             }
             continue;
         }
+        // The earlier copy of a draft saved here, or of one sent, which goes.
+        if draft == Some(true) {
+            let leaving: bool = conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM pending_actions
+                   WHERE account_id = ?1 AND kind = 'delete_draft'
+                     AND state IN ('pending', 'inflight')
+                     AND json_extract(payload, '$.graphId') = ?2)",
+                params![account, remote],
+                |row| row.get(0),
+            )?;
+            if leaving {
+                continue;
+            }
+        }
         let headers = headers(&resource);
         let delivery = Delivery {
             folder_id: folder.id,
@@ -1100,6 +1114,23 @@ async fn submit(api: &GraphMail<'_>, action: &repo::actions::PendingAction) -> R
             Some(folder) => folder.id,
             None => repo::folders::upsert(tx, account, "Sent Items", Some(" / "), Some(roles::SENT))?,
         };
+        // Its copy in the Outlook Drafts folder goes now that it went out.
+        let server_draft: Option<String> = tx.query_row(
+            "SELECT graph_id FROM messages WHERE id=?1",
+            [draft],
+            |row| row.get(0),
+        )?;
+        if let Some(server_draft) = server_draft {
+            repo::actions::enqueue(
+                tx,
+                account,
+                "delete_draft",
+                None,
+                None,
+                &json!({ "graphId": server_draft }),
+                None,
+            )?;
+        }
         tx.execute(
             "UPDATE messages SET folder_id=?2, message_id=?3, raw_path=?4, graph_id=NULL,
                  graph_removed=0, is_draft=0, is_outgoing=1, is_read=1, date=?5 WHERE id=?1",
@@ -1135,7 +1166,228 @@ async fn submit(api: &GraphMail<'_>, action: &repo::actions::PendingAction) -> R
     Ok(())
 }
 
+/// Room for the base64 encoding of a draft inside Graph's 4 MiB request.
+const DRAFT_MIME: usize = 3 * 1024 * 1024;
+
+/// The draft `draft` while it's one to keep in Outlook: a draft of the
+/// account in Drafts with no send waiting, which goes out on its own. Gives
+/// the id of its copy there.
+fn draft_to_save(conn: &Connection, account: i64, draft: i64) -> Result<Option<Option<String>>> {
+    Ok(conn
+        .query_row(
+            "SELECT m.graph_id FROM messages m JOIN folders f ON f.id = m.folder_id
+             WHERE m.id = ?1 AND m.account_id = ?2 AND m.is_draft = 1 AND f.role = ?3
+               AND NOT EXISTS (SELECT 1 FROM pending_actions a
+                 WHERE a.message_id = m.id AND a.kind = 'send'
+                   AND a.state IN ('pending', 'inflight'))",
+            params![draft, account, roles::DRAFTS],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+/// Deletes the message `id` from the Outlook Drafts folder, and nothing
+/// that has left it, unless it's gone already.
+async fn delete_remote_draft(api: &GraphMail<'_>, id: &str) -> Result<()> {
+    let token = api.token().await?;
+    let target = url(&["me", "mailFolders", "drafts", "messages", id])?;
+    match checked(api.request(Method::DELETE, target, &token, None).await?).await {
+        Ok(_) | Err(CoreError::NotFound(_)) => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// Saves a draft written here in the Outlook Drafts folder, in place of the
+/// copy saved before, so Outlook and the user's other devices have it.
+async fn save_draft(api: &GraphMail<'_>, action: &repo::actions::PendingAction) -> Result<()> {
+    let ctx = api.ctx;
+    let account = api.account.id;
+    let Some(draft) = action.payload["draftId"].as_i64().or(action.message_id) else {
+        return Ok(());
+    };
+    // Sent, thrown away or moved out of Drafts since: nothing to save.
+    if ctx
+        .db
+        .read(move |conn| draft_to_save(conn, account, draft))
+        .await?
+        .is_none()
+    {
+        return Ok(());
+    }
+    let outgoing = crate::queue::build_outgoing(&ctx.db, &ctx.paths, account, draft).await?;
+    if outgoing.raw.len() > DRAFT_MIME {
+        tracing::warn!(
+            account,
+            draft,
+            bytes = outgoing.raw.len(),
+            "Outlook: the draft is larger than Graph takes in one request; it stays on this device"
+        );
+        return Ok(());
+    }
+    let token = api.token().await?;
+    let response = checked(
+        api.request(
+            Method::POST,
+            url(&["me", "messages"])?,
+            &token,
+            Some(("text/plain", STANDARD.encode(&outgoing.raw))),
+        )
+        .await?,
+    )
+    .await?;
+    let created: Value = read_json(response).await?;
+    let id = string(&created, "id")
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| CoreError::Network("Outlook draft is missing its ID".into()))?
+        .to_owned();
+    let saved = id.clone();
+    let (kept, threads) = ctx
+        .db
+        .write(move |conn| {
+            let tx = conn.transaction()?;
+            let mut threads = Vec::new();
+            let Some(previous) = draft_to_save(&tx, account, draft)? else {
+                return Ok((false, threads));
+            };
+            // A sync that met the new copy first kept it as a message of its
+            // own: it is this draft.
+            let twin: Option<(i64, Option<i64>)> = tx
+                .query_row(
+                    "SELECT id, thread_id FROM messages
+                     WHERE account_id = ?1 AND graph_id = ?2 AND id <> ?3",
+                    params![account, saved, draft],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            if let Some((twin, thread)) = twin {
+                repo::messages::delete(&tx, twin)?;
+                if let Some(thread) = thread {
+                    repo::threads::recompute(&tx, thread)?;
+                    threads.push(thread);
+                }
+            }
+            tx.execute(
+                "UPDATE messages SET graph_id = ?2, graph_removed = 0 WHERE id = ?1",
+                params![draft, saved],
+            )?;
+            // The copy saved before goes; sync passes it over while that waits.
+            if let Some(previous) = previous.filter(|previous| *previous != saved) {
+                repo::actions::enqueue(
+                    &tx,
+                    account,
+                    "delete_draft",
+                    None,
+                    None,
+                    &json!({ "graphId": previous }),
+                    None,
+                )?;
+            }
+            tx.commit()?;
+            Ok((true, threads))
+        })
+        .await?;
+    if !threads.is_empty() {
+        ctx.bus.emit(CoreEvent::MailUpdated { thread_ids: threads });
+    }
+    if !kept {
+        // Sent or thrown away while it went up: the new copy goes again.
+        delete_remote_draft(api, &id).await?;
+    }
+    Ok(())
+}
+
+async fn draft_change(api: &GraphMail<'_>, action: &repo::actions::PendingAction) -> Result<()> {
+    match action.kind.as_str() {
+        "save_draft" => save_draft(api, action).await,
+        "delete_draft" => match action.payload["graphId"].as_str() {
+            Some(id) => delete_remote_draft(api, id).await,
+            None => Ok(()),
+        },
+        _ => Ok(()),
+    }
+}
+
+/// Carries out the account's due draft saves and deletions.
+async fn run_draft_changes(api: &GraphMail<'_>, inflight: &mut Option<i64>) -> Result<bool> {
+    let ctx = api.ctx;
+    let account = api.account.id;
+    let actions = ctx
+        .db
+        .read(move |conn| repo::actions::due_draft_changes(conn, account, now_ms(), 20))
+        .await?;
+    for action in actions {
+        let id = action.id;
+        *inflight = Some(id);
+        if !ctx
+            .db
+            .write(move |conn| repo::actions::try_claim(conn, id))
+            .await?
+        {
+            *inflight = None;
+            continue;
+        }
+        match draft_change(api, &action).await {
+            Ok(()) => {
+                ctx.db
+                    .write(move |conn| repo::actions::set_state(conn, id, "done", None))
+                    .await?;
+                ctx.bus.emit(CoreEvent::ActionState {
+                    action_id: id,
+                    state: "done".into(),
+                    error: None,
+                });
+            }
+            Err(error @ CoreError::RateLimited { .. }) => {
+                crate::queue::defer_limited(ctx, id, &error).await?;
+                *inflight = None;
+                return Err(error);
+            }
+            Err(
+                error @ (CoreError::NeedsReauth
+                | CoreError::Auth(_)
+                | CoreError::Offline
+                | CoreError::Network(_)),
+            ) => {
+                let message = error.to_string();
+                ctx.db
+                    .write(move |conn| {
+                        repo::actions::defer_offline(conn, id, now_ms() + 30_000, &message)
+                    })
+                    .await?;
+                *inflight = None;
+                return Err(error);
+            }
+            Err(error) => {
+                tracing::warn!(account, action_id = id, kind = %action.kind, %error, "Outlook: a draft change failed");
+                let message = error.to_string();
+                ctx.db
+                    .write(move |conn| {
+                        repo::actions::set_state(conn, id, "failed", Some(&message))
+                    })
+                    .await?;
+                ctx.bus.emit(CoreEvent::ActionState {
+                    action_id: id,
+                    state: "failed".into(),
+                    error: Some(error.to_string()),
+                });
+            }
+        }
+        *inflight = None;
+    }
+    ctx.db
+        .read(move |conn| {
+            Ok(!repo::actions::due_draft_changes(conn, account, now_ms(), 1)?.is_empty())
+        })
+        .await
+}
+
 async fn run_actions(api: &GraphMail<'_>, inflight: &mut Option<i64>) -> Result<bool> {
+    let more_sends = run_send_actions(api, inflight).await?;
+    let more_drafts = run_draft_changes(api, inflight).await?;
+    Ok(more_sends || more_drafts)
+}
+
+async fn run_send_actions(api: &GraphMail<'_>, inflight: &mut Option<i64>) -> Result<bool> {
     let ctx = api.ctx;
     let account = api.account.id;
     let actions = ctx

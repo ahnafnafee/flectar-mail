@@ -41,6 +41,8 @@ const CHANGE_KEY_WANTED: [&str; 4] = [
 const MESSAGE_FLAGS_TAG: &str = "0x0E07";
 /// mfRead.
 const READ_FLAG: u32 = 0x0001;
+/// mfUnsent, which keeps a saved message a draft.
+const UNSENT_FLAG: u32 = 0x0008;
 
 /// PidTagFlagStatus ([MS-OXPROPS] 2.699), a message's follow-up flag.
 const FLAG_STATUS_TAG: &str = "0x1090";
@@ -548,6 +550,64 @@ impl Client {
             first_item(message)
                 .and_then(|item| super::mail::id_of(item, "ItemId"))
                 .ok_or_else(|| Problem::malformed("a saved message without an id"))
+        }))
+    }
+
+    /// Saves the message `mime` in `folder` as a draft, read, and returns
+    /// its id there. A server that won't take the message flags keeps it
+    /// as the draft EWS makes of saved MIME anyway.
+    pub(crate) async fn save_draft(
+        &self,
+        folder: FolderRef<'_>,
+        mime: &[u8],
+    ) -> Result<Outcome<String>> {
+        match self.save_draft_with(folder, mime, true).await? {
+            Err(problem) if PROPERTY_REFUSED.contains(&problem.code()) => {
+                self.save_draft_with(folder, mime, false).await
+            }
+            outcome => Ok(outcome),
+        }
+    }
+
+    async fn save_draft_with(
+        &self,
+        folder: FolderRef<'_>,
+        mime: &[u8],
+        flags: bool,
+    ) -> Result<Outcome<String>> {
+        let flags = if flags {
+            format!(
+                concat!(
+                    "<t:ExtendedProperty>",
+                    r#"<t:ExtendedFieldURI PropertyTag="{tag}" PropertyType="Integer"/>"#,
+                    "<t:Value>{flags}</t:Value>",
+                    "</t:ExtendedProperty>",
+                ),
+                tag = MESSAGE_FLAGS_TAG,
+                flags = READ_FLAG | UNSENT_FLAG
+            )
+        } else {
+            String::new()
+        };
+        let operation = format!(
+            concat!(
+                r#"<m:CreateItem MessageDisposition="SaveOnly">"#,
+                "<m:SavedItemFolderId>{folder}</m:SavedItemFolderId>",
+                "<m:Items><t:Message><t:MimeContent>{mime}</t:MimeContent>",
+                "{flags}</t:Message></m:Items>",
+                "</m:CreateItem>",
+            ),
+            folder = folder.xml(),
+            mime = BASE64.encode(mime),
+            flags = flags
+        );
+        let answer = self.call(&operation, CHANGES_LIMIT).await?;
+        let messages = self.response_messages(&answer, 1)?;
+        let message = &messages[0];
+        Ok(super::mail::outcome(message).and_then(|()| {
+            first_item(message)
+                .and_then(|item| super::mail::id_of(item, "ItemId"))
+                .ok_or_else(|| Problem::malformed("a saved draft without an id"))
         }))
     }
 

@@ -1201,10 +1201,11 @@ impl State {
                 if self.delivery_time_refused && extended("0x0E06").is_some() {
                     return error("CreateItem", "ErrorInvalidPropertySet", "Items");
                 }
-                // Without its flags, a message saved is a draft.
+                // Without its flags, or with mfUnsent, a message saved is a
+                // draft.
                 let flags = extended("0x0E07").and_then(|flags| flags.parse::<u32>().ok());
                 item.is_read = flags.is_some_and(|flags| flags & 1 != 0);
-                item.is_draft = flags.is_none();
+                item.is_draft = flags.is_none_or(|flags| flags & 0x8 != 0);
                 item.message_flags = flags;
                 if let Some(received) = extended("0x0E06") {
                     item.received = received;

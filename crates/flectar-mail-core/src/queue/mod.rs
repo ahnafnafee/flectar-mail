@@ -1496,7 +1496,7 @@ pub(crate) struct Outgoing {
     pub recipients: Vec<String>,
     /// Whom mail security encrypts for.
     pub security_recipients: Vec<Address>,
-    graph_upload: Option<crate::graph::mail::Upload>,
+    pub(crate) graph_upload: Option<crate::graph::mail::Upload>,
     attachment_count: usize,
 }
 

@@ -110,12 +110,50 @@ impl Mail {
         Ok(id_of(&draft)?.to_owned())
     }
 
+    /// Saves the composer's message in the mailbox's Drafts folder and
+    /// returns its id. Files too large for one request go up after it.
+    pub(crate) async fn save_draft(&self, raw: &[u8], upload: Option<&Upload>) -> Result<String> {
+        if let Some(upload) = upload {
+            let id = self.create_upload_draft(raw, upload).await?;
+            if let Err(error) = self.attach_files(&id, upload).await {
+                let _ = self.delete_draft(&id).await;
+                return Err(error);
+            }
+            return Ok(id);
+        }
+        if raw.len() > MAX_MIME {
+            return Err(too_large());
+        }
+        let response = self
+            .response(
+                Method::POST,
+                self.endpoint(&["messages"])?,
+                Some(Payload::Mime(raw)),
+                None,
+            )
+            .await?;
+        if response.status() != StatusCode::CREATED {
+            return Err(refused(response.status()));
+        }
+        let draft: Value = decode(response).await?;
+        if draft["isDraft"] != true {
+            return Err(invalid("draft"));
+        }
+        Ok(id_of(&draft)?.to_owned())
+    }
+
     pub(crate) async fn upload_and_send(
         &self,
         id: &str,
         upload: &Upload,
         before: BeforeSend<'_>,
     ) -> Result<()> {
+        self.attach_files(id, upload).await?;
+        self.submit(self.endpoint(&["messages", id, "send"])?, None, before)
+            .await
+    }
+
+    async fn attach_files(&self, id: &str, upload: &Upload) -> Result<()> {
         for file in &upload.files {
             if file.bytes.len() < SESSION_MIN {
                 let body = json!({
@@ -132,8 +170,7 @@ impl Mail {
                 self.upload_file(id, file).await?;
             }
         }
-        self.submit(self.endpoint(&["messages", id, "send"])?, None, before)
-            .await
+        Ok(())
     }
 
     async fn upload_file(&self, draft: &str, file: &OutgoingAttachment) -> Result<()> {

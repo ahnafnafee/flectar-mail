@@ -216,6 +216,28 @@ pub fn due_sends(
     Ok(rows)
 }
 
+/// Due draft saves and deletions for one account, oldest first, for an
+/// account whose worker carries out only these and its sends.
+pub fn due_draft_changes(
+    conn: &Connection,
+    account_id: i64,
+    now: i64,
+    limit: i64,
+) -> Result<Vec<PendingAction>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, account_id, kind, message_id, thread_id, payload, state,
+                attempts, not_before, created_at
+         FROM pending_actions
+         WHERE account_id = ?1 AND state = 'pending' AND kind IN ('save_draft', 'delete_draft')
+           AND (not_before IS NULL OR not_before <= ?2)
+         ORDER BY created_at ASC, id ASC LIMIT ?3",
+    )?;
+    let rows = stmt
+        .query_map(params![account_id, now, limit], from_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
 /// Claim a send that can go out during a Gmail upload. A send must wait
 /// for changes already under way or ahead of it on the same draft.
 pub(crate) fn claim_independent_send(

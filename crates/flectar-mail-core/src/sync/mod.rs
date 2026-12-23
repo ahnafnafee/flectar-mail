@@ -42,7 +42,7 @@ pub(crate) async fn is_local_only_draft(ctx: &SyncCtx, message_id: i64) -> Resul
             let identity = conn
                 .query_row(
                     "SELECT m.is_draft, m.uid, m.gm_msgid, m.gmail_draft_id,
-                            m.jmap_id, a.mail_protocol, m.ews_id
+                            m.jmap_id, a.mail_protocol, m.ews_id, m.graph_id
                      FROM messages m JOIN accounts a ON a.id = m.account_id
                      WHERE m.id = ?1",
                     params![message_id],
@@ -55,11 +55,12 @@ pub(crate) async fn is_local_only_draft(ctx: &SyncCtx, message_id: i64) -> Resul
                             row.get::<_, Option<String>>(4)?,
                             row.get::<_, MailProtocol>(5)?,
                             row.get::<_, Option<String>>(6)?,
+                            row.get::<_, Option<String>>(7)?,
                         ))
                     },
                 )
                 .optional()?;
-            let Some((is_draft, uid, gm_msgid, gmail_draft_id, jmap_id, protocol, ews_id)) =
+            let Some((is_draft, uid, gm_msgid, gmail_draft_id, jmap_id, protocol, ews_id, graph_id)) =
                 identity
             else {
                 return Ok(false);
@@ -96,11 +97,12 @@ pub(crate) async fn is_local_only_draft(ctx: &SyncCtx, message_id: i64) -> Resul
                 }
                 // Drafts never leave the device.
                 MailProtocol::Pop3 | MailProtocol::Local => Ok(!creating()?),
-                // Nor do those written for an Exchange account, as for IMAP,
-                // but one from the server is there.
-                MailProtocol::Exchange | MailProtocol::Graph | MailProtocol::OutlookGraph => {
+                // An Exchange or Outlook draft is local until its copy in
+                // Drafts has an id there.
+                MailProtocol::Exchange | MailProtocol::Graph => {
                     Ok(ews_id.is_none() && !creating()?)
                 }
+                MailProtocol::OutlookGraph => Ok(graph_id.is_none() && !creating()?),
             }
         })
         .await
