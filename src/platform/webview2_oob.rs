@@ -194,6 +194,31 @@ mod windows_impl {
         outcome: Arc<Mutex<Option<OobCaptureResult>>>,
     }
 
+    /// Close the WebView2 controller if one is installed. `Close()` is what
+    /// tells Chromium to release its GPU compositor surfaces; dropping the
+    /// COM interface alone only drops a reference count.
+    fn close_controller(data: &WindowUserData) {
+        if let Some(controller) = data.controller.borrow_mut().take() {
+            unsafe {
+                let _ = controller.SetIsVisible(false);
+                let _ = controller.Close();
+            }
+        }
+    }
+
+    /// Free the `Box<WindowUserData>` stored in GWLP_USERDATA.
+    /// Must only run from WM_NCDESTROY, after WM_DESTROY has
+    /// already closed the controller.
+    unsafe fn free_user_data(hwnd: HWND) {
+        let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
+        if !ptr.is_null() {
+            unsafe {
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                drop(Box::from_raw(ptr as *mut WindowUserData));
+            }
+        }
+    }
+
     fn to_wide(value: &str) -> Vec<u16> {
         value.encode_utf16().chain(std::iter::once(0)).collect()
     }
@@ -237,14 +262,12 @@ mod windows_impl {
                 }
                 WM_DESTROY => {
                     let _ = unsafe { KillTimer(Some(hwnd), TIMER_TIMEOUT_ID) };
-                    if let Some(controller) = data.controller.borrow_mut().take() {
-                        let _ = unsafe { controller.Close() };
-                    }
+                    close_controller(data);
                     unsafe { PostQuitMessage(0) };
                     return LRESULT(0);
                 }
                 WM_NCDESTROY => {
-                    unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) };
+                    unsafe { free_user_data(hwnd) };
                     return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
                 }
                 _ => {}
@@ -367,10 +390,14 @@ mod windows_impl {
         };
 
         let outcome = Arc::new(Mutex::new(None));
-        let user_data = Box::new(WindowUserData {
+        // Leaked on purpose: `WM_NCDESTROY` owns the Box and frees
+        // it via `free_user_data`. Early-return paths below that
+        // `DestroyWindow` before the message loop also go through
+        // `WM_NCDESTROY`, so the Box is freed exactly once.
+        let user_data: &'static mut WindowUserData = Box::leak(Box::new(WindowUserData {
             controller: RefCell::new(None),
             outcome: outcome.clone(),
-        });
+        }));
         unsafe {
             SetWindowLongPtrW(
                 hwnd,
@@ -396,7 +423,18 @@ mod windows_impl {
         }
 
         // Create WebView2 environment in a writable user-data folder.
-        let user_data_dir = std::env::temp_dir().join("flectar-mail-webview2-oob");
+        // One folder per capture: a reused profile keeps the previous
+        // Chromium GPU process pinned (its VRAM is only reclaimed when
+        // the last environment in that profile is destroyed), so a
+        // shared folder leaks ~1 GB of GPU memory per sign-in.
+        let user_data_dir = std::env::temp_dir().join(format!(
+            "flectar-mail-webview2-oob-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
         let user_data_wide = to_wide(&user_data_dir.to_string_lossy());
         let (env_tx, env_rx) = mpsc::channel::<Result<ICoreWebView2Environment, String>>();
         let env_handler = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(
@@ -627,13 +665,15 @@ mod windows_impl {
             }
         }
 
-        // Ensure controller is closed before user_data drops.
-        if let Some(controller) = user_data.controller.borrow_mut().take() {
-            let _ = unsafe { controller.Close() };
-        }
-        unsafe {
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-        }
+        // WM_DESTROY already closed the controller and WM_NCDESTROY
+        // freed `user_data`. Drop the remaining COM references so
+        // Chromium's GPU process can exit: `webview` alone keeps
+        // the compositor alive until it is dropped.
+        drop(webview);
+        drop(environment);
+        eprintln!(
+            "FLECTAR_WEBVIEW2 gpu_release: controller closed, webview+environment dropped"
+        );
 
         outcome
             .lock()

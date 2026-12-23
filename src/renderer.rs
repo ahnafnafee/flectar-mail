@@ -612,7 +612,14 @@ impl GpuEmailRenderer {
             }
             #[cfg(feature = "gpu-renderer")]
             {
+                // Suspend means no frame will paint until resume, so
+                // give the Vello pipeline (and its VRAM) back instead
+                // of holding a GPU device for a hidden window.
+                backend.renderer = None;
+                backend.gpu_context = None;
                 backend.scene = vello::Scene::new();
+                backend.device_generation += 1;
+                self.tiles_generation = backend.device_generation;
             }
         }
         drop(backend);
