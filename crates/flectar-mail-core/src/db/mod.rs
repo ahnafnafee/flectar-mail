@@ -1112,6 +1112,7 @@ pub(crate) mod testutil {
                 mail_protocol: MailProtocol::OutlookGraph,
                 username: email,
                 jmap_url: "",
+                ews_url: "",
                 jmap_account_id: None,
                 incoming_host: "",
                 incoming_port: 0,

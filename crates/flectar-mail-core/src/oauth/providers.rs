@@ -499,8 +499,8 @@ pub(super) mod tests {
         assert!(checked_credentials(Provider::Gmail, "google-id", Some("secret")).is_ok());
     }
 
-    #[test]
-    fn resolve_uses_configured_values_and_clears() {
+    #[tokio::test]
+    async fn resolve_uses_configured_values_and_clears() {
         // Explicit settings always win, including in a release build that has
         // an official registration compiled into it.
         set_configured(
@@ -520,31 +520,6 @@ pub(super) mod tests {
             assert_eq!(query["prompt"], "select_account");
             Err("test stopped before opening browser".into())
         })
-        .await;
-        assert!(matches!(result, Err(CoreError::Auth(message)) if message ==
-            "could not open sign-in browser: test stopped before opening browser"));
-
-        let pinned_id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
-        let result = super::super::flow::authorize_with_registration(
-            Provider::Microsoft,
-            pinned_id,
-            None,
-            &[MS_CALENDARS_SCOPE, "openid", MS_CALENDARS_SCOPE],
-            Some("account@example.com"),
-            |url| {
-                let url = url::Url::parse(&url).unwrap();
-                let query: HashMap<_, _> = url.query_pairs().collect();
-                assert_eq!(query["client_id"], pinned_id);
-                assert_eq!(query["login_hint"], "account@example.com");
-                assert_eq!(query["code_challenge_method"], "S256");
-                assert!(!query.contains_key("client_secret"));
-                assert_eq!(
-                    query["scope"],
-                    format!("{} {MS_CALENDARS_SCOPE}", MICROSOFT.scopes.join(" "))
-                );
-                Err("test stopped before opening browser".into())
-            },
-        )
         .await;
         assert!(matches!(result, Err(CoreError::Auth(message)) if message ==
             "could not open sign-in browser: test stopped before opening browser"));

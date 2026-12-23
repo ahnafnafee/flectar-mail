@@ -1,0 +1,3 @@
+-- The Outlook Graph columns of folders and messages. Their migrations lost
+-- their places in the upstream merge, so a profile made since never had
+-- them. The conversion after this step adds those still missing.

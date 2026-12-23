@@ -138,6 +138,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::TableRebuild(include_str!("migrations/111_device_sign_in.sql")),
     Migration::Plain(include_str!("migrations/112_gmail_refused_changes.sql")),
     Migration::Plain(include_str!("migrations/113_graph_categories.sql")),
+    Migration::Plain(include_str!("migrations/114_outlook_graph_columns.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -157,8 +158,40 @@ fn convert(conn: &Connection, version: i64) -> Result<()> {
         }
         91 => rekey_labels(conn),
         94 | 95 => super::repo::contact_entries::read_again(conn),
+        114 => outlook_graph_columns(conn),
         _ => Ok(()),
     }
+}
+
+/// Adds the Outlook Graph columns a profile doesn't have yet, and their
+/// indexes. A profile upgraded from before the merge has them already.
+fn outlook_graph_columns(conn: &Connection) -> Result<()> {
+    for (table, column, kind) in [
+        ("folders", "graph_id", "TEXT"),
+        ("folders", "graph_cursor", "TEXT"),
+        ("messages", "graph_id", "TEXT"),
+        ("messages", "graph_removed", "INTEGER NOT NULL DEFAULT 0"),
+    ] {
+        let present: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)",
+            rusqlite::params![table, column],
+            |row| row.get(0),
+        )?;
+        if !present {
+            conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {kind};"))?;
+        }
+    }
+    conn.execute_batch(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_folders_graph_id ON folders(account_id, graph_id)
+             WHERE graph_id IS NOT NULL;
+         CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_graph_id ON messages(account_id, graph_id)
+             WHERE graph_id IS NOT NULL;
+         CREATE INDEX IF NOT EXISTS idx_messages_graph_removed ON messages(account_id, id)
+             WHERE graph_removed = 1;
+         CREATE INDEX IF NOT EXISTS idx_threads_starred ON threads(account_id)
+             WHERE starred_count > 0;",
+    )?;
+    Ok(())
 }
 
 /// Of the IMAP bodies queued to be read again, those of a quoted-printable
@@ -582,6 +615,29 @@ mod tests {
     }
 
     #[test]
+    fn outlook_graph_columns_come_once_whether_a_profile_had_them_or_not() {
+        for had_them in [false, true] {
+            let mut conn = staged(113);
+            if had_them {
+                conn.execute_batch(include_str!("migrations/083_outlook_graph_sync.sql"))
+                    .unwrap();
+            }
+            run(&mut conn).unwrap();
+            let columns: i64 = conn
+                .query_row(
+                    "SELECT (SELECT COUNT(*) FROM pragma_table_info('messages')
+                             WHERE name IN ('graph_id', 'graph_removed'))
+                          + (SELECT COUNT(*) FROM pragma_table_info('folders')
+                             WHERE name IN ('graph_id', 'graph_cursor'))",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(columns, 4);
+        }
+    }
+
+    #[test]
     fn upgrades_both_starred_and_outlook_graph_profiles() {
         for legacy_graph_version in [None, Some(81), Some(82)] {
             let mut conn = staged(if legacy_graph_version.is_some() {
@@ -735,6 +791,7 @@ mod tests {
             "gmail_history_threads",
             "gmail_labels",
             "gmail_sync_state",
+            "graph_categories",
             "html_bodies_to_read_again",
             "jmap_address_books",
             "jmap_card_books",
@@ -749,6 +806,7 @@ mod tests {
             "message_bodies",
             "message_embeddings",
             "message_folders",
+            "message_graph_categories",
             "message_labels",
             "message_refs",
             "message_translations",
@@ -786,6 +844,21 @@ mod tests {
                 .unwrap(),
             LATEST_VERSION
         );
+        for (table, column) in [
+            ("folders", "graph_id"),
+            ("folders", "graph_cursor"),
+            ("messages", "graph_id"),
+            ("messages", "graph_removed"),
+        ] {
+            let present: bool = conn
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)",
+                    [table, column],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(present, "{table}.{column}");
+        }
 
         let index_columns = |name: &str| {
             conn.prepare("SELECT name FROM pragma_index_info(?1) ORDER BY seqno")

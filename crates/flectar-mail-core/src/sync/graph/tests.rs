@@ -1,9 +1,5 @@
 use super::*;
-use crate::{
-    db::Db,
-    events::EventBus,
-    oauth::{redirect::LoopbackRedirectBroker, tokens::TokenProvider},
-};
+use crate::db::Db;
 use std::sync::Arc;
 
 #[tokio::test]
@@ -219,19 +215,12 @@ async fn shutdown_joins_worker_and_completes_sync_waiter() {
             directory.path().join("credentials.json"),
         ),
     );
-    let ctx = SyncCtx {
-        db: Db::open(&directory.path().join("mail.db")).unwrap(),
-        calendar_db: Db::deferred_calendar(directory.path().join("calendar.db")),
-        bus: EventBus::new(),
+    let ctx = SyncCtx::for_tests(
+        Db::open(&directory.path().join("mail.db")).unwrap(),
+        Db::deferred_calendar(directory.path().join("calendar.db")),
         paths,
-        tokens: TokenProvider::new(
-            credentials.clone(),
-            Arc::new(LoopbackRedirectBroker::default()),
-        ),
         credentials,
-        pace: Default::default(),
-        metered: Default::default(),
-    };
+    );
     let config = ctx
         .db
         .write(|conn| Ok(crate::db::testutil::outlook_graph_account(conn)))

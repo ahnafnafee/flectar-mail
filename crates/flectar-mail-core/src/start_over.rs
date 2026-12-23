@@ -4476,6 +4476,7 @@ mod tests {
             MailProtocol::Gmail => Some("gm_msgid"),
             MailProtocol::Jmap => Some("jmap_id"),
             MailProtocol::Exchange | MailProtocol::Graph => Some("ews_id"),
+            MailProtocol::OutlookGraph => Some("graph_id"),
             MailProtocol::Pop3 | MailProtocol::Local => None,
         }
     }

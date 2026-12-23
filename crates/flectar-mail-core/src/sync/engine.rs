@@ -497,7 +497,7 @@ mod account_handle_tests {
         let account_id = config.id;
         let handle = spawn_account(core.sync_ctx(), config);
         assert_eq!(handle.account_id, account_id);
-        assert_eq!(handle.tasks.len(), 1);
+        assert_eq!(handle.tasks.lock().unwrap().len(), 1);
         assert!(handle.send_tx.is_none());
 
         let (complete, finished) = oneshot::channel();
