@@ -3607,6 +3607,71 @@ pub struct CustomTheme {
     pub dark_surface: String,
     pub dark_text: String,
     pub dark_border: String,
+    /// The optional colors below are empty while the app derives them from
+    /// the five foundation colors above.
+    pub light_accent: String,
+    pub light_sidebar: String,
+    pub light_muted: String,
+    pub light_danger: String,
+    pub dark_accent: String,
+    pub dark_sidebar: String,
+    pub dark_muted: String,
+    pub dark_danger: String,
+}
+
+/// The palettes Settings offers, besides "custom". Unknown names, as from a
+/// newer version, fall back to "default".
+pub const THEME_PRESETS: &[&str] = &[
+    "default",
+    "teal",
+    "green",
+    "purple",
+    "material-you",
+    "expressive-violet",
+    "expressive-tangerine",
+    "expressive-matcha",
+    "expressive-ocean",
+    "expressive-rose",
+    "high-contrast",
+    "colorblind",
+    "dimmed",
+    "runleaf-warm",
+    "runleaf-cool",
+    "runleaf-leaf",
+    "catppuccin",
+    "nord",
+    "solarized",
+    "rose-pine",
+    "gruvbox",
+    "dracula",
+    "custom",
+];
+
+pub fn normalize_theme_preset(preset: &str) -> &'static str {
+    THEME_PRESETS
+        .iter()
+        .copied()
+        .find(|known| *known == preset)
+        .unwrap_or("default")
+}
+
+/// "standard", "medium" or "high": how far secondary text and edges are
+/// pushed toward the text color, on every palette.
+pub fn normalize_theme_contrast(contrast: &str) -> &'static str {
+    match contrast {
+        "medium" => "medium",
+        "high" => "high",
+        _ => "standard",
+    }
+}
+
+/// "none", "subtle" or "strong": how much of the accent tints the surfaces.
+pub fn normalize_theme_tint(tint: &str) -> &'static str {
+    match tint {
+        "subtle" => "subtle",
+        "strong" => "strong",
+        _ => "none",
+    }
 }
 
 impl Default for CustomTheme {

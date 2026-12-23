@@ -217,7 +217,10 @@ pub(super) fn reconcile(app: &AppWindow, state: &mut InboxState, active: i32) {
         if !open.is_kept_open(message.id) {
             continue;
         }
-        let allow_remote = state.allow_remote_images(message, open.images_loaded(message.id));
+        let spam_blocked =
+            (message.in_spam || crate::mail_view_model::is_spam_scope(state.scope))
+                && !app.get_remote_images_in_spam();
+        let allow_remote = state.allow_remote_images(message, open.images_loaded(message.id), spam_blocked);
         let html = shown_html(message);
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         html.hash(&mut hash);

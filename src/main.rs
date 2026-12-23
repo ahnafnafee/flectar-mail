@@ -898,10 +898,6 @@ struct InboxState {
     profile_avatar_pixel_sides: (u32, u32),
     profile_avatar_tx: UiSender<ProfileAvatarUpdate>,
     remote_images_enabled: bool,
-    /// When true, a message's images load only after the reader's
-    /// "Load images" button for that message; the global toggle and
-    /// sender rules never load them on their own.
-    remote_images_manual_only: bool,
     remote_images_override_id: Option<i64>,
     /// Senders and domains whose authenticated messages load remote images
     /// automatically, without asking.
@@ -1577,7 +1573,6 @@ impl InboxState {
             profile_avatar_pixel_sides: (0, 0),
             profile_avatar_tx,
             remote_images_enabled,
-            remote_images_manual_only: true,
             remote_images_override_id: None,
             remote_image_senders: Default::default(),
             exclude_spam_trash_from_account_unread: false,

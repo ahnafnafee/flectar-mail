@@ -1114,9 +1114,12 @@ fn show_selected(
     reminder.set_can_remind(sent_here);
     let allow_remote_images = {
         let state = state.borrow();
+        let spam_blocked = (display_email.in_spam || is_spam_scope(state.scope))
+            && !app.get_remote_images_in_spam();
         state.allow_remote_images(
             &display_email,
             state.kept.open.images_loaded(display_email.id),
+            spam_blocked,
         )
     };
     let applied = apply_email(

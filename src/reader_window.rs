@@ -604,7 +604,11 @@ fn render(windows: &Windows, reader: &WindowReader) {
         if reader.images_for.get() != Some(shown.id) {
             reader.images_for.set(None);
         }
-        let allow_remote = state.allow_remote_images(&shown, reader.images_for.get().is_some());
+        let spam_blocked = (shown.in_spam
+            || crate::mail_view_model::is_spam_scope(reader.scope))
+            && !app.get_remote_images_in_spam();
+        let allow_remote =
+            state.allow_remote_images(&shown, reader.images_for.get().is_some(), spam_blocked);
         (shown, sent_here, allow_remote)
     };
     reader

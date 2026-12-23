@@ -15,14 +15,18 @@ impl MailMessage {
 }
 
 impl InboxState {
-    pub(super) fn allow_remote_images(&self, message: &MailMessage, once: bool) -> bool {
-        if self.remote_images_manual_only {
-            // Images load only when the reader's "Load images" button was
-            // pressed for this message; no global or sender rule applies.
-            return cfg!(feature = "remote-content") && once;
-        }
+    /// `spam_blocked` is true for mail in Spam (or a Spam scope) when the
+    /// "load images in spam" preference is off: the global toggle loads
+    /// images everywhere except there, and only a per-message "Load
+    /// images" press or an allowed-sender rule unblocks them.
+    pub(super) fn allow_remote_images(
+        &self,
+        message: &MailMessage,
+        once: bool,
+        spam_blocked: bool,
+    ) -> bool {
         cfg!(feature = "remote-content")
-            && (self.remote_images_enabled
+            && ((self.remote_images_enabled && !spam_blocked)
                 || once
                 || message
                     .image_sender()

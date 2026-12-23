@@ -1425,7 +1425,6 @@ fn spam_remote_images_follow_the_reader_preference() {
     spam.html_part = true;
     spam.html = Some(r#"<img src="https://media.example.invalid/pixel.png">"#.into());
     let view = SoftwareReader::new(vec![spam]);
-    view.state.borrow_mut().remote_images_manual_only = false;
     view.state.borrow_mut().remote_images_enabled = true;
 
     let ui = view.app.global::<ReaderUi>();
