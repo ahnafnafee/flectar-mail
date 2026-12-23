@@ -14,6 +14,7 @@
   </div>
   <p>
     <a href="https://flectar.com">Сайт</a> ·
+    <a href="#-скачать-flectar-mail">Скачать</a> ·
     <a href="https://github.com/flectar/mail/issues">Сообщить о проблеме</a> ·
     <a href="../../CONTRIBUTING.md">Участвовать</a>
   </p>
@@ -25,7 +26,7 @@
     <a href="https://discord.gg/Jk5TUhwdUx"><img src="https://img.shields.io/badge/chat-Discord-5865f2?style=flat&logo=discord&labelColor=white" alt="Чат в Discord"></a>
   </p>
   <p>
-    <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/language-Rust%201.95%2B-dea584?style=flat" alt="Язык: Rust 1.95+"></a>
+    <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/language-Rust%201.97%2B-dea584?style=flat" alt="Язык: Rust 1.97+"></a>
     <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20%7C%20iOS-475569?style=flat" alt="Платформы: Windows, macOS, Linux, Android, iOS">
   </p>
 </div>
@@ -38,12 +39,105 @@
 
 Flectar Mail — лёгкое нативное приложение для почты, календарей и контактов. Оно мгновенно запускается, быстро реагирует на действия и использует лишь небольшую часть памяти, необходимой обычному почтовому клиенту на веб-технологиях.
 
+## 🎨 Стили
+
+У Flectar Mail есть собственный стиль, тот, что на изображении выше и на остальных изображениях этой страницы. В Omarchy приложение может следовать теме системы, это включается в пункте **Стиль** в [настройках оформления](../features.md#appearance). Начиная с версии 0.1.0-beta.2 загрузки для Windows, macOS, iOS и Android содержат и стиль своей системы, в дизайне Windows 11, систем Apple или Android, каждый раз со шрифтом, значками и окном этой системы. Он тоже выбирается в пункте **Стиль**, а собственный стиль Flectar Mail остаётся стилем по умолчанию. В сборке из исходного кода один стиль, его задаёт [параметр сборки](../design-system.md#looks).
+
+<table>
+  <thead>
+    <tr>
+      <th width="50%">Стиль Windows</th>
+      <th width="50%">Стиль Material</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td width="50%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/windows-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/windows-light.png">
+          <img src="../../resources/screenshots/looks/windows-light.png" alt="Flectar Mail в стиле Windows, на материале Mica из Windows 11" width="100%">
+        </picture>
+      </td>
+      <td width="50%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/material-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/material-light.png">
+          <img src="../../resources/screenshots/looks/material-light.png" alt="Flectar Mail в стиле Material" width="100%">
+        </picture>
+      </td>
+    </tr>
+  </tbody>
+</table>
+
+<table>
+  <thead>
+    <tr>
+      <th width="50%">Стиль Apple</th>
+      <th width="50%">Omarchy</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td width="50%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/apple-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/apple-light.png">
+          <img src="../../resources/screenshots/looks/apple-light.png" alt="Flectar Mail в стиле Apple в macOS" width="100%">
+        </picture>
+      </td>
+      <td width="50%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/omarchy-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/omarchy-light.png">
+          <img src="../../resources/screenshots/looks/omarchy-light.png" alt="Flectar Mail в цветах темы Omarchy" width="100%">
+        </picture>
+      </td>
+    </tr>
+  </tbody>
+</table>
+
+<table>
+  <thead>
+    <tr>
+      <th width="33.33%">Собственный стиль Flectar Mail, на телефоне</th>
+      <th width="33.33%">Стиль Material, на телефоне</th>
+      <th width="33.33%">Стиль Apple, на телефоне</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td width="33.33%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/mobile-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/mobile-light.png">
+          <img src="../../resources/screenshots/mobile-light.png" alt="Flectar Mail на телефоне в собственном стиле" width="100%">
+        </picture>
+      </td>
+      <td width="33.33%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/material-mobile-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/material-mobile-light.png">
+          <img src="../../resources/screenshots/looks/material-mobile-light.png" alt="Flectar Mail на телефоне в стиле Material" width="100%">
+        </picture>
+      </td>
+      <td width="33.33%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/apple-mobile-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/apple-mobile-light.png">
+          <img src="../../resources/screenshots/looks/apple-mobile-light.png" alt="Flectar Mail на телефоне в стиле Apple" width="100%">
+        </picture>
+      </td>
+    </tr>
+  </tbody>
+</table>
+
 ## ❓ Почему Flectar Mail?
 
 | Преимущество | Подробности |
 | --- | --- |
 | **Быстро с первого клика** | Нативный интерфейс и работа прежде всего с локальными данными позволяют открыть почту, не дожидаясь запуска браузерной среды. |
-| **Около 20 МБ приватной памяти в простое** | Около 105 МБ с учётом кода и библиотек и в двенадцать раз меньше приватной памяти, чем у Thunderbird с тем же почтовым ящиком. Подробнее — в разделе [«Производительность»](#-производительность). |
+| **Около 20 МБ приватной памяти в простое** | Около 110 МБ с учётом кода и библиотек и в двенадцать раз меньше приватной памяти, чем у Thunderbird с тем же почтовым ящиком. Подробнее — в разделе [«Производительность»](#-производительность). |
 | **Всё в одном месте** | Переключайтесь между почтой, календарями и контактами без необходимости объединять отдельные приложения. |
 | **Работа без интернета заложена в основу** | Почта и календарь хранятся локально, поэтому синхронизированные данные остаются доступны без подключения. |
 | **Поддержка ваших аккаунтов** | Gmail, Outlook и Microsoft 365 или службы на основе стандартов IMAP, POP3, SMTP, JMAP, CalDAV и CardDAV. |
@@ -57,13 +151,13 @@ Flectar Mail — лёгкое нативное приложение для по�
 
 | В простое, один и тот же почтовый ящик | Приватная память | С учётом кода и библиотек (PSS) | Отображение писем |
 | --- | ---: | ---: | --- |
-| **Flectar Mail** | **19,6 – 19,8 МиБ** | **101,6 – 101,8 МиБ** | Blitz |
-| Geary 46 | 126,1 – 126,2 МиБ (+540%) | 309,6 – 311,4 МиБ (+205%) | WebKitGTK |
-| Evolution 3.56 | 191,0 – 192,2 МиБ (+873%) | 395,0 – 395,9 МиБ (+289%) | WebKitGTK |
-| Thunderbird 159 | 244,1 – 248,1 МиБ (+1149%) | 424,4 – 427,1 МиБ (+318%) | Gecko |
-| Betterbird 153 | 243,9 – 247,8 МиБ (+1148%) | 411,9 – 419,7 МиБ (+309%) | Gecko |
-| Mailspring 1.26 | 311,4 – 314,9 МиБ (+1490%) | 551,1 – 551,7 МиБ (+442%) | Chromium |
-| Aerion 0.3.6 | 421,9 – 437,3 МиБ (+2081%) | 660,4 – 678,0 МиБ (+558%) | WebKitGTK |
+| **Flectar Mail** | **18,2 – 18,3 МиБ** | **102,9 – 102,9 МиБ** | Blitz |
+| Geary 46 | 126,1 – 126,2 МиБ (+592%) | 309,6 – 311,4 МиБ (+202%) | WebKitGTK |
+| Evolution 3.56 | 191,0 – 192,2 МиБ (+952%) | 395,0 – 395,9 МиБ (+284%) | WebKitGTK |
+| Thunderbird 159 | 244,1 – 248,1 МиБ (+1251%) | 424,4 – 427,1 МиБ (+314%) | Gecko |
+| Betterbird 153 | 243,9 – 247,8 МиБ (+1249%) | 411,9 – 419,7 МиБ (+304%) | Gecko |
+| Mailspring 1.26 | 311,4 – 314,9 МиБ (+1619%) | 551,1 – 551,7 МиБ (+436%) | Chromium |
+| Aerion 0.3.6 | 421,9 – 437,3 МиБ (+2258%) | 660,4 – 678,0 МиБ (+550%) | WebKitGTK |
 
 Измерения проведены в Linux через 60 секунд после запуска: один аккаунт IMAP (860 писем), открыты папка входящих и HTML-рассылка, используется рендерер CPU по умолчанию. Каждый диапазон охватывает два замера, а процент показывает, на сколько больше памяти приложение использует по сравнению с Flectar Mail, по средним значениям этих замеров. Учтены все процессы, которые запускает каждое приложение. Приватная память — это значение, которое диспетчер задач Windows показывает в столбце **Память**. В Windows с 7 реальными аккаунтами и примерно 69 000 непрочитанных писем диспетчер задач показал 37,8 МиБ при открытом окне и 4,2 МиБ после закрытия в системный трей. Подробнее о том, [как мы измеряем память и как проверить результаты самостоятельно](../performance.md).
 
@@ -90,7 +184,7 @@ Flectar Mail — лёгкое нативное приложение для по�
 | [Календарь, контакты и файлы](../features.md#calendar-contacts-and-files) | Синхронизация CalDAV и CardDAV, файлы JMAP и WebDAV, поиск по вложениям, офлайн-файлы и предпросмотр. |
 | [Подписи и OpenPGP](../features.md#signatures-and-openpgp) | Именованные подписи, а также подписание и шифрование OpenPGP/MIME на компьютере через GnuPG. |
 | [Хранилище и резервные копии](../features.md#storage-and-backups) | Занятое место по типам данных, снимки баз данных, резервные копии аккаунтов и правила удаления почты POP3 с сервера. |
-| [Импорт аккаунтов и почты](../features.md#importing-accounts-and-mail) | Thunderbird, K-9 Mail, mbox, `.eml`, maildir, Apple Mail и ZIP-архивы. |
+| [Импорт аккаунтов и почты](../features.md#importing-accounts-and-mail) | Thunderbird, K-9 Mail, mbox, `.eml`, `.msg` из Outlook, maildir, Apple Mail и ZIP-архивы. |
 | [Отображение HTML](../features.md#html-rendering) | HTML писем отображается движком Blitz на Rust — на CPU или GPU. |
 
 ### Полное и минималистичное рабочие пространства
@@ -303,7 +397,11 @@ Flectar Mail отображает письма с помощью [Blitz](https:/
 
 ## 📥 Скачать Flectar Mail
 
-Flectar Mail находится в разработке и пока не является стабильным. Предварительные сборки публикуются в [GitHub Releases](https://github.com/flectar/mail/releases/latest).
+Flectar Mail находится в разработке и пока не является стабильным. Предварительные сборки публикуются в [GitHub Releases](https://github.com/flectar/mail/releases/latest) и [Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail).
+
+<p>
+  <a href="https://play.google.com/store/apps/details?id=com.flectar.mail"><img src="../../resources/badges/google-play-ru.svg" height="56" alt="Скачать из Google Play"></a>
+</p>
 
 > [!WARNING]
 > **Верификация Google OAuth требует ежегодной оценки безопасности CASA.** Flectar — открытый общественный проект, поэтому прохождение оценки зависит от спонсорской поддержки. Пока необходимая верификация не профинансирована и не завершена, стабильный выпуск с Gmail OAuth, настроенным по умолчанию, невозможен. Если хотите помочь сделать встроенный вход в Gmail доступным, [поддержите Flectar](https://github.com/sponsors/flectar).
@@ -313,11 +411,13 @@ Flectar Mail находится в разработке и пока не явл�
 | Linux x64 и arm64 | AppImage, `.deb` для Debian/Ubuntu, `.rpm` для Fedora/openSUSE/RHEL 10 или пакет Flatpak | Нужно хранилище ключей с поддержкой Secret Service. Пакет Flatpak — предварительная версия для ручной установки; во Flathub его пока нет. |
 | Windows x64 и arm64 | Установщик `.exe` или ZIP | Предварительные сборки без подписи |
 | macOS 14+ (Apple silicon или Intel) | DMG или ZIP приложения | Подпись ad hoc, без нотарификации |
-| Android 8.0+ (arm64) | Подписанный APK | Предварительные и стабильные выпуски используют одну идентичность приложения. |
+| Android 8.0+ (arm64) | [Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail) или подписанный APK | Предварительные и стабильные выпуски, а также Google Play используют одну идентичность приложения. |
 | iOS 17+ (iPhone и iPad) | Неподписанный `.ipa` | Устанавливается через AltStore, SideStore или Sideloadly с вашим Apple ID. |
 | HarmonyOS и OpenHarmony | [Порт сообщества](../../platform/ohos/README.md) от [springmin](https://github.com/springmin) | Не входит в выпуски на GitHub; соберите его из исходного кода. |
 
-В сборках без ключей приложений OAuth вход в Gmail и Outlook отключён. Используйте значок шестерёнки **Настройки входа** на экране приветствия, чтобы добавить собственную регистрацию приложения Google или Microsoft, либо подключите аккаунт IMAP, POP3 или JMAP.
+Начиная с 0.1.0-beta.2, загрузки с GitHub Releases и Google Play входят в Outlook и Microsoft 365 через собственную регистрацию приложения Microsoft от Flectar Mail. Microsoft ещё не подтвердила Flectar как издателя, поэтому страница входа помечает приложение как непроверенное, а для рабочей или учебной учётной записи сначала может понадобиться одобрение администратора, как объясняет [руководство по установке](../install.md#signing-in-to-gmail-and-outlook).
+
+Для Gmail, а также для Outlook в сборках без регистрации Flectar Mail нужны собственные ключи приложения. Используйте значок шестерёнки **Настройки входа** на экране приветствия, чтобы добавить собственную регистрацию приложения Google или Microsoft, либо подключите аккаунт IMAP, POP3 или JMAP. На Android для входа в Gmail через собственный проект Google нужна копия приложения, подписанная вашим ключом, как описано в [руководстве по установке](../install.md#using-your-own-google-cloud-project).
 
 В [руководстве по установке](../install.md) описаны команды установки, хранилище ключей и портал рабочего стола в Linux, особенности Flatpak и RPM, проверка загрузок, подпись сборок Android, установка на iOS и сборка из исходного кода командой `cargo run --bin flectar-mail`.
 
@@ -328,7 +428,7 @@ Flectar Mail находится в разработке и пока не явл�
 | 🌍 **Перевод** | Переводите приложение, улучшайте существующие переводы или проверяйте строки в [Weblate](https://translate.flectar.com/); знания программирования или опыт работы с GitHub не нужны. Переводы поступают в этот репозиторий в виде запросов на слияние, а их авторы получают указание авторства в GitHub. Переводы README хранятся здесь же; см. [руководство для переводчиков](../../CONTRIBUTING.md#translations). |
 | ♿ **Доступность** | Управление с клавиатуры, светлая и тёмная темы и гибкие варианты интерфейса; работа над доступностью продолжается. Текущие возможности, ограничения тестирования и порядок сообщения о препятствиях описаны в [ACCESSIBILITY.md](../../ACCESSIBILITY.md). |
 | 🔒 **Безопасность** | Сообщайте об уязвимостях конфиденциально, как описано в [SECURITY.md](../../SECURITY.md), и не публикуйте сведения о них в открытых обсуждениях проблем. |
-| 🌐 **Открытый код** | Flectar Mail — единое приложение с открытым кодом, без отдельной общественной редакции, распространяемое по лицензии [GNU Affero General Public License v3](../../LICENSE). Практические подробности приведены в [обзоре лицензирования](../../LICENSING.md). |
+| 🌐 **Открытый код** | Flectar Mail — единое приложение с открытым кодом, без отдельной общественной редакции, распространяемое по лицензии [GNU Affero General Public License v3](../../LICENSE) с [дополнительными разрешениями](../../LICENSING.md#additional-permissions) для App Store от Apple и Slint. Практические подробности приведены в [обзоре лицензирования](../../LICENSING.md). |
 | 🛠️ **Участие** | Как участвовать в развитии проекта, описано в [CONTRIBUTING.md](../../CONTRIBUTING.md). |
 | 💬 **Чат** | Задавайте вопросы, делитесь идеями и общайтесь с командой разработчиков и сообществом в [Discord](https://discord.gg/Jk5TUhwdUx). |
 

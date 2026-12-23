@@ -2,8 +2,7 @@ use crate::message_appearance::EmailAppearance;
 use crate::renderer::LayoutPicture;
 use crate::rich_compose::{
     Alignment, BOLD, CODE, CharacterStyle, ComposeSelection, Embed, Followed, FontFamily, ITALIC,
-    InlineImage, LayoutBlock, OBJECT_PLACEHOLDER, Rgb, RichComposeDocument, STRIKE, TextSize,
-    UNDERLINE,
+    InlineImage, LayoutBlock, OBJECT_PLACEHOLDER, Rgb, RichComposeDocument, STRIKE, UNDERLINE,
 };
 use cosmic_text::{
     Action, Align, Attrs, AttrsList, BidiParagraphs, Buffer, BufferLine, Color as CosmicColor,
@@ -167,8 +166,7 @@ impl Default for CosmicComposeEditor {
     fn default() -> Self {
         // FontSystem::new with the UI's Han fallback ahead of cosmic-text's,
         // which picks a single family by the system language.
-        let mut db = cosmic_text::fontdb::Database::new();
-        db.load_system_fonts();
+        let mut db = crate::installed_fonts::system_fonts();
         db.set_monospace_family("Noto Sans Mono");
         db.set_sans_serif_family("Open Sans");
         db.set_serif_family("DejaVu Serif");
@@ -183,14 +181,19 @@ impl Default for CosmicComposeEditor {
         font_system
             .db_mut()
             .load_font_source(Source::Binary(Arc::new(UI_FONT_DATA)));
-        // OpenHarmony ships no Fontconfig, so fontdb's system scan finds
-        // nothing; load the platform font directory explicitly. Without it
-        // the composer falls back to the bundled UI font alone, which has no
-        // CJK coverage (typed Chinese renders as missing glyphs).
-        if let Some(fonts) = crate::platform::email_fonts() {
-            font_system.db_mut().load_fonts_dir(fonts.dir);
+        // The fonts the composer offers by name, without loading them again.
+        crate::installed_fonts::remember(font_system.db());
+        // On a phone, which offers no fonts by name, serif and fixed-width text
+        // shows in the UI font.
+        if crate::platform::composer_fonts().is_none() {
+            choose_generic_families(font_system.db_mut());
         }
-        choose_generic_families(font_system.db_mut());
+        Self::with_fonts(font_system)
+    }
+}
+
+impl CosmicComposeEditor {
+    fn with_fonts(mut font_system: FontSystem) -> Self {
         let buffer = Buffer::new(
             &mut font_system,
             Metrics::new(FONT_SIZE_LOGICAL, LINE_HEIGHT_LOGICAL),
@@ -222,9 +225,7 @@ impl Default for CosmicComposeEditor {
             layout_picture_colors: None,
         }
     }
-}
 
-impl CosmicComposeEditor {
     pub fn reset(&mut self) {
         self.layout_key = None;
         self.paint_colors = None;
@@ -1308,7 +1309,7 @@ fn rich_spans<'a>(
     look: TextLook,
     objects: &mut Vec<LaidOutObject>,
     picture: &mut dyn FnMut(&LayoutBlock, Alignment) -> Arc<LayoutPicture>,
-) -> Vec<(&'a str, Attrs<'static>)> {
+) -> Vec<(&'a str, Attrs<'a>)> {
     let runs = document.style_runs();
     let mut spans = Vec::with_capacity(runs.len().saturating_add(2).max(1));
     let mut inserted_preedit = preedit_text.is_empty();
@@ -1377,7 +1378,7 @@ type RichLine = (String, AttrsList, Option<Align>);
 /// Splits styled spans into paragraphs the way `Buffer::set_rich_text` does, each aligned as
 /// `align_at` says for where it starts.
 fn rich_lines(
-    spans: &[(&str, Attrs<'static>)],
+    spans: &[(&str, Attrs<'_>)],
     default_attrs: &Attrs<'static>,
     align_at: impl Fn(usize) -> Option<Align>,
 ) -> Vec<RichLine> {
@@ -1459,7 +1460,7 @@ fn replace_changed_lines(buffer: &mut Buffer, lines: Vec<RichLine>) -> std::ops:
     prefix..new_end
 }
 
-fn push_span<'a>(spans: &mut Vec<(&'a str, Attrs<'static>)>, text: &'a str, attrs: Attrs<'static>) {
+fn push_span<'a>(spans: &mut Vec<(&'a str, Attrs<'a>)>, text: &'a str, attrs: Attrs<'a>) {
     if !text.is_empty() {
         spans.push((text, attrs));
     }
@@ -1562,11 +1563,11 @@ fn layout_picture(
     }))
 }
 
-fn character_attrs(
+fn character_attrs<'a>(
     default_attrs: &Attrs<'static>,
-    style: &CharacterStyle,
+    style: &'a CharacterStyle,
     look: TextLook,
-) -> Attrs<'static> {
+) -> Attrs<'a> {
     let mut attrs = default_attrs.clone();
     if style.marks & BOLD != 0 {
         attrs = attrs.weight(Weight::BOLD);
@@ -1580,16 +1581,23 @@ fn character_attrs(
     if style.marks & STRIKE != 0 {
         attrs = attrs.strikethrough();
     }
-    match style.family {
+    match &style.family {
         FontFamily::Default => {}
         FontFamily::Serif => attrs = attrs.family(Family::Serif),
         FontFamily::Monospace => attrs = attrs.family(Family::Monospace),
+        FontFamily::Named(name) => attrs = attrs.family(Family::Name(name)),
     }
     if style.marks & CODE != 0 || look.fixed_width {
         attrs = attrs.family(Family::Monospace);
     }
-    if style.size != TextSize::Normal {
-        let scale = style.size.scale();
+    // A heading shows bold at its own size, whatever size its text has, as it goes out.
+    let scale = if style.heading > 0 {
+        attrs = attrs.weight(Weight::BOLD);
+        crate::rich_compose::heading_scale(style.heading)
+    } else {
+        style.size.scale()
+    };
+    if scale != 1.0 {
         attrs = attrs.metrics(Metrics::new(
             look.metrics.font_size * scale,
             look.metrics.line_height * scale,
@@ -2066,6 +2074,73 @@ mod tests {
     }
 
     #[test]
+    fn text_pasted_with_crlf_shows_and_takes_clicks_as_typed_text() {
+        // Windows puts text on the clipboard with CRLF line ends, and in text that isn't plain
+        // ASCII, cosmic-text starts a paragraph at the CR as at the LF.
+        let pasted = "Café\r\nnext";
+        let mut document = RichComposeDocument::default();
+        let end = pasted.len() as i32;
+        document.synchronize_key_edit(pasted, end, end, "");
+        let mut typed = RichComposeDocument::default();
+        typed.load("Café\nnext", 10, 10);
+        let render = |editor: &mut CosmicComposeEditor, document: &RichComposeDocument| {
+            editor.render(
+                document,
+                document.selection(),
+                320.0,
+                200.0,
+                0.0,
+                1.0,
+                spelling_style(),
+                "",
+            )
+        };
+        let mut editor = CosmicComposeEditor::default();
+        let shown = render(&mut editor, &document);
+        let expected = render(&mut CosmicComposeEditor::default(), &typed);
+        assert_eq!(shown.content_height, LINE_HEIGHT_LOGICAL * 2.0);
+        assert_eq!(
+            (shown.content_height, shown.caret_x, shown.caret_y),
+            (expected.content_height, expected.caret_x, expected.caret_y)
+        );
+        assert!(shown.caret_x > 0.0);
+
+        // A click on the first letter of the second line puts the caret before it.
+        let (x, y) = editor.editor.with_buffer(|buffer| {
+            buffer
+                .layout_runs()
+                .find_map(|run| {
+                    let start = run.text.find("next")?;
+                    let glyph = run.glyphs.iter().find(|glyph| glyph.start == start)?;
+                    Some((glyph.x + 0.5, run.line_top + run.line_height / 2.0))
+                })
+                .expect("the second line in the layout")
+        });
+        let selection = editor
+            .handle_pointer(
+                &document,
+                document.selection(),
+                320.0,
+                1.0,
+                spelling_style(),
+                "",
+                x,
+                y,
+                "down",
+                false,
+            )
+            .unwrap();
+        let next = document.text().find("next").unwrap() as i32;
+        assert_eq!(
+            selection,
+            ComposeSelection {
+                start: next,
+                end: next
+            }
+        );
+    }
+
+    #[test]
     fn lazy_editor_releases_fonts_without_discarding_document_history() {
         let mut editor = LazyComposeEditor::default();
         assert!(editor.0.get().is_none());
@@ -2095,6 +2170,94 @@ mod tests {
         });
 
         assert!(has_ui_font, "{UI_FONT_FAMILY} is missing from cosmic-text");
+    }
+
+    /// Check both the IME preedit and the committed text in a fixed-width reply.
+    fn assert_visible_plain_text_reply(editor: &mut CosmicComposeEditor, text: &str) {
+        let mut document = RichComposeDocument::default();
+        let style = ComposeEditorStyle {
+            fixed_width: true,
+            ..spelling_style()
+        };
+        for preedit in [text, ""] {
+            if preedit.is_empty() {
+                let end = text.len() as i32;
+                document.synchronize_key_edit(text, end, end, "");
+            }
+            let rendered = editor.render(
+                &document,
+                document.selection(),
+                320.0,
+                120.0,
+                0.0,
+                1.0,
+                style,
+                preedit,
+            );
+            editor.editor.with_buffer(|buffer| {
+                let mut glyphs = buffer.layout_runs().flat_map(|run| run.glyphs);
+                for ch in text.chars() {
+                    let glyph = glyphs.next().unwrap();
+                    assert_ne!(glyph.glyph_id, 0, "missing {ch}");
+                    assert!(glyph.w.is_finite() && glyph.w > 0.0, "{ch}: {}", glyph.w);
+                }
+            });
+            let pixels = rendered.tiles[0].image.to_rgba8_premultiplied().unwrap();
+            assert!(pixels.as_slice().iter().any(|pixel| pixel.a > 0));
+        }
+    }
+
+    #[test]
+    fn fixed_width_replies_fall_back_to_han_outlines() {
+        let mut db = cosmic_text::fontdb::Database::new();
+        let faces = db.load_font_source(Source::Binary(Arc::new(
+            include_bytes!("../resources/test-fonts/ComposerFallback.ttc").as_slice(),
+        )));
+        let &[fixed, outline, bitmap] = faces.as_slice() else {
+            panic!("expected three faces in the composer test collection");
+        };
+        assert!(db.face(bitmap).unwrap().monospaced);
+        crate::installed_fonts::remove_bitmap_only_monospace_fonts(&mut db);
+        assert!(db.face(bitmap).is_none());
+        assert!(db.face(fixed).unwrap().monospaced);
+        assert!(db.face(outline).is_some());
+
+        db.set_monospace_family("Flectar Mono Test");
+        let fonts = FontSystem::new_with_locale_and_db("en-US".into(), db);
+        let mut editor = CosmicComposeEditor::with_fonts(fonts);
+        for text in ["漢", "〇", "E漢〇F"] {
+            assert_visible_plain_text_reply(&mut editor, text);
+        }
+        editor.editor.with_buffer(|buffer| {
+            let fonts = buffer
+                .layout_runs()
+                .flat_map(|run| run.glyphs)
+                .map(|glyph| glyph.font_id)
+                .collect::<Vec<_>>();
+            assert_eq!(fonts, [fixed, outline, outline, fixed]);
+        });
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn chinese_in_a_fixed_width_plain_text_reply_stays_visible() {
+        assert_visible_plain_text_reply(
+            &mut CosmicComposeEditor::default(),
+            "嘿嘿试试过凤飞飞极乐世界代理费的",
+        );
+    }
+
+    #[test]
+    fn formatted_han_keeps_its_named_font() {
+        let mut editor = CosmicComposeEditor::default();
+        let mut document = RichComposeDocument::default();
+        let text = "漢字";
+        document.format("family:Noto Serif CJK SC", text, 0, text.len() as i32);
+        painted(&mut editor, &document, 320.0, 1.0, spelling_style());
+        editor.editor.with_buffer(|buffer| {
+            let attrs = buffer.lines[0].attrs_list().get_span(0);
+            assert_eq!(attrs.family, Family::Name("Noto Serif CJK SC"));
+        });
     }
 
     #[test]
@@ -3404,7 +3567,8 @@ mod tests {
         assert_eq!(attrs.metadata, 0);
 
         // Normal text keeps the editor's own size, family and color.
-        let plain = character_attrs(&base, &CharacterStyle::default(), look);
+        let unstyled = CharacterStyle::default();
+        let plain = character_attrs(&base, &unstyled, look);
         assert_eq!(plain, base);
 
         // Code stays monospace whatever the family.
@@ -3412,6 +3576,13 @@ mod tests {
         assert_eq!(
             character_attrs(&base, &code, look).family,
             Family::Monospace
+        );
+
+        // An installed font is asked for by name.
+        let named = style_from(&["family:Comic Sans MS"]);
+        assert_eq!(
+            character_attrs(&base, &named, look).family,
+            Family::Name("Comic Sans MS")
         );
 
         // A highlight marks the glyphs with its color, and the text on it reads either way.

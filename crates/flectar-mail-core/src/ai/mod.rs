@@ -79,9 +79,18 @@ fn record_usage(
 pub fn ui_language_name(code: &str) -> Option<&'static str> {
     match code {
         "en" => Some("English"),
+        "cs" => Some("Czech"),
+        "da" => Some("Danish"),
+        "de" => Some("German"),
         "es" => Some("Spanish"),
-        "ru" | "ru-RU" | "ru_RU" => Some("Russian"),
         "fr" => Some("French"),
+        "it" => Some("Italian"),
+        "ja" => Some("Japanese"),
+        "ko" => Some("Korean"),
+        "nl" => Some("Dutch"),
+        "pt-BR" | "pt_BR" => Some("Brazilian Portuguese"),
+        "ru" | "ru-RU" | "ru_RU" => Some("Russian"),
+        "tr" => Some("Turkish"),
         "zh" | "zh-Hans" | "zh_Hans" => Some("Simplified Chinese"),
         "vi" => Some("Vietnamese"),
         _ => None,
@@ -1625,6 +1634,7 @@ mod tests {
             },
             to: vec![],
             cc: vec![],
+            reply_to: vec![],
             subject: "S".into(),
             date,
             is_read: true,
@@ -1633,6 +1643,7 @@ mod tests {
             is_outgoing: outgoing,
             snippet: body.chars().take(50).collect(),
             body_state: "cached".into(),
+            body_failure: None,
             text_body: Some(body.to_string()),
             html_body: None,
             automation_note: None,
@@ -1644,9 +1655,11 @@ mod tests {
             send_state: None,
             send_error: None,
             in_spam: false,
+            in_shared_mailbox: false,
             sender_blocked: false,
             receipt_request: None,
             returned_receipts: Vec::new(),
+            shows_messages_inside: false,
         }
     }
 

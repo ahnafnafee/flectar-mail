@@ -5,7 +5,7 @@
 use crate::error::{CoreError, Result};
 use crate::models::Provider;
 use crate::net::proxy::{Owner, SharedClient};
-use crate::oauth::providers::for_provider;
+use crate::oauth::providers::{self, OAuthProviderConfig};
 use crate::oauth::redirect::{
     LoopbackRedirectBroker, OAUTH_REDIRECT_TIMEOUT, OAuthRedirectBrokerHandle,
 };
@@ -19,6 +19,9 @@ pub struct OAuthOutcome {
     pub email: String,
     pub display_name: Option<String>,
     pub avatar_url: Option<String>,
+    /// The tenant a Microsoft account signed in from; see
+    /// [`crate::models::AccountSettings::microsoft_tenant`].
+    pub microsoft_tenant: Option<String>,
     pub access_token: String,
     pub expires_in: Option<i64>,
     pub refresh_token: Option<String>,
@@ -26,28 +29,7 @@ pub struct OAuthOutcome {
     pub client_secret: Option<String>,
 }
 
-/// Pending state for an out-of-band (`urn:ietf:wg:oauth:2.0:oob`) PKCE
-/// authorization round, returned by [`authorize_with_registration_oob`] and
-/// consumed by [`finish_oob_code`].
-///
-/// Kept as a sibling type to [`OAuthOutcome`] rather than extending it so that
-/// `OAuthOutcome` continues to represent only a completed, ID-token-verified
-/// sign-in and cannot be passed to token storage before the pasted code is
-/// exchanged.
-#[derive(Clone, Debug)]
-pub struct PendingOobAuth {
-    pub provider: Provider,
-    pub auth_url: String,
-    pub redirect_uri: String,
-    pub code_verifier: String,
-    pub nonce: String,
-    pub state: String,
-    pub scopes: Vec<String>,
-    pub client_id: String,
-    pub client_secret: Option<String>,
-}
-
-fn random_string(len: usize) -> String {
+pub(crate) fn random_string(len: usize) -> String {
     use rand::Rng;
     let mut rng = rand::rng();
     const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~";
@@ -118,319 +100,19 @@ pub async fn authorize_with_broker(
     redirects: OAuthRedirectBrokerHandle,
     open_url: impl FnOnce(String) -> std::result::Result<(), String> + Send,
 ) -> Result<OAuthOutcome> {
-    let credentials = crate::oauth::providers::resolve_credentials(provider)?;
-    authorize_with_credentials(
-        provider,
-        credentials,
-        extra_scopes,
-        login_hint,
-        redirects,
-        open_url,
-        exchange_code,
-    )
-    .await
+    let cfg = providers::for_provider(provider)
+        .ok_or_else(|| CoreError::Auth("provider does not use oauth".into()))?;
+    authorize_mail(provider, cfg, extra_scopes, login_hint, redirects, open_url).await
 }
 
-/// Authorize through the loopback redirect using an account's pinned OAuth
-/// registration. The caller supplies both credentials, including `None` for
-/// a public client without a secret.
-pub async fn authorize_with_registration(
+pub(crate) async fn authorize_mail(
     provider: Provider,
-    client_id: &str,
-    client_secret: Option<&str>,
-    extra_scopes: &[&str],
-    login_hint: Option<&str>,
-    open_url: impl FnOnce(String) -> std::result::Result<(), String> + Send,
-) -> Result<OAuthOutcome> {
-    authorize_with_registration_and_broker(
-        provider,
-        client_id,
-        client_secret,
-        extra_scopes,
-        login_hint,
-        std::sync::Arc::new(LoopbackRedirectBroker::default()),
-        open_url,
-    )
-    .await
-}
-
-pub(super) async fn authorize_with_registration_and_broker(
-    provider: Provider,
-    client_id: &str,
-    client_secret: Option<&str>,
+    cfg: &OAuthProviderConfig,
     extra_scopes: &[&str],
     login_hint: Option<&str>,
     redirects: OAuthRedirectBrokerHandle,
     open_url: impl FnOnce(String) -> std::result::Result<(), String> + Send,
 ) -> Result<OAuthOutcome> {
-    authorize_with_credentials(
-        provider,
-        (client_id.to_owned(), client_secret.map(str::to_owned)),
-        extra_scopes,
-        login_hint,
-        redirects,
-        open_url,
-        exchange_code,
-    )
-    .await
-}
-
-/// Start an out-of-band (`urn:ietf:wg:oauth:2.0:oob`) authorization-code +
-/// PKCE S256 round under an explicit OAuth registration.
-///
-/// Opens the authorization URL via `open_url` and returns a [`PendingOobAuth`]
-/// carrying the PKCE verifier, nonce, state, scopes, and explicit registration
-/// needed by [`finish_oob_code`] once the user pastes the authorization code.
-pub async fn authorize_with_registration_oob(
-    provider: Provider,
-    client_id: &str,
-    client_secret: Option<&str>,
-    extra_scopes: &[&str],
-    login_hint: Option<&str>,
-    open_url: impl FnOnce(String) -> std::result::Result<(), String> + Send,
-) -> Result<PendingOobAuth> {
-    let cfg = for_provider(provider)
-        .ok_or_else(|| CoreError::Auth("provider does not use oauth".into()))?;
-    let client_id = client_id.trim();
-    if client_id.is_empty() {
-        return Err(CoreError::Auth("OAuth client ID is required".into()));
-    }
-    let client_secret = client_secret
-        .map(str::trim)
-        .filter(|secret| !secret.is_empty())
-        .map(str::to_owned);
-
-    // Microsoft Entra v2.0 forbids combining a `/.default` scope for one
-    // resource (e.g. `https://graph.microsoft.com/.default`) with explicit
-    // scopes for another resource (`outlook.office.com`). Keep OIDC + offline
-    // scopes alongside `extra_scopes` in that case.
-    let use_microsoft_default_resource = provider == Provider::Microsoft
-        && extra_scopes
-            .iter()
-            .any(|scope| scope.ends_with("/.default"));
-    let base_scopes: &[&str] = if use_microsoft_default_resource {
-        &["offline_access", "openid", "profile", "email"]
-    } else {
-        cfg.scopes
-    };
-    let mut scopes: Vec<String> = base_scopes.iter().map(|s| (*s).to_owned()).collect();
-    for extra in extra_scopes {
-        if !scopes.iter().any(|existing| existing == extra) {
-            scopes.push((*extra).to_owned());
-        }
-    }
-
-    let verifier = random_string(64);
-    let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .encode(sha2::Sha256::digest(verifier.as_bytes()));
-    let state = random_string(32);
-    let nonce = random_string(32);
-    let redirect_uri = OAUTH_OOB_REDIRECT_URI.to_owned();
-    let scope_param = scopes.join(" ");
-
-    let mut auth_url = format!(
-        "{}?response_type=code&client_id={}&redirect_uri={}&scope={}&state={}&nonce={}&code_challenge={}&code_challenge_method=S256",
-        cfg.auth_url,
-        urlencode(client_id),
-        urlencode(&redirect_uri),
-        urlencode(&scope_param),
-        urlencode(&state),
-        urlencode(&nonce),
-        urlencode(&challenge),
-    );
-    if provider == Provider::Gmail {
-        auth_url.push_str("&access_type=offline&prompt=consent&include_granted_scopes=true");
-    }
-    if let Some(hint) = login_hint {
-        auth_url.push_str(&format!("&login_hint={}", urlencode(hint)));
-    } else if provider == Provider::Microsoft {
-        auth_url.push_str("&prompt=select_account");
-    }
-
-    tracing::info!(
-        ?provider,
-        %redirect_uri,
-        scopes = %scope_param,
-        "oauth: opening browser for oob sign-in"
-    );
-    open_url(auth_url.clone())
-        .map_err(|error| CoreError::Auth(format!("could not open sign-in browser: {error}")))?;
-
-    Ok(PendingOobAuth {
-        provider,
-        auth_url,
-        redirect_uri,
-        code_verifier: verifier,
-        nonce,
-        state,
-        scopes,
-        client_id: client_id.to_owned(),
-        client_secret,
-    })
-}
-
-/// Complete an out-of-band PKCE authorization round started by
-/// [`authorize_with_registration_oob`] by exchanging the pasted authorization
-/// code and verifying the returned `id_token` against the same explicit client
-/// ID and nonce.
-pub async fn finish_oob_code(pending: PendingOobAuth, code: &str) -> Result<OAuthOutcome> {
-    finish_oob_code_with_exchange(pending, code, exchange_code).await
-}
-
-fn extract_oob_code(raw: &str, expected_state: &str) -> Result<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err(CoreError::Auth(
-            "paste the authorization code from the browser".into(),
-        ));
-    }
-    if let Ok(url) = url::Url::parse(trimmed) {
-        let mut code = None;
-        let mut state = None;
-        let mut error = None;
-        let mut error_description = None;
-        for (key, value) in url.query_pairs() {
-            match key.as_ref() {
-                "code" => code = Some(value.into_owned()),
-                "state" => state = Some(value.into_owned()),
-                "error" => error = Some(value.into_owned()),
-                "error_description" => error_description = Some(value.into_owned()),
-                _ => {}
-            }
-        }
-        if let Some(err) = error {
-            let detail = error_description.unwrap_or(err);
-            return Err(CoreError::Auth(format!("sign-in failed: {detail}")));
-        }
-        if let Some(returned_state) = state
-            && returned_state != expected_state
-        {
-            return Err(CoreError::Auth("oauth state mismatch".into()));
-        }
-        if let Some(extracted) = code
-            && !extracted.trim().is_empty()
-        {
-            return Ok(extracted.trim().to_owned());
-        }
-        return Err(CoreError::Auth(
-            "the pasted address did not contain an authorization code".into(),
-        ));
-    }
-    if trimmed.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
-        return Err(CoreError::Auth(
-            "authorization code contains invalid characters".into(),
-        ));
-    }
-    Ok(trimmed.to_owned())
-}
-
-async fn finish_oob_code_with_exchange<F>(
-    pending: PendingOobAuth,
-    code: &str,
-    exchange: impl FnOnce(&'static str, Vec<(String, String)>) -> F,
-) -> Result<OAuthOutcome>
-where
-    F: Future<Output = Result<String>>,
-{
-    let cfg = for_provider(pending.provider)
-        .ok_or_else(|| CoreError::Auth("provider does not use oauth".into()))?;
-    let auth_code = extract_oob_code(code, &pending.state)?;
-
-    let mut form = vec![
-        ("grant_type".to_string(), "authorization_code".to_string()),
-        ("code".to_string(), auth_code),
-        ("redirect_uri".to_string(), pending.redirect_uri),
-        ("client_id".to_string(), pending.client_id.clone()),
-        ("code_verifier".to_string(), pending.code_verifier),
-    ];
-    if let Some(cs) = pending.client_secret.as_ref() {
-        form.push(("client_secret".to_string(), cs.clone()));
-    }
-    if pending.provider == Provider::Microsoft && !pending.scopes.is_empty() {
-        form.push(("scope".to_string(), pending.scopes.join(" ")));
-    }
-
-    let body = exchange(cfg.token_url, form).await.inspect_err(|e| {
-        tracing::warn!(provider = ?pending.provider, error = %e, "oauth: oob token endpoint unreachable")
-    })?;
-    let tok: ExchangeResponse = serde_json::from_str(&body).map_err(|_| {
-        let detail = crate::http_body::single_line_excerpt(&body, 512);
-        tracing::warn!(provider = ?pending.provider, response = %detail, "oauth: oob token exchange rejected");
-        CoreError::Auth(format!("token exchange failed: {detail}"))
-    })?;
-    super::tokens::validate_token_fields(
-        &tok.access_token,
-        tok.expires_in,
-        tok.refresh_token.as_deref(),
-    )?;
-    tracing::info!(
-        provider = ?pending.provider,
-        has_refresh_token = tok.refresh_token.is_some(),
-        expires_in = ?tok.expires_in,
-        "oauth: oob token exchange succeeded"
-    );
-
-    let id_token = tok.id_token.as_deref().ok_or_else(|| {
-        CoreError::Auth(format!(
-            "{} did not return an identity token",
-            pending.provider.as_str()
-        ))
-    })?;
-    let verified =
-        super::id_token::verify(pending.provider, id_token, &pending.client_id, &pending.nonce)
-            .await?;
-    let identity = OAuthIdentity {
-        email: verified.email,
-        display_name: verified.display_name,
-        avatar_url: verified
-            .avatar_url
-            .and_then(|url| valid_google_avatar_url(&url)),
-    };
-
-    if tok.refresh_token.is_none() {
-        let message = match pending.provider {
-            Provider::Gmail => {
-                "Google did not return an offline refresh token; revoke Flectar Mail access and reconnect"
-            }
-            Provider::Microsoft => {
-                "Microsoft did not return an offline refresh token; reconnect and grant access"
-            }
-            Provider::Generic => unreachable!(),
-        };
-        return Err(CoreError::Auth(message.into()));
-    }
-
-    Ok(OAuthOutcome {
-        email: identity.email,
-        display_name: identity.display_name,
-        avatar_url: identity.avatar_url,
-        access_token: tok.access_token,
-        expires_in: tok.expires_in,
-        refresh_token: tok.refresh_token,
-        client_id: pending.client_id,
-        client_secret: pending.client_secret,
-    })
-}
-
-async fn exchange_code(token_url: &str, form: Vec<(String, String)>) -> Result<String> {
-    post_form(Owner::App, token_url, &form).await
-}
-
-async fn authorize_with_credentials<F>(
-    provider: Provider,
-    (client_id, client_secret): (String, Option<String>),
-    extra_scopes: &[&str],
-    login_hint: Option<&str>,
-    redirects: OAuthRedirectBrokerHandle,
-    open_url: impl FnOnce(String) -> std::result::Result<(), String> + Send,
-    exchange: impl FnOnce(&'static str, Vec<(String, String)>) -> F,
-) -> Result<OAuthOutcome>
-where
-    F: Future<Output = Result<String>>,
-{
-    let cfg = for_provider(provider)
-        .ok_or_else(|| CoreError::Auth("provider does not use oauth".into()))?;
-
     let mut scopes = cfg.scopes.to_vec();
     for extra in extra_scopes {
         if !scopes.contains(extra) {
@@ -440,24 +122,38 @@ where
 
     // Google does not support custom-scheme or loopback browser redirects for
     // Android OAuth clients. The Android broker uses AuthorizationClient and
-    // returns a Play-Services-managed access token instead.
-    if let Some(result) = redirects.authorize_platform(provider, &scopes, true).await {
+    // returns a Play-Services-managed access token instead. Play services
+    // finds the OAuth client from the app's package and signing certificate,
+    // so no client ID is needed or sent.
+    //
+    // With a login hint the platform authorizes that account only; without
+    // one, as when an account is added, the person picks the account.
+    if let Some(result) =
+        authorize_platform_interactively(&*redirects, provider, &scopes, login_hint).await
+    {
         let token = result?;
         let identity = google_identity_from_access_token(&token.access_token).await?;
+        // The platform doesn't say whose token it returned, so its owner
+        // comes from Google. A token for another account goes no further.
+        platform_identity_matches(login_hint, &identity.email)?;
+        // The marker keeps Google's spelling of the account, which is how
+        // the device names it for every refresh after this one.
+        let marker = crate::oauth::tokens::platform_google_marker(&scopes, Some(&identity.email))
+            .map_err(|error| CoreError::Auth(error.to_string()))?;
         return Ok(OAuthOutcome {
             email: identity.email,
             display_name: identity.display_name,
             avatar_url: identity.avatar_url,
+            microsoft_tenant: None,
             access_token: token.access_token,
             expires_in: token.expires_in,
-            refresh_token: Some(
-                crate::oauth::tokens::platform_google_marker(&scopes)
-                    .map_err(|error| CoreError::Auth(error.to_string()))?,
-            ),
-            client_id,
+            refresh_token: Some(marker),
+            client_id: crate::oauth::tokens::PLATFORM_GOOGLE_CLIENT.to_owned(),
             client_secret: None,
         });
     }
+
+    let (client_id, client_secret) = crate::oauth::providers::resolve_credentials(provider)?;
 
     let verifier = random_string(64);
     let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD
@@ -536,14 +232,13 @@ where
         form.push(("scope".to_string(), cfg.scopes.join(" ")));
     }
 
-    let body = exchange(cfg.token_url, form).await.inspect_err(
-        |e| tracing::warn!(?provider, error = %e, "oauth: token endpoint unreachable"),
-    )?;
-    let tok: ExchangeResponse = serde_json::from_str(&body).map_err(|_| {
-        let detail = crate::http_body::single_line_excerpt(&body, 512);
-        tracing::warn!(?provider, response = %detail, "oauth: token exchange rejected");
-        CoreError::Auth(format!("token exchange failed: {detail}"))
-    })?;
+    let body = post_form(Owner::App, cfg.token_url, &form)
+        .await
+        .inspect_err(
+            |e| tracing::warn!(?provider, error = %e, "oauth: token endpoint unreachable"),
+        )?;
+    let tok = parse_exchange_response(&body)
+        .inspect_err(|error| tracing::warn!(?provider, %error, "oauth: token exchange rejected"))?;
     super::tokens::validate_token_fields(
         &tok.access_token,
         tok.expires_in,
@@ -563,6 +258,7 @@ where
         ))
     })?;
     let verified = super::id_token::verify(provider, id_token, &client_id, &nonce).await?;
+    let microsoft_tenant = verified.tenant;
     // Microsoft profile photos require a separate Graph token and are
     // deliberately left to the initials fallback. Google picture claims are
     // provider-scoped again before they reach the UI image loader.
@@ -591,11 +287,22 @@ where
         email: identity.email,
         display_name: identity.display_name,
         avatar_url: identity.avatar_url,
+        microsoft_tenant,
         access_token: tok.access_token,
         expires_in: tok.expires_in,
         refresh_token: tok.refresh_token,
         client_id,
         client_secret,
+    })
+}
+
+fn parse_exchange_response(body: &str) -> Result<ExchangeResponse> {
+    serde_json::from_str(body).map_err(|_| {
+        super::tokens::token_response_error(
+            body,
+            "OAuth provider rejected the token exchange",
+            "token exchange returned an invalid response",
+        )
     })
 }
 
@@ -662,7 +369,52 @@ async fn google_identity_from_access_token(access_token: &str) -> Result<OAuthId
     })
 }
 
-fn urlencode(s: &str) -> String {
+/// Ask the platform for a token interactively, for the account `login_hint`
+/// names if there is one. When the platform can't use that account, as one
+/// removed from the device or stored with a spelling the device doesn't
+/// know, the person picks the account once instead, so that signing in
+/// again doesn't name the same unusable account each time. The caller's
+/// identity check then refuses a token for any other account.
+async fn authorize_platform_interactively(
+    redirects: &dyn crate::oauth::redirect::OAuthRedirectBroker,
+    provider: Provider,
+    scopes: &[&str],
+    login_hint: Option<&str>,
+) -> Option<Result<crate::oauth::redirect::PlatformAuthorization>> {
+    let result = redirects
+        .authorize_platform(provider, scopes, login_hint, true)
+        .await;
+    match result {
+        Some(Err(error))
+            if login_hint.is_some()
+                && crate::oauth::redirect::is_platform_account_unavailable(&error) =>
+        {
+            tracing::info!(
+                ?provider,
+                "oauth: the named account isn't usable on this device; asking the person to pick"
+            );
+            redirects
+                .authorize_platform(provider, scopes, None, true)
+                .await
+        }
+        other => other,
+    }
+}
+
+/// Whether a platform token whose owner Google reports as `signed_in` may
+/// be used for the account at `expected`, if the request named one.
+fn platform_identity_matches(expected: Option<&str>, signed_in: &str) -> Result<()> {
+    match expected {
+        Some(expected) if !crate::accounts::same_mailbox(expected, signed_in) => {
+            Err(CoreError::Auth(format!(
+                "signed in as {signed_in} but this account is {expected}"
+            )))
+        }
+        _ => Ok(()),
+    }
+}
+
+pub(crate) fn urlencode(s: &str) -> String {
     let mut out = String::with_capacity(s.len() * 3);
     for b in s.bytes() {
         match b {
@@ -678,54 +430,201 @@ fn urlencode(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::oauth::redirect::OAuthRedirectBroker;
+    use crate::oauth::redirect::{
+        OAuthRedirectBroker, OAuthRedirectSession, PlatformAuthorization,
+    };
 
+    /// A platform sign-in service that turns every request down, and keeps
+    /// the accounts it was asked for. With `named_unavailable` it can't use
+    /// any account a request names. With `expected` it checks the provider
+    /// and scopes of each request.
+    #[derive(Default)]
+    struct RefusingPlatform {
+        asked_for: std::sync::Mutex<Vec<Option<String>>>,
+        named_unavailable: bool,
+        expected: Option<(Provider, &'static [&'static str])>,
+    }
+
+    #[async_trait::async_trait]
+    impl OAuthRedirectBroker for RefusingPlatform {
+        async fn begin(
+            &self,
+            _provider: Provider,
+            _expected_state: &str,
+        ) -> Result<Box<dyn OAuthRedirectSession>> {
+            panic!("a platform sign-in opens no browser")
+        }
+
+        async fn authorize_platform(
+            &self,
+            provider: Provider,
+            scopes: &[&str],
+            account: Option<&str>,
+            interactive: bool,
+        ) -> Option<Result<PlatformAuthorization>> {
+            assert!(interactive);
+            if let Some((expected_provider, expected_scopes)) = self.expected {
+                assert_eq!(provider, expected_provider);
+                assert_eq!(scopes, expected_scopes);
+            }
+            self.asked_for
+                .lock()
+                .unwrap()
+                .push(account.map(str::to_owned));
+            if self.named_unavailable && account.is_some() {
+                return Some(Err(CoreError::Auth(
+                    crate::oauth::redirect::PLATFORM_ACCOUNT_UNAVAILABLE.into(),
+                )));
+            }
+            Some(Err(CoreError::Auth("refused by the platform".into())))
+        }
+    }
+
+    // Play services finds the Google client from the app's signing
+    // certificate, so a missing client ID must not stop the request first.
     #[tokio::test]
-    async fn explicit_registration_is_used_for_exchange_and_id_token_audience() {
-        let client_id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
-        for (audience, expected_error) in [
-            (
-                "11111111-2222-4333-8444-555555555555",
-                "identity token audience mismatch",
-            ),
-            // Omit the nonce so verification stops locally after accepting the audience.
-            (client_id, "identity token nonce mismatch"),
-        ] {
-            let redirects = std::sync::Arc::new(LoopbackRedirectBroker::default());
-            let result = authorize_with_credentials(
-                Provider::Microsoft,
-                (client_id.into(), Some("pinned-secret".into())),
-                &[],
-                None,
-                redirects.clone(),
-                |url| {
-                    let url = url::Url::parse(&url).unwrap();
-                    let query: std::collections::HashMap<_, _> = url.query_pairs().collect();
-                    let mut callback = url::Url::parse(&query["redirect_uri"]).unwrap();
-                    callback
-                        .query_pairs_mut()
-                        .append_pair("code", "test-code")
-                        .append_pair("state", &query["state"]);
-                    redirects.submit_redirect(callback.as_str()).unwrap();
-                    Ok(())
-                },
-                |_, form| async move {
-                    let form: std::collections::HashMap<_, _> = form.into_iter().collect();
-                    assert_eq!(form["client_id"], client_id);
-                    assert_eq!(form["client_secret"], "pinned-secret");
-                    let base64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
-                    let header = base64.encode(r#"{"alg":"RS256","kid":"test"}"#);
-                    let claims = base64.encode(serde_json::json!({ "aud": audience }).to_string());
-                    Ok(serde_json::json!({
-                        "access_token": "test-access-token",
-                        "refresh_token": "test-refresh-token",
-                        "id_token": format!("{header}.{claims}.AA"),
-                    })
-                    .to_string())
-                },
-            )
+    async fn platform_sign_in_asks_the_platform_without_a_client_id() {
+        let error = authorize_with_broker(
+            Provider::Gmail,
+            &[],
+            None,
+            std::sync::Arc::new(RefusingPlatform {
+                expected: Some((Provider::Gmail, providers::GOOGLE.scopes)),
+                ..Default::default()
+            }),
+            |_| panic!("a platform sign-in opens no browser"),
+        )
+        .await
+        .err()
+        .expect("the platform refused");
+        assert!(
+            matches!(&error, CoreError::Auth(message) if message == "refused by the platform"),
+            "{error}"
+        );
+    }
+
+    // Adding an account names none, so the person picks one. Signing an
+    // account in again names it, so no other account can answer.
+    #[tokio::test]
+    async fn platform_sign_in_names_the_account_it_is_for() {
+        for hint in [None, Some("reader@example.test")] {
+            let platform = std::sync::Arc::new(RefusingPlatform::default());
+            let _ = authorize_with_broker(Provider::Gmail, &[], hint, platform.clone(), |_| {
+                panic!("a platform sign-in opens no browser")
+            })
             .await;
-            assert!(matches!(result, Err(CoreError::Auth(message)) if message == expected_error));
+            // Any other refusal is final: the platform is asked once.
+            assert_eq!(
+                platform.asked_for.lock().unwrap().clone(),
+                vec![hint.map(str::to_owned)]
+            );
+        }
+    }
+
+    // An account the device doesn't know by its stored name, or one removed
+    // from the device, would otherwise ask for the same account each time
+    // the person signs in again. The person picks once instead.
+    #[tokio::test]
+    async fn platform_sign_in_lets_the_person_pick_when_the_named_account_is_unusable() {
+        let platform = std::sync::Arc::new(RefusingPlatform {
+            named_unavailable: true,
+            ..Default::default()
+        });
+        let error = authorize_with_broker(
+            Provider::Gmail,
+            &[],
+            Some("John.Doe@gmail.com"),
+            platform.clone(),
+            |_| panic!("a platform sign-in opens no browser"),
+        )
+        .await
+        .err()
+        .expect("the platform refused");
+        assert_eq!(
+            platform.asked_for.lock().unwrap().clone(),
+            vec![Some("John.Doe@gmail.com".to_owned()), None]
+        );
+        assert!(
+            matches!(&error, CoreError::Auth(message) if message == "refused by the platform"),
+            "{error}"
+        );
+
+        // Adding an account names none, so there is nothing to retry.
+        let platform = std::sync::Arc::new(RefusingPlatform {
+            named_unavailable: true,
+            ..Default::default()
+        });
+        let _ = authorize_with_broker(Provider::Gmail, &[], None, platform.clone(), |_| {
+            panic!("a platform sign-in opens no browser")
+        })
+        .await;
+        assert_eq!(platform.asked_for.lock().unwrap().clone(), vec![None]);
+    }
+
+    #[test]
+    fn a_platform_token_for_another_account_is_refused() {
+        assert!(platform_identity_matches(None, "other@example.test").is_ok());
+        assert!(
+            platform_identity_matches(Some("reader@example.test"), "Reader@Example.test").is_ok()
+        );
+        // Google's own spellings of one Gmail address are the same account.
+        assert!(
+            platform_identity_matches(Some("john.doe@gmail.com"), "johndoe@googlemail.com").is_ok()
+        );
+        let error = platform_identity_matches(Some("reader@example.test"), "other@example.test")
+            .unwrap_err();
+        assert!(matches!(error, CoreError::Auth(_)), "{error}");
+    }
+
+    // Exercise the same entry point as the account chooser. Stop before a
+    // browser opens, so a change to the requested resource fails offline.
+    #[tokio::test]
+    async fn adding_outlook_requests_only_graph_mail_and_sign_in_scopes() {
+        use crate::accounts::credentials::DevelopmentFileCredentialStore;
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let core = crate::Core::start_mail_ui_with_platform(
+            crate::config::Paths::for_tests(dir.path()),
+            Arc::new(DevelopmentFileCredentialStore::new(
+                dir.path().join("credentials.json"),
+            )),
+            Arc::new(RefusingPlatform {
+                expected: Some((Provider::Microsoft, providers::GRAPH_MAIL.scopes)),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+        let result = core
+            .start_oauth_with_calendar(Provider::Microsoft, false, |_| panic!("unexpected browser"))
+            .await;
+        assert!(
+            matches!(result, Err(CoreError::Auth(message)) if message == "refused by the platform")
+        );
+        assert!(core.list_accounts().await.unwrap().is_empty());
+    }
+
+    #[test]
+    fn exchange_errors_do_not_include_the_response() {
+        for (body, expected) in [
+            (
+                r#"{"access_token":"fictional-value","expires_in":"invalid"}"#,
+                "auth failed: token exchange returned an invalid response",
+            ),
+            (
+                r#"{"error":"redirect_uri_mismatch","error_description":"reader@example.test"}"#,
+                "auth failed: OAuth provider rejected the token exchange (redirect_uri_mismatch)",
+            ),
+            (
+                r#"{"error":"fictional_value"}"#,
+                "auth failed: OAuth provider rejected the token exchange",
+            ),
+        ] {
+            assert_eq!(
+                parse_exchange_response(body).err().unwrap().to_string(),
+                expected
+            );
         }
     }
 

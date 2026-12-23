@@ -6,12 +6,14 @@
 
 use std::collections::HashMap;
 
-use chrono::{Duration, Local, TimeZone, Utc};
+#[cfg(test)]
+use chrono::Utc;
+use chrono::{Duration, Local, TimeZone};
 
 use super::alarms::{AlarmKind, kind_of};
 use super::{
     CalendarParts, Component, IcsEvent, SeriesClock, TzObservance, cal_address, escape, fmt_utc,
-    fmt_utc_date, line_tzid, occurrence_component, offset_for, param, param_value, parse_dt,
+    fmt_utc_date, line_tzid, occurrence_component, own_meeting_link, param, param_value, parse_dt,
     parse_duration, parse_ics, property_is, raw_parts, resolve_dt, split_prop, split_value,
     without_params,
 };
@@ -54,6 +56,9 @@ pub(crate) struct EventEdit<'a> {
     /// server must not send its own (RFC 6638 §7.1).
     pub client_schedules: bool,
     pub attendees: Vec<EditAttendee<'a>>,
+    /// The copy is from a calendar on Google, whose DESCRIPTION may hold
+    /// HTML whatever its PRODID says (see [`super::parse_ics_on`]).
+    pub google: bool,
 }
 
 /// One of the event's attendees.
@@ -71,13 +76,33 @@ type Zones = HashMap<String, Vec<TzObservance>>;
 /// copy doesn't hold that event in a form this app reads.
 pub(crate) fn edited(raw: &str, edit: &EventEdit<'_>) -> Option<String> {
     let mut parts = CalendarParts::parse(raw);
-    let zones = parts.zones();
     let index = series_index(&parts, edit.uid)?;
     // How the event reads before the edit, to tell what it changed.
-    let before = read_alone(&parts, index)?;
-    parts.components[index].lines =
-        edited_lines(&parts.components[index].lines, &before, edit, &zones);
-    follow_series(&mut parts, index, &before, edit, &zones);
+    let before = read_alone(&parts, index, edit.google)?;
+    let onto = (before.all_day && !edit.all_day)
+        .then(|| timed_series_zone(&parts.components[index]))
+        .flatten()
+        .filter(|id| super::timezones::ensure(&mut parts, id, edit.starts_at).is_ok());
+    // The time zone's definition goes before the events.
+    let index = series_index(&parts, edit.uid)?;
+    let zones = parts.zones();
+    let before_component = parts.components[index].clone();
+    parts.components[index].lines = edited_lines(
+        &parts.components[index].lines,
+        &before,
+        edit,
+        &zones,
+        onto.as_deref(),
+    );
+    follow_series(
+        &mut parts,
+        index,
+        &before_component,
+        &before,
+        edit,
+        &zones,
+        onto.as_deref(),
+    );
     if edit.client_schedules {
         // Occurrences answered apart from the series too.
         for component in parts
@@ -92,12 +117,95 @@ pub(crate) fn edited(raw: &str, edit: &EventEdit<'_>) -> Option<String> {
     Some(parts.render())
 }
 
+/// The time zone a series that was all day goes on as it gets a time of
+/// day: this device's, as for a series given its rule here (see
+/// [`super::editor::apply_edited`]), so that its occurrences keep their
+/// time of day when clocks change, which in UTC they wouldn't. None for an
+/// event that doesn't repeat, which goes in UTC, and on a device without a
+/// known time zone.
+fn timed_series_zone(series: &Component) -> Option<String> {
+    if !repeats(series) {
+        return None;
+    }
+    super::timezones::local_zone().ok().map(|(id, _)| id)
+}
+
 /// Whether `raw` has the VEVENT of the event `uid` itself, apart from its
 /// occurrences, in a form [`edited`] reads: what an edit of the whole event
 /// is written into.
 pub(crate) fn has_series(raw: &str, uid: &str) -> bool {
     let parts = CalendarParts::parse(raw);
-    series_index(&parts, uid).is_some_and(|index| read_alone(&parts, index).is_some())
+    series_index(&parts, uid).is_some_and(|index| read_alone(&parts, index, false).is_some())
+}
+
+/// Whether changing the series' value type can retain its exceptions without
+/// discarding their explicit clock times or durations. Check before
+/// saving: a failed lossless edit must not fall back to a generated resource.
+pub(crate) fn mode_change_preserves_exceptions(raw: &str, uid: &str, all_day: bool) -> bool {
+    let parts = CalendarParts::parse(raw);
+    let Some(master) = series_index(&parts, uid) else {
+        return false;
+    };
+    let Some(before) = read_alone(&parts, master, false) else {
+        return false;
+    };
+    if before.all_day == all_day {
+        return true;
+    }
+    let zones = parts.zones();
+    let clock = SeriesClock::of(&parts.components[master], &zones);
+    let length = before.ends_at_ms.map(|end| end - before.starts_at_ms);
+    for line in parts.components[master]
+        .own_lines()
+        .filter(|line| property_is(line, &["EXDATE", "RDATE"]))
+    {
+        let Some((_, values)) = split_value(line) else {
+            return false;
+        };
+        let tzid = line_tzid(line);
+        for value in values.split(',') {
+            let Some((at, date)) = resolve_dt(value, tzid.as_deref(), &zones) else {
+                return false;
+            };
+            if date != before.all_day
+                || (all_day
+                    && clock.wall(at).map(|wall| wall.time())
+                        != clock.wall(before.starts_at_ms).map(|wall| wall.time()))
+            {
+                return false;
+            }
+        }
+    }
+    for (index, component) in parts.components.iter().enumerate() {
+        let Some(own) = read_alone(&parts, index, false)
+            .filter(|event| event.uid == uid && event.recurrence_id_ms.is_some())
+        else {
+            continue;
+        };
+        if own.all_day != before.all_day
+            || component.own_lines().any(|line| {
+                property_is(line, &["RECURRENCE-ID"])
+                    && (line_param(line, "RANGE").is_some()
+                        || split_value(line)
+                            .is_some_and(|(_, value)| value.contains('T') == before.all_day))
+            })
+        {
+            return false;
+        }
+        if all_day {
+            let original = own.recurrence_id_ms.unwrap();
+            if clock.wall(own.starts_at_ms).map(|wall| wall.time())
+                != clock.wall(original).map(|wall| wall.time())
+                || own.ends_at_ms.is_some_and(|end| {
+                    let own_length = end - own.starts_at_ms;
+                    own_length <= 0 || Some(own_length) != length
+                })
+            {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// The copy of the event `uid` to keep when an edit of it made here over
@@ -194,10 +302,12 @@ pub(crate) fn answered_meanwhile(mine: &str, was: &str, now: &str, uid: &str) ->
         parse_ics(raw)
             .into_iter()
             .find(|event| event.uid == uid && event.recurrence_id_ms.is_none())
-            .map(|series| series.starts_at_ms)
+            .map(|series| (series.starts_at_ms, series.all_day))
     };
     let moved = match (start(was), start(mine)) {
-        (Some(from), Some(to)) => Some(moved_with_series(was, uid, from, to)),
+        (Some((from, _)), Some((to, all_day))) => {
+            Some(moved_with_series(was, uid, from, to, all_day))
+        }
         _ => None,
     };
     let theirs = CalendarParts::parse(now);
@@ -271,6 +381,17 @@ pub(crate) struct OccurrenceEdit<'a> {
     pub stamp_ms: i64,
 }
 
+/// [`occurrence_edited_on`] for a calendar not on Google.
+#[cfg(test)]
+pub(crate) fn occurrence_edited(
+    raw: &str,
+    uid: &str,
+    original: i64,
+    edit: &OccurrenceEdit<'_>,
+) -> Option<String> {
+    occurrence_edited_on(raw, uid, original, edit, false)
+}
+
 /// `raw`, the server's copy of the repeating event `uid`, with the occurrence
 /// `original` names (its start in the series) changed as `edit` says, in a
 /// VEVENT of its own (RFC 5545 §3.8.4.4): the one it has, or one made from
@@ -278,11 +399,14 @@ pub(crate) struct OccurrenceEdit<'a> {
 /// other occurrences stay as they were. `raw` itself when the occurrence
 /// already reads so, as after the change went up. None when the copy has no
 /// such occurrence, as when the series moved since.
-pub(crate) fn occurrence_edited(
+/// `google`: the copy is from a calendar on Google, which says how its
+/// description reads (see [`super::parse_ics_on`]).
+pub(crate) fn occurrence_edited_on(
     raw: &str,
     uid: &str,
     original: i64,
     edit: &OccurrenceEdit<'_>,
+    google: bool,
 ) -> Option<String> {
     fn text<'a>(change: Option<&'a str>, now: Option<&'a str>) -> Option<&'a str> {
         match change {
@@ -293,7 +417,7 @@ pub(crate) fn occurrence_edited(
     let mut parts = CalendarParts::parse(raw);
     let zones = parts.zones();
     let index = occurrence_at(&mut parts, &zones, raw, uid, original, edit.stamp_ms)?;
-    let before = read_alone(&parts, index)?;
+    let before = read_alone(&parts, index, google)?;
     let join_url = text(edit.join_url, before.join_url.as_deref());
     // A web page that was the meeting link stays it, as an event made here
     // keeps its meeting link there.
@@ -309,9 +433,9 @@ pub(crate) fn occurrence_edited(
             .ends_at_ms
             .map(|end| starts_at + end - before.starts_at_ms),
     };
-    let change = EventEdit {
+    let mut change = EventEdit {
         uid,
-        sequence: before.sequence + 1,
+        sequence: before.sequence,
         stamp_ms: edit.stamp_ms,
         starts_at,
         ends_at,
@@ -326,12 +450,21 @@ pub(crate) fn occurrence_edited(
         organizer: before.organizer.as_deref(),
         client_schedules: false,
         attendees: kept_attendees(&before),
+        google,
     };
     if !Changes::between(&before, &change).any() && before.ends_at_ms == ends_at {
         return Some(raw.to_string());
     }
-    parts.components[index].lines =
-        edited_lines(&parts.components[index].lines, &before, &change, &zones);
+    if Changes::between(&before, &change).reschedules() || before.ends_at_ms != ends_at {
+        change.sequence += 1;
+    }
+    parts.components[index].lines = edited_lines(
+        &parts.components[index].lines,
+        &before,
+        &change,
+        &zones,
+        None,
+    );
     as_stored(&mut parts);
     Some(parts.render())
 }
@@ -341,10 +474,43 @@ pub(crate) fn occurrence_edited(
 /// has it, or else as the series does. None when the copy has no such
 /// occurrence.
 pub(crate) fn occurrence_read(raw: &str, uid: &str, original: i64) -> Option<IcsEvent> {
+    occurrence_read_on(raw, uid, original, false)
+}
+
+/// [`occurrence_read`] for a copy from a calendar on Google (`google`) or
+/// another, which says how its description reads.
+pub(crate) fn occurrence_read_on(
+    raw: &str,
+    uid: &str,
+    original: i64,
+    google: bool,
+) -> Option<IcsEvent> {
     let mut parts = CalendarParts::parse(raw);
     let zones = parts.zones();
     let index = occurrence_at(&mut parts, &zones, raw, uid, original, 0)?;
-    read_alone(&parts, index)
+    read_alone(&parts, index, google)
+}
+
+/// The meeting link the event `uid` in `raw`, or with `original` that
+/// occurrence of it, has in a line of its own, whatever its texts say.
+pub(crate) fn link_beside_text(
+    raw: &str,
+    uid: &str,
+    original: Option<i64>,
+    google: bool,
+) -> Option<String> {
+    let mut parts = CalendarParts::parse(raw);
+    let index = match original {
+        Some(original) => {
+            let zones = parts.zones();
+            occurrence_at(&mut parts, &zones, raw, uid, original, 0)?
+        }
+        None => series_index(&parts, uid)?,
+    };
+    parts.components[index]
+        .lines
+        .retain(|line| !property_is(line, &["LOCATION", "DESCRIPTION"]));
+    read_alone(&parts, index, google)?.join_url
 }
 
 /// The index of the VEVENT of its own of the occurrence `original` names of
@@ -363,7 +529,7 @@ fn occurrence_at(
         return Some(index);
     }
     let master = series_index(parts, uid)?;
-    let series = read_alone(parts, master)?;
+    let series = read_alone(parts, master, false)?;
     if !repeats_at(raw, &series, original) {
         return None;
     }
@@ -388,7 +554,7 @@ pub(crate) fn without_occurrence(
     let mut parts = CalendarParts::parse(raw);
     let zones = parts.zones();
     let master = series_index(&parts, uid)?;
-    let series = read_alone(&parts, master)?;
+    let series = read_alone(&parts, master, false)?;
     let own = occurrence_index(&parts, &zones, uid, original);
     if own.is_none() && !repeats_at(raw, &series, original) {
         return Some(raw.to_string());
@@ -406,14 +572,17 @@ pub(crate) fn without_occurrence(
         let (name, _, _) = raw_parts(&start)?;
         let exdate = format!("EXDATE{}", &start[name.len()..]);
         let at = new_property_index(&lines);
-        lines.insert(at, time_line(&exdate, original, series.all_day, &zones));
+        lines.insert(
+            at,
+            time_line(&exdate, original, series.all_day, &zones, None),
+        );
     }
     let change = EventEdit {
         sequence: series.sequence + 1,
         stamp_ms,
         ..unchanged(&series)
     };
-    parts.components[master].lines = edited_lines(&lines, &series, &change, &zones);
+    parts.components[master].lines = edited_lines(&lines, &series, &change, &zones, None);
     if let Some(index) = own {
         parts.components.remove(index);
     }
@@ -425,11 +594,27 @@ pub(crate) fn without_occurrence(
 /// when its start moves from `from` to `to`: as far on the clock it repeats
 /// on, as its RECURRENCE-IDs go (see [`follow_series`]). Each stays where it
 /// is when the copy has no such series.
-pub(crate) fn moved_with_series(raw: &str, uid: &str, from: i64, to: i64) -> impl Fn(i64) -> i64 {
+pub(crate) fn moved_with_series(
+    raw: &str,
+    uid: &str,
+    from: i64,
+    to: i64,
+    all_day: bool,
+) -> impl Fn(i64) -> i64 {
     let parts = CalendarParts::parse(raw);
     let zones = parts.zones();
-    let shift = series_index(&parts, uid)
-        .and_then(|index| Shift::between(&parts.components[index], from, to, &zones));
+    let shift = series_index(&parts, uid).and_then(|index| {
+        let changed_mode =
+            read_alone(&parts, index, false).is_some_and(|before| all_day != before.all_day);
+        if changed_mode {
+            let onto = (!all_day)
+                .then(|| timed_series_zone(&parts.components[index]))
+                .flatten();
+            Shift::converting(&parts.components[index], from, to, &zones, onto.as_deref())
+        } else {
+            Shift::between(&parts.components[index], from, to, &zones)
+        }
+    });
     move |ms| shift.as_ref().map_or(ms, |shift| shift.apply(ms))
 }
 
@@ -474,13 +659,30 @@ fn repeats_at(raw: &str, series: &IcsEvent, original: i64) -> bool {
 fn follow_series(
     parts: &mut CalendarParts,
     master: usize,
+    before_component: &Component,
     before: &IcsEvent,
     edit: &EventEdit<'_>,
     zones: &Zones,
+    onto: Option<&str>,
 ) {
     if !repeats(&parts.components[master]) {
         return;
     }
+    let mode_changed = edit.all_day != before.all_day;
+    // DATE values are civil dates, not midnight in the old time zone.
+    // Retain a moved exception's day; its inherited clock follows the master.
+    let conversion = mode_changed
+        .then(|| {
+            Shift::converting(
+                before_component,
+                before.starts_at_ms,
+                edit.starts_at,
+                zones,
+                onto,
+            )
+        })
+        .flatten();
+    let converted = |ms| conversion.as_ref().map_or(ms, |shift| shift.apply(ms));
     let shift = (edit.all_day == before.all_day && edit.starts_at != before.starts_at_ms)
         .then(|| {
             Shift::between(
@@ -491,7 +693,7 @@ fn follow_series(
             )
         })
         .flatten();
-    if let Some(shift) = &shift {
+    if mode_changed || shift.is_some() {
         let lines = &mut parts.components[master].lines;
         let mut depth = 0usize;
         for line in lines.iter_mut() {
@@ -501,8 +703,15 @@ fn follow_series(
             } else if upper.starts_with("END:") {
                 depth = depth.saturating_sub(1);
             } else if depth == 1 && property_is(line, &["EXDATE", "RDATE"]) {
-                *line = shifted_dates(line, shift, zones);
-            } else if depth == 1 && property_is(line, &["RRULE"]) {
+                if mode_changed {
+                    *line = converted_dates(line, &converted, edit.all_day, zones, onto);
+                } else if let Some(shift) = &shift {
+                    *line = shifted_dates(line, shift, zones);
+                }
+            } else if depth == 1
+                && property_is(line, &["RRULE"])
+                && let Some(shift) = &shift
+            {
                 *line = shifted_until(line, shift);
             }
         }
@@ -513,20 +722,28 @@ fn follow_series(
         if index == master {
             continue;
         }
-        let Some(own) = read_alone(parts, index) else {
+        let Some(own) = read_alone(parts, index, edit.google) else {
             continue;
         };
         let Some(original) = own.recurrence_id_ms.filter(|_| own.uid == edit.uid) else {
             continue;
         };
-        let renamed = shift
-            .as_ref()
-            .map_or(original, |shift| shift.apply(original));
+        let renamed = if mode_changed {
+            converted(original)
+        } else {
+            shift
+                .as_ref()
+                .map_or(original, |shift| shift.apply(original))
+        };
         // One moved on its own keeps its time; the others stay on the
         // series' time.
         let moved_alone = (own.starts_at_ms - original).abs() >= 60_000;
         let starts_at = if moved_alone {
-            own.starts_at_ms
+            if mode_changed {
+                converted(own.starts_at_ms)
+            } else {
+                own.starts_at_ms
+            }
         } else {
             renamed
         };
@@ -543,11 +760,15 @@ fn follow_series(
         let follows_people = same_people(&own, before);
         let mut change = EventEdit {
             uid: edit.uid,
-            sequence: own.sequence.max(edit.sequence - 1) + 1,
+            sequence: own.sequence,
             stamp_ms: edit.stamp_ms,
             starts_at,
             ends_at,
-            all_day: own.all_day,
+            all_day: if mode_changed {
+                edit.all_day
+            } else {
+                own.all_day
+            },
             summary: own.summary.as_deref(),
             location: own.location.as_deref(),
             description: own.description.as_deref(),
@@ -558,6 +779,7 @@ fn follow_series(
             organizer: own.organizer.as_deref(),
             client_schedules: edit.client_schedules,
             attendees: kept_attendees(&own),
+            google: edit.google,
         };
         if follows(
             own.summary.as_deref(),
@@ -612,17 +834,22 @@ fn follow_series(
                 })
                 .collect();
         }
-        let changed = Changes::between(&own, &change).any()
+        let fields = Changes::between(&own, &change);
+        let reschedules = fields.reschedules()
             || change.ends_at != own.ends_at_ms
             || (follows_people && !same_attendees(&own, &change.attendees));
+        let changed = fields.any() || reschedules;
+        if reschedules {
+            change.sequence = own.sequence.max(edit.sequence - 1) + 1;
+        }
         let component = &mut parts.components[index];
         if changed {
-            component.lines = edited_lines(&component.lines, &own, &change, zones);
+            component.lines = edited_lines(&component.lines, &own, &change, zones, onto);
         }
-        if renamed != original {
+        if mode_changed || renamed != original {
             for line in component.lines.iter_mut() {
                 if property_is(line, &["RECURRENCE-ID"]) {
-                    *line = time_line(line, renamed, own.all_day, zones);
+                    *line = time_line(line, renamed, change.all_day, zones, onto);
                     break;
                 }
             }
@@ -630,10 +857,47 @@ fn follow_series(
     }
 }
 
+/// EXDATE/RDATE lists follow the same clock/date conversion as RECURRENCE-ID.
+fn converted_dates(
+    line: &str,
+    convert: &impl Fn(i64) -> i64,
+    all_day: bool,
+    zones: &Zones,
+    onto: Option<&str>,
+) -> String {
+    let Some((head, values)) = split_value(line) else {
+        return line.to_owned();
+    };
+    let tzid = line_tzid(line);
+    let mut converted = Vec::new();
+    let mut new_head = head.to_owned();
+    for value in values.split(',') {
+        let Some((ms, _)) = resolve_dt(value, tzid.as_deref(), zones) else {
+            return line.to_owned();
+        };
+        let line = time_line(
+            &format!("{head}:{value}"),
+            convert(ms),
+            all_day,
+            zones,
+            onto,
+        );
+        let Some((head, value)) = split_value(&line) else {
+            return line.to_owned();
+        };
+        new_head = head.to_owned();
+        converted.push(value.to_owned());
+    }
+    format!("{new_head}:{}", converted.join(","))
+}
+
 /// How far a series' start moved, on the clock it repeats on.
 struct Shift {
     clock: SeriesClock,
     by: Duration,
+    /// A mode conversion maps civil dates onto the new master's time of
+    /// day, on the clock it then has.
+    time: Option<(chrono::NaiveTime, SeriesClock)>,
 }
 
 impl Shift {
@@ -641,14 +905,42 @@ impl Shift {
     fn between(series: &Component, from: i64, to: i64, zones: &Zones) -> Option<Self> {
         let clock = SeriesClock::of(series, zones);
         let by = clock.wall(to)? - clock.wall(from)?;
-        Some(Self { clock, by })
+        Some(Self {
+            clock,
+            by,
+            time: None,
+        })
+    }
+
+    /// The move of the start of `series` from `from` to `to` as it changes
+    /// between all day and timed, onto the time zone `onto` names or UTC.
+    fn converting(
+        series: &Component,
+        from: i64,
+        to: i64,
+        zones: &Zones,
+        onto: Option<&str>,
+    ) -> Option<Self> {
+        let clock = SeriesClock::of(series, zones);
+        // time_line writes a new DATE or converts a DATE start to that zone.
+        let target_clock = onto.map_or_else(SeriesClock::utc, |id| SeriesClock::named(id, zones));
+        let target = target_clock.wall(to)?;
+        let by = target.date() - clock.wall(from)?.date();
+        Some(Self {
+            clock,
+            by,
+            time: Some((target.time(), target_clock)),
+        })
     }
 
     /// `ms` moved as far.
     fn apply(&self, ms: i64) -> i64 {
         self.clock
             .wall(ms)
-            .and_then(|wall| self.clock.instant(wall + self.by))
+            .and_then(|wall| match &self.time {
+                Some((time, clock)) => clock.instant((wall.date() + self.by).and_time(*time)),
+                None => self.clock.instant(wall + self.by),
+            })
             .unwrap_or(ms)
     }
 }
@@ -704,6 +996,10 @@ fn moved_value(value: &str, tzid: Option<&str>, shift: &Shift, zones: &Zones) ->
     }
     match tzid.and_then(|tzid| zones.get(tzid)) {
         Some(observances) => zone_time(observances, moved),
+        None if tzid.is_some() => tzid
+            .and_then(|id| jiff::tz::db().get(id).ok())
+            .and_then(|zone| super::iana_wall(&zone, moved))
+            .map(|wall| wall.format(WALL_TIME).to_string()),
         None => Local
             .timestamp_millis_opt(moved)
             .single()
@@ -772,14 +1068,22 @@ fn occurrence_index(
 }
 
 /// The event `parts.components[index]` describes, read with the time zones
-/// the calendar defines.
-fn read_alone(parts: &CalendarParts, index: usize) -> Option<IcsEvent> {
+/// the calendar defines, in a copy from a calendar on Google (`google`) or
+/// another (see [`super::parse_ics_on`]).
+fn read_alone(parts: &CalendarParts, index: usize, google: bool) -> Option<IcsEvent> {
     let component = parts.components.get(index)?;
     if component.kind != "VEVENT" {
         return None;
     }
+    // The PRODID says how its description reads (see
+    // `super::description_text`).
     let alone = CalendarParts {
-        properties: Vec::new(),
+        properties: parts
+            .properties
+            .iter()
+            .filter(|line| property_is(line, &["PRODID"]))
+            .cloned()
+            .collect(),
         components: parts
             .components
             .iter()
@@ -788,7 +1092,9 @@ fn read_alone(parts: &CalendarParts, index: usize) -> Option<IcsEvent> {
             .cloned()
             .collect(),
     };
-    parse_ics(&alone.render()).into_iter().next()
+    super::parse_ics_on(&alone.render(), google)
+        .into_iter()
+        .next()
 }
 
 /// An edit of `event` that changes nothing, which [`edited_lines`] leaves
@@ -811,6 +1117,7 @@ fn unchanged(event: &IcsEvent) -> EventEdit<'_> {
         organizer: event.organizer.as_deref(),
         client_schedules: false,
         attendees: kept_attendees(event),
+        google: false,
     }
 }
 
@@ -878,14 +1185,21 @@ fn as_stored(parts: &mut CalendarParts) {
 /// each of its VEVENTs the alarms that remind by the start, at it or before
 /// (see [`Alarm::lead_minutes`]), give way to one for each of `minutes`.
 /// Those still chosen stay as they were, with their UID and when they were
-/// dismissed (RFC 9074 §4, §6.1). The other alarms stay too, such as one
-/// that sends mail or goes off at a set time, except one that does nothing
-/// (ACTION:NONE, Apple's "None") once the event has a reminder. None when
-/// the copy holds no VEVENT of `uid` or already reminds so.
+/// dismissed (RFC 9074 §4, §6.1). A new one has the same UID in each, as
+/// an occurrence's copy of an alarm of the series keeps its UID, and so its
+/// id in JSCalendar, where the occurrence then changes nothing of the
+/// series' alerts. The other alarms stay too, such as one that sends mail
+/// or goes off at a set time, except one that does nothing (ACTION:NONE,
+/// Apple's "None") once the event has a reminder. None when the copy holds
+/// no VEVENT of `uid` or already reminds so.
 ///
 /// [`Alarm::lead_minutes`]: super::alarms::Alarm::lead_minutes
 pub(crate) fn with_reminders(raw: &str, uid: &str, minutes: &[i64]) -> Option<String> {
     let mut parts = CalendarParts::parse(raw);
+    let new: Vec<(i64, String)> = minutes
+        .iter()
+        .map(|&lead| (lead, new_alarm_uid()))
+        .collect();
     let mut found = false;
     let mut changed = false;
     for component in parts.components.iter_mut().filter(|component| {
@@ -897,16 +1211,50 @@ pub(crate) fn with_reminders(raw: &str, uid: &str, minutes: &[i64]) -> Option<St
             })
     }) {
         found = true;
-        changed |= remind_by(component, minutes);
+        changed |= remind_by(component, &new);
     }
     (found && changed).then(|| parts.render())
 }
 
-/// One VEVENT's alarms made to remind `minutes` before it starts (see
+/// The first PUT adds alarms only to the outgoing copy. If another edit
+/// overtook it, carry those exact alarms (including their UIDs) forward.
+pub(crate) fn with_first_alarms(local: &str, uploaded: &str, uid: &str) -> String {
+    let mut parts = CalendarParts::parse(local);
+    let zones = parts.zones();
+    let sent = CalendarParts::parse(uploaded);
+    let sent_zones = sent.zones();
+    for event in sent.components {
+        let Some(key) = CalendarParts::event_key(&event, &sent_zones).filter(|k| k.uid == uid)
+        else {
+            continue;
+        };
+        let index = match key.recurrence_id_ms {
+            Some(id) => occurrence_index(&parts, &zones, uid, id),
+            None => series_index(&parts, uid),
+        };
+        let Some(index) = index else { continue };
+        let lines = &mut parts.components[index].lines;
+        if lines
+            .iter()
+            .any(|line| line.eq_ignore_ascii_case("BEGIN:VALARM"))
+        {
+            continue;
+        }
+        for piece in split_alarms(event.lines) {
+            if let Piece::Alarm(block) = piece {
+                lines.splice(lines.len() - 1..lines.len() - 1, block);
+            }
+        }
+    }
+    parts.render()
+}
+
+/// One VEVENT's alarms made to remind as many minutes before it starts as
+/// `reminders` give, each with the UID it gives for a new alarm (see
 /// [`with_reminders`]). Whether that changed them.
-fn remind_by(component: &mut Component, minutes: &[i64]) -> bool {
+fn remind_by(component: &mut Component, reminders: &[(i64, String)]) -> bool {
     let lines = std::mem::take(&mut component.lines);
-    let mut out = Vec::with_capacity(lines.len() + 6 * minutes.len());
+    let mut out = Vec::with_capacity(lines.len() + 6 * reminders.len());
     let mut kept: Vec<i64> = Vec::new();
     let mut changed = false;
     let mut depth = 0usize;
@@ -927,14 +1275,14 @@ fn remind_by(component: &mut Component, minutes: &[i64]) -> bool {
                 let block = alarm.take().unwrap_or_default();
                 let keep = match kind_of(&block) {
                     AlarmKind::Reminds(found) => match found.lead_minutes() {
-                        Some(lead) if minutes.contains(&lead) => {
+                        Some(lead) if reminders.iter().any(|(minutes, _)| *minutes == lead) => {
                             kept.push(lead);
                             true
                         }
                         Some(_) => false,
                         None => true,
                     },
-                    AlarmKind::Nothing => minutes.is_empty(),
+                    AlarmKind::Nothing => reminders.is_empty(),
                     AlarmKind::Other => true,
                 };
                 if keep {
@@ -954,8 +1302,8 @@ fn remind_by(component: &mut Component, minutes: &[i64]) -> bool {
         } else if ends {
             depth = depth.saturating_sub(1);
             if depth == 0 {
-                for &lead in minutes.iter().filter(|lead| !kept.contains(lead)) {
-                    out.extend(reminder_lines(lead));
+                for (lead, uid) in reminders.iter().filter(|(lead, _)| !kept.contains(lead)) {
+                    out.extend(reminder_lines(*lead, uid));
                     changed = true;
                 }
             }
@@ -966,12 +1314,12 @@ fn remind_by(component: &mut Component, minutes: &[i64]) -> bool {
     changed
 }
 
-/// A new alarm that shows a reminder `minutes` before the start, with a UID
-/// of its own (RFC 9074 §4).
-fn reminder_lines(minutes: i64) -> [String; 6] {
+/// A new alarm that shows a reminder `minutes` before the start, with the
+/// UID `uid` (RFC 9074 §4).
+fn reminder_lines(minutes: i64, uid: &str) -> [String; 6] {
     [
         "BEGIN:VALARM".into(),
-        format!("UID:{}", new_alarm_uid()),
+        format!("UID:{uid}"),
         "ACTION:DISPLAY".into(),
         "DESCRIPTION:Reminder".into(),
         format!("TRIGGER:{}", lead_trigger(minutes)),
@@ -1480,11 +1828,14 @@ impl Changes {
 
 impl Changes {
     fn any(&self) -> bool {
+        self.description || self.reschedules()
+    }
+
+    fn reschedules(&self) -> bool {
         self.start
             || self.all_day
             || self.summary
             || self.location
-            || self.description
             || self.url
             || self.links
             || self.status
@@ -1517,6 +1868,7 @@ fn edited_lines(
     before: &IcsEvent,
     edit: &EventEdit<'_>,
     zones: &Zones,
+    onto: Option<&str>,
 ) -> Vec<String> {
     let changed = Changes::between(before, edit);
     let ends_at = edit
@@ -1577,14 +1929,14 @@ fn edited_lines(
             "SEQUENCE" => put(true, &|| Some(format!("SEQUENCE:{}", edit.sequence))),
             "DTSTART" => {
                 put(changed.start, &|| {
-                    Some(time_line(line, edit.starts_at, edit.all_day, zones))
+                    Some(time_line(line, edit.starts_at, edit.all_day, zones, onto))
                 });
                 if first {
                     start_line = out.last().cloned();
                 }
             }
             "DTEND" => put(end_moved, &|| {
-                Some(time_line(line, ends_at, edit.all_day, zones))
+                Some(time_line(line, ends_at, edit.all_day, zones, onto))
             }),
             // The length of the event, kept that way: unlike an end, it
             // stays right when the event moves.
@@ -1607,6 +1959,7 @@ fn edited_lines(
             "URL" => put(changed.url, &|| value_line("URL", edit.url)),
             "STATUS" => put(changed.status, &|| value_line("STATUS", edit.status)),
             "RRULE" => put(changed.rrule, &|| value_line("RRULE", edit.rrule)),
+            "EXDATE" | "RDATE" if changed.rrule && edit.rrule.is_none_or(str::is_empty) => {}
             "ORGANIZER" => put(changed.organizer, &|| organizer_line(edit.organizer)),
             "ATTENDEE" => {
                 let address = cal_address(value);
@@ -1657,7 +2010,7 @@ fn edited_lines(
         && let Some((name, _, _)) = raw_parts(start)
     {
         let end = format!("DTEND{}", &start[name.len()..]);
-        added.push(time_line(&end, ends_at, edit.all_day, zones));
+        added.push(time_line(&end, ends_at, edit.all_day, zones, onto));
     }
     let texts = [
         ("SUMMARY", changed.summary, edit.summary),
@@ -1683,9 +2036,9 @@ fn edited_lines(
         added.extend(organizer_line(edit.organizer));
     }
     // A meeting link changed here, as a video conference (RFC 7986 §5.11)
-    // unless it is the web page.
+    // unless it is the web page or only written in the text.
     if changed.links
-        && let Some(join_url) = edit.join_url.filter(|url| !url.is_empty())
+        && let Some(join_url) = own_meeting_link(edit.join_url, edit.location, edit.description)
         && edit.url != Some(join_url)
     {
         added.push(format!("CONFERENCE;VALUE=URI;FEATURE=VIDEO:{join_url}"));
@@ -1769,8 +2122,10 @@ fn schedule_by_client(component: &mut Component) {
 
 /// `line`, a DTSTART or DTEND, set to `ms`. An all-day event's is a date;
 /// else it stays in the time it was in: UTC, a time zone the calendar
-/// defines, or the local time of a floating one. Anything else becomes UTC.
-fn time_line(line: &str, ms: i64, all_day: bool, zones: &Zones) -> String {
+/// defines, a known IANA clock, or the local time of a floating one. A date
+/// becomes a time in the time zone `onto` names, or else in UTC, as does
+/// anything else.
+fn time_line(line: &str, ms: i64, all_day: bool, zones: &Zones, onto: Option<&str>) -> String {
     let Some((name, _, value)) = raw_parts(line) else {
         return line.to_string();
     };
@@ -1787,13 +2142,25 @@ fn time_line(line: &str, ms: i64, all_day: bool, zones: &Zones) -> String {
     }
     let utc = || format!("{name}:{}", fmt_utc(ms));
     if was_date {
-        return utc();
+        return onto
+            .and_then(|id| {
+                let wall = SeriesClock::named(id, zones).wall(ms)?;
+                Some(format!("{name};TZID={id}:{}", wall.format(WALL_TIME)))
+            })
+            .unwrap_or_else(utc);
     }
     if value.ends_with('Z') {
         return format!("{head}:{}", fmt_utc(ms));
     }
     let wall = match line_tzid(line) {
-        Some(tzid) => zones.get(&tzid).and_then(|zone| zone_time(zone, ms)),
+        Some(tzid) => match zones.get(&tzid) {
+            Some(zone) => zone_time(zone, ms),
+            None => jiff::tz::db()
+                .get(&tzid)
+                .ok()
+                .and_then(|zone| super::iana_wall(&zone, ms))
+                .map(|wall| wall.format(WALL_TIME).to_string()),
+        },
         None => Local
             .timestamp_millis_opt(ms)
             .single()
@@ -1805,13 +2172,7 @@ fn time_line(line: &str, ms: i64, all_day: bool, zones: &Zones) -> String {
 /// The wall-clock time `ms` is in the zone `observances` describe: the one
 /// that zone reads back as `ms`.
 fn zone_time(observances: &[TzObservance], ms: i64) -> Option<String> {
-    let utc = Utc.timestamp_millis_opt(ms).single()?.naive_utc();
-    observances.iter().find_map(|observance| {
-        let offset = observance.offset_to;
-        let local = utc + Duration::seconds(offset.into());
-        (offset_for(observances, local) == Some(offset))
-            .then(|| local.format(WALL_TIME).to_string())
-    })
+    super::zone_wall(observances, ms).map(|local| local.format(WALL_TIME).to_string())
 }
 
 /// A length of time as a DURATION (RFC 5545 §3.3.6): whole days for an

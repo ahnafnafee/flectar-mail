@@ -11,6 +11,7 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 
 slint::slint! {
     #[edition = "1.19"]
+    #[library_path(look) = "ui/looks/flectar"]
     import { ListView } from "std-widgets.slint";
     import { EmailRow, MailListEntry } from "../ui/models.slint";
     import { PullToRefresh } from "../ui/components/pull-to-refresh.slint";
@@ -286,7 +287,6 @@ fn mail_list(compact: bool) -> (Screen, MailListHarness) {
         .iter()
         .enumerate()
         .map(|(index, email)| MailListEntry {
-            show_row: true,
             email_index: index as i32,
             email: email.clone(),
             ..Default::default()

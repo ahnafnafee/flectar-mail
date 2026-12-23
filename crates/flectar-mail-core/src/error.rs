@@ -4,6 +4,14 @@ use thiserror::Error;
 pub enum CoreError {
     #[error("database error: {0}")]
     Db(#[from] rusqlite::Error),
+    /// SQLite called a store's file damaged: its structure is broken, or it
+    /// is no database. No retry gets past it, and every statement of the
+    /// store that runs into the damage ends with this.
+    #[error("the {store} database on this device is damaged: {}", crate::db::sqlite_words(.source))]
+    StoreDamaged {
+        store: crate::db::StoreKind,
+        source: rusqlite::Error,
+    },
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
     #[error("network error: {0}")]
@@ -30,12 +38,35 @@ pub enum CoreError {
     Jmap(String),
     #[error("pop3 error: {0}")]
     Pop3(String),
+    /// Exchange Web Services turned a request down or answered in a way
+    /// the app can't use.
+    #[error("exchange error: {0}")]
+    Exchange(String),
+    /// Exchange turned down a change to one item or folder, as for an item
+    /// over the size the server takes: only that change failed, and asking
+    /// again gets the same answer.
+    #[error("exchange error: {0}")]
+    ExchangeRefused(String),
+    /// Only an explicit rejection of AUTH, before MAIL FROM, is eligible.
+    #[error("smtp error: {detail}")]
+    SmtpAuthPolicy { detail: String, refresh: bool },
+    #[error("Microsoft needs permission to {0}")]
+    NeedsSendPermission(crate::SendPermission),
     #[error("send status uncertain: {0}")]
     SendUncertain(String),
     #[error("smtp error: {0}")]
     Smtp(String),
     #[error("tls error: {0}")]
     Tls(String),
+    /// A server's certificate passed every check but the name: it is issued
+    /// for other names, and the account holds no exception that accepts it
+    /// for this server. Its owner may accept it (#891).
+    #[error("tls error: {0}")]
+    CertificateNameMismatch(Box<crate::net::tls::CertificateMismatch>),
+    /// A server and the app agreed on no key exchange, or the server offers
+    /// only DHE, which the app uses only for servers the user allows (#721).
+    #[error("tls error: {0}")]
+    KeyExchange(Box<crate::net::tls::KeyExchangeMismatch>),
     #[error("auth failed: {0}")]
     Auth(String),
     #[error("account needs re-authentication")]
@@ -82,14 +113,19 @@ impl CoreError {
     pub fn code(&self) -> &'static str {
         match self {
             CoreError::Db(_) => "db",
+            CoreError::StoreDamaged { .. } => "store_damaged",
             CoreError::Io(_) => "io",
             CoreError::Network(_) | CoreError::ResponseTooLarge { .. } => "network",
             CoreError::Imap(_) | CoreError::ImapRefused(_) | CoreError::ImapParse(_) => "imap",
             CoreError::Jmap(_) => "jmap",
             CoreError::Pop3(_) => "pop3",
+            CoreError::Exchange(_) | CoreError::ExchangeRefused(_) => "exchange",
+            CoreError::NeedsSendPermission(_) => "needs_send_permission",
             CoreError::SendUncertain(_) => "send_uncertain",
-            CoreError::Smtp(_) => "smtp",
-            CoreError::Tls(_) => "tls",
+            CoreError::Smtp(_) | CoreError::SmtpAuthPolicy { .. } => "smtp",
+            CoreError::Tls(_)
+            | CoreError::CertificateNameMismatch(_)
+            | CoreError::KeyExchange(_) => "tls",
             CoreError::Auth(_) => "auth",
             CoreError::NeedsReauth => "needs_reauth",
             CoreError::CredentialStoreUnavailable(_) => "credential_store_unavailable",
@@ -103,6 +139,14 @@ impl CoreError {
             CoreError::AiNotConfigured => "ai_not_configured",
             CoreError::Translation(_) => "translation",
             CoreError::Other(_) => "other",
+        }
+    }
+
+    /// The store this error calls damaged, if it is SQLite's word of that.
+    pub fn damaged_store(&self) -> Option<crate::db::StoreKind> {
+        match self {
+            CoreError::StoreDamaged { store, .. } => Some(*store),
+            _ => None,
         }
     }
 

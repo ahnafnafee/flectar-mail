@@ -168,17 +168,18 @@ pub fn list_info(conn: &Connection, account_id: Option<i64>) -> Result<Vec<Folde
             id: f.id,
             account_id: f.account_id,
             parent_id: f.parent_id,
-            // IMAP names are modified UTF-7 on the wire; JMAP names and
-            // folders on this device are stored as shown.
+            // IMAP names are modified UTF-7 on the wire; JMAP and Exchange
+            // names and folders on this device are stored as shown.
             display_name: match protocols.get(&f.account_id) {
                 Some(MailProtocol::Gmail | MailProtocol::Imap) => {
                     crate::imap::decode_mailbox_name(&f.path)
                 }
                 Some(
                     MailProtocol::Jmap
-                    | MailProtocol::OutlookGraph
                     | MailProtocol::Pop3
-                    | MailProtocol::Local,
+                    | MailProtocol::Local
+                    | MailProtocol::Exchange
+                    | MailProtocol::Graph,
                 )
                 | None => f.path.clone(),
             },
@@ -299,10 +300,14 @@ fn update_folder_choices(
 }
 
 /// Whether a folder of an IMAP or JMAP account always syncs: the Inbox, and
-/// Sent and Drafts, which Flectar Mail files its own mail in (#253).
+/// Sent, Drafts and Scheduled, which Flectar Mail files its own mail in
+/// (#253). Scheduled has no folder row to open and check, either.
 pub fn always_synced(path: &str, role: Option<&str>) -> bool {
     path.eq_ignore_ascii_case("INBOX")
-        || matches!(role, Some(roles::INBOX | roles::SENT | roles::DRAFTS))
+        || matches!(
+            role,
+            Some(roles::INBOX | roles::SENT | roles::DRAFTS | roles::SCHEDULED)
+        )
 }
 
 /// Whether this device syncs a folder in the background, which `unsynced`,
@@ -824,6 +829,7 @@ pub fn mark_missing_on_server(
         .collect::<Vec<_>>();
     drop(stmt);
     for folder_id in missing {
+        super::actions::end_empty_trash_for_lost_folder(conn, folder_id)?;
         conn.execute(
             "UPDATE pending_actions SET state = 'cancelled', finished_at = ?2,
                last_error = 'the folder is no longer on the server'
@@ -903,6 +909,27 @@ pub fn forget_server_only_unseen(conn: &Connection, account_id: i64) -> Result<b
          WHERE account_id = ?1 AND server_only_unseen IS NOT NULL",
         params![account_id],
     )? > 0)
+}
+
+/// Notes what the server said when it turned down folder `id`'s sync, or
+/// with `None` that a sync of it went through (#979); returns whether that
+/// changed.
+pub fn set_sync_refused(conn: &Connection, id: i64, reply: Option<&str>) -> Result<bool> {
+    Ok(conn.execute(
+        "UPDATE folders SET sync_refused = ?2 WHERE id = ?1 AND sync_refused IS NOT ?2",
+        params![id, reply],
+    )? > 0)
+}
+
+/// What the server said of each folder whose sync it turned down, by folder
+/// id, of one account or of all of them.
+pub fn sync_refusals(conn: &Connection, account_id: Option<i64>) -> Result<HashMap<i64, String>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, sync_refused FROM folders
+         WHERE sync_refused IS NOT NULL AND (?1 IS NULL OR account_id = ?1)",
+    )?;
+    let rows = stmt.query_map(params![account_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 /// UIDVALIDITY changed: drop all UID mappings for the folder. Its mail waits
@@ -1426,8 +1453,15 @@ mod tests {
             )
             .unwrap()
         });
-        crate::db::repo::sync_failures::record_header(&conn, projects, 11, None, "bad header")
-            .unwrap();
+        crate::db::repo::sync_failures::record_header(
+            &conn,
+            projects,
+            11,
+            None,
+            "bad header",
+            None,
+        )
+        .unwrap();
 
         // The server spells INBOX its own way, and JMAP folders aren't IMAP's.
         let listed = HashSet::from(["Inbox".to_owned()]);
@@ -1758,18 +1792,20 @@ mod tests {
     }
 
     /// A folder left out of sync stays out under a new name and is forgotten
-    /// when deleted, and the Inbox, Sent and Drafts sync anyway (#253).
+    /// when deleted, and the Inbox, Sent, Drafts and Scheduled sync anyway
+    /// (#253).
     #[test]
     fn unsynced_folders_follow_renames_and_the_inbox_always_syncs() {
         let conn = testutil::conn();
         testutil::seed_account(&conn);
         upsert(&conn, 1, "Sent", Some("/"), Some(roles::SENT)).unwrap();
+        upsert(&conn, 1, "Scheduled", Some("/"), Some(roles::SCHEDULED)).unwrap();
         upsert(&conn, 1, "Lists", Some("/"), None).unwrap();
         upsert(&conn, 1, "Lists/Rust", Some("/"), None).unwrap();
         let mut config = super::super::accounts::get_config(&conn, 1)
             .unwrap()
             .unwrap();
-        config.settings.unsynced_folders = ["INBOX", "Sent", "Lists/Rust"]
+        config.settings.unsynced_folders = ["INBOX", "Sent", "Scheduled", "Lists/Rust"]
             .into_iter()
             .map(str::to_owned)
             .collect();
@@ -1790,11 +1826,11 @@ mod tests {
                 .map(|folder| folder.path)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(synced(&conn), ["INBOX", "Sent", "Lists"]);
+        assert_eq!(synced(&conn), ["INBOX", "Sent", "Scheduled", "Lists"]);
 
         rename_tree(&conn, 1, "Lists", "Groups", "/").unwrap();
         assert!(unsynced(&conn).contains("Groups/Rust"));
-        assert_eq!(synced(&conn), ["INBOX", "Sent", "Groups"]);
+        assert_eq!(synced(&conn), ["INBOX", "Sent", "Scheduled", "Groups"]);
         delete_tree(&conn, 1, "Groups", "/").unwrap();
         assert!(
             !unsynced(&conn)
@@ -1823,7 +1859,8 @@ mod tests {
             params![local],
         )
         .unwrap();
-        crate::db::repo::sync_failures::record_header(&conn, 1, 12, None, "bad header").unwrap();
+        crate::db::repo::sync_failures::record_header(&conn, 1, 12, None, "bad header", None)
+            .unwrap();
         crate::db::repo::sync_failures::record_content(&conn, received, None, "no body").unwrap();
 
         reset_uid_mappings(&conn, 1).unwrap();

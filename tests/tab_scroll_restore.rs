@@ -9,6 +9,7 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 
 slint::slint! {
     #[edition = "1.19"]
+    #[library_path(look) = "ui/looks/flectar"]
     import { EmailRow, MailListEntry } from "../ui/models.slint";
     import { MailListPane } from "../ui/views/mail-list-pane.slint";
     import { MotionSettings } from "../ui/design-system.slint";
@@ -55,7 +56,6 @@ impl Platform for Clock {
 
 fn entry(id: i32) -> MailListEntry {
     MailListEntry {
-        show_row: true,
         email_index: id - 1,
         email: EmailRow {
             id,

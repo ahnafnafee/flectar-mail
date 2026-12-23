@@ -14,6 +14,7 @@
   </div>
   <p>
     <a href="https://flectar.com">官网</a> ·
+    <a href="#-获取-flectar-mail">下载</a> ·
     <a href="https://github.com/flectar/mail/issues">报告问题</a> ·
     <a href="../../CONTRIBUTING.md">参与贡献</a>
   </p>
@@ -25,7 +26,7 @@
     <a href="https://discord.gg/Jk5TUhwdUx"><img src="https://img.shields.io/badge/chat-Discord-5865f2?style=flat&logo=discord&labelColor=white" alt="Discord 聊天"></a>
   </p>
   <p>
-    <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/language-Rust%201.95%2B-dea584?style=flat" alt="开发语言：Rust 1.95+"></a>
+    <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/language-Rust%201.97%2B-dea584?style=flat" alt="开发语言：Rust 1.97+"></a>
     <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20%7C%20iOS-475569?style=flat" alt="支持平台：Windows、macOS、Linux、Android、iOS">
   </p>
 </div>
@@ -38,12 +39,105 @@
 
 Flectar Mail 是一个轻量、原生的客户端，用来承载你的邮件、日历和联系人。它经过专门设计，能够瞬时打开、始终保持流畅，内存占用仅为常见网页版邮件客户端的一小部分。
 
+## 🎨 风格
+
+Flectar Mail 有自己的风格，也就是上图和本页其他图片中的样子。在 Omarchy 上，它可以跟随系统主题，在[外观设置](../features.md#appearance)的**风格**中选择即可。从 0.1.0-beta.2 起，Windows、macOS、iOS 和 Android 的下载包还自带各自系统的风格，分别采用 Windows 11、Apple 系统或 Android 的设计，并使用对应系统的字体、图标和窗口。同样在**风格**中选择即可，Flectar Mail 自己的风格仍是默认。从源代码构建时只有一种风格，由[构建选项](../design-system.md#looks)决定。
+
+<table>
+  <thead>
+    <tr>
+      <th width="50%">Windows 风格</th>
+      <th width="50%">Material 风格</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td width="50%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/windows-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/windows-light.png">
+          <img src="../../resources/screenshots/looks/windows-light.png" alt="Windows 风格的 Flectar Mail，使用 Windows 11 的 Mica 材质" width="100%">
+        </picture>
+      </td>
+      <td width="50%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/material-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/material-light.png">
+          <img src="../../resources/screenshots/looks/material-light.png" alt="Material 风格的 Flectar Mail" width="100%">
+        </picture>
+      </td>
+    </tr>
+  </tbody>
+</table>
+
+<table>
+  <thead>
+    <tr>
+      <th width="50%">Apple 风格</th>
+      <th width="50%">Omarchy</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td width="50%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/apple-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/apple-light.png">
+          <img src="../../resources/screenshots/looks/apple-light.png" alt="macOS 上 Apple 风格的 Flectar Mail" width="100%">
+        </picture>
+      </td>
+      <td width="50%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/omarchy-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/omarchy-light.png">
+          <img src="../../resources/screenshots/looks/omarchy-light.png" alt="采用 Omarchy 主题配色的 Flectar Mail" width="100%">
+        </picture>
+      </td>
+    </tr>
+  </tbody>
+</table>
+
+<table>
+  <thead>
+    <tr>
+      <th width="33.33%">手机上的 Flectar Mail 自有风格</th>
+      <th width="33.33%">手机上的 Material 风格</th>
+      <th width="33.33%">手机上的 Apple 风格</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td width="33.33%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/mobile-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/mobile-light.png">
+          <img src="../../resources/screenshots/mobile-light.png" alt="手机上自有风格的 Flectar Mail" width="100%">
+        </picture>
+      </td>
+      <td width="33.33%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/material-mobile-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/material-mobile-light.png">
+          <img src="../../resources/screenshots/looks/material-mobile-light.png" alt="手机上 Material 风格的 Flectar Mail" width="100%">
+        </picture>
+      </td>
+      <td width="33.33%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/apple-mobile-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/apple-mobile-light.png">
+          <img src="../../resources/screenshots/looks/apple-mobile-light.png" alt="手机上 Apple 风格的 Flectar Mail" width="100%">
+        </picture>
+      </td>
+    </tr>
+  </tbody>
+</table>
+
 ## ❓ 为什么选择 Flectar Mail？
 
 | 优势 | 说明 |
 | --- | --- |
 | **从第一次点击起就快** | 原生界面与本地优先的数据通路，让你无需等待浏览器运行时即可进入收件箱。 |
-| **空闲时私有内存约 20 MB** | 计入代码和库约为 105 MB；处理同一邮箱时，私有内存约为 Thunderbird 的十二分之一。详见[性能](#-性能)。 |
+| **空闲时私有内存约 20 MB** | 计入代码和库约为 110 MB；处理同一邮箱时，私有内存约为 Thunderbird 的十二分之一。详见[性能](#-性能)。 |
 | **所有内容集中一处** | 在邮件、日历和联系人之间切换，无需拼凑多个相互独立的应用。 |
 | **生来支持离线** | 邮箱和日历都存储在本地，因此已同步的数据在没有网络连接时依然可用。 |
 | **兼容你的各类账户** | 可连接 Gmail、Outlook 和 Microsoft 365，也可连接基于标准的 IMAP、POP3、SMTP、JMAP、CalDAV 与 CardDAV 服务。 |
@@ -57,13 +151,13 @@ Flectar Mail 是一个轻量、原生的客户端，用来承载你的邮件、�
 
 | 空闲时（同一邮箱） | 私有内存 | 含代码与库（PSS） | 邮件渲染方式 |
 | --- | ---: | ---: | --- |
-| **Flectar Mail** | **19.6 – 19.8 MiB** | **101.6 – 101.8 MiB** | Blitz |
-| Geary 46 | 126.1 – 126.2 MiB (+540%) | 309.6 – 311.4 MiB (+205%) | WebKitGTK |
-| Evolution 3.56 | 191.0 – 192.2 MiB (+873%) | 395.0 – 395.9 MiB (+289%) | WebKitGTK |
-| Thunderbird 159 | 244.1 – 248.1 MiB (+1,149%) | 424.4 – 427.1 MiB (+318%) | Gecko |
-| Betterbird 153 | 243.9 – 247.8 MiB (+1,148%) | 411.9 – 419.7 MiB (+309%) | Gecko |
-| Mailspring 1.26 | 311.4 – 314.9 MiB (+1,490%) | 551.1 – 551.7 MiB (+442%) | Chromium |
-| Aerion 0.3.6 | 421.9 – 437.3 MiB (+2,081%) | 660.4 – 678.0 MiB (+558%) | WebKitGTK |
+| **Flectar Mail** | **18.2 – 18.3 MiB** | **102.9 – 102.9 MiB** | Blitz |
+| Geary 46 | 126.1 – 126.2 MiB (+592%) | 309.6 – 311.4 MiB (+202%) | WebKitGTK |
+| Evolution 3.56 | 191.0 – 192.2 MiB (+952%) | 395.0 – 395.9 MiB (+284%) | WebKitGTK |
+| Thunderbird 159 | 244.1 – 248.1 MiB (+1,251%) | 424.4 – 427.1 MiB (+314%) | Gecko |
+| Betterbird 153 | 243.9 – 247.8 MiB (+1,249%) | 411.9 – 419.7 MiB (+304%) | Gecko |
+| Mailspring 1.26 | 311.4 – 314.9 MiB (+1,619%) | 551.1 – 551.7 MiB (+436%) | Chromium |
+| Aerion 0.3.6 | 421.9 – 437.3 MiB (+2,258%) | 660.4 – 678.0 MiB (+550%) | WebKitGTK |
 
 以上数据在 Linux 上测得：一个 IMAP 账户（860 封邮件），打开收件箱并显示一封 HTML 新闻简报，采用默认的 CPU 渲染器，在启动 60 秒后采样。每个范围涵盖两次测量，百分比表示该应用比 Flectar Mail 多用多少内存，按两次测量的平均值计算。每个应用启动的全部进程均计算在内。私有内存即 Windows 任务管理器中 **内存** 一栏显示的数值。在 Windows 上，使用 7 个真实账户、约 69,000 封未读邮件时，任务管理器在窗口打开时显示 37.8 MiB，关闭到系统托盘后为 4.2 MiB。详见[我们的测量方法及自行验证方式](../performance.md)。
 
@@ -90,7 +184,7 @@ Flectar Mail 是一个轻量、原生的客户端，用来承载你的邮件、�
 | [日历、联系人与文件](../features.md#calendar-contacts-and-files) | CalDAV 与 CardDAV 同步、JMAP 与 WebDAV 文件、附件搜索、离线文件与文件预览。 |
 | [签名与 OpenPGP](../features.md#signatures-and-openpgp) | 具名签名，以及桌面端通过 GnuPG 实现的 OpenPGP/MIME 签名与加密。 |
 | [存储与备份](../features.md#storage-and-backups) | 按类型显示的空间占用、数据库快照、账户备份以及 POP3 服务器保留规则。 |
-| [导入账户与邮件](../features.md#importing-accounts-and-mail) | 支持 Thunderbird、K-9 Mail、mbox、`.eml`、maildir、Apple Mail 以及 ZIP 归档。 |
+| [导入账户与邮件](../features.md#importing-accounts-and-mail) | 支持 Thunderbird、K-9 Mail、mbox、`.eml`、Outlook `.msg`、maildir、Apple Mail 以及 ZIP 归档。 |
 | [HTML 渲染](../features.md#html-rendering) | 使用以 Rust 编写的 Blitz 渲染邮件 HTML，可在 CPU 或 GPU 上运行。 |
 
 ### 完整与极简工作区
@@ -303,7 +397,11 @@ Flectar Mail 使用 [Blitz](https://github.com/DioxusLabs/blitz)——Dioxus 团
 
 ## 📥 获取 Flectar Mail
 
-Flectar Mail 目前仍在开发中，尚未稳定。预览构建发布在 [GitHub Releases](https://github.com/flectar/mail/releases/latest) 上。
+Flectar Mail 目前仍在开发中，尚未稳定。预览构建发布在 [GitHub Releases](https://github.com/flectar/mail/releases/latest) 和 [Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail) 上。
+
+<p>
+  <a href="https://play.google.com/store/apps/details?id=com.flectar.mail"><img src="../../resources/badges/google-play-zh-cn.svg" height="56" alt="去商店下载 Google Play"></a>
+</p>
 
 > [!WARNING]
 > **Google OAuth 验证需要每年进行一次 CASA 安全评估。** Flectar 是社区开源项目，因此能否完成该项评估取决于赞助支持。在所需的验证获得资金并完成之前，无法推出默认配置 Gmail OAuth 的稳定版本。如果你希望帮助实现内置的 Gmail 登录，请[赞助 Flectar](https://github.com/sponsors/flectar)。
@@ -313,11 +411,13 @@ Flectar Mail 目前仍在开发中，尚未稳定。预览构建发布在 [GitHu
 | Linux x64 和 arm64 | AppImage、Debian/Ubuntu `.deb`、Fedora/openSUSE/RHEL 10 `.rpm` 或 Flatpak 包 | 需要支持 Secret Service 的密钥环。Flatpak 为侧载预览版，尚未上架 Flathub。 |
 | Windows x64 和 arm64 | 安装程序 `.exe` 或 ZIP | 预览版未签名 |
 | macOS 14+（Apple 芯片或 Intel） | DMG 或应用程序 ZIP | 临时签名（ad-hoc），未经公证 |
-| Android 8.0+（arm64） | 已签名的 APK | 预览版与稳定版共用同一个应用身份。 |
+| Android 8.0+（arm64） | [Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail) 或已签名的 APK | 预览版、稳定版与 Google Play 版本共用同一个应用身份。 |
 | iOS 17+（iPhone 与 iPad） | 未签名的 `.ipa` | 使用 AltStore、SideStore 或 Sideloadly 以你的 Apple ID 侧载安装。 |
 | HarmonyOS 与 OpenHarmony | 由 [springmin](https://github.com/springmin) 维护的[社区移植版](../../platform/ohos/README.md) | 不包含在 GitHub 发布版本中，需从源码构建。 |
 
-未内置 OAuth 应用密钥的构建版本会禁用 Gmail 和 Outlook 登录。可使用欢迎界面上的**登录设置**齿轮，添加你自己的 Google 或 Microsoft 应用注册信息，或连接 IMAP、POP3 或 JMAP 账户。
+从 0.1.0-beta.2 起，GitHub Releases 和 Google Play 上的下载版本会使用 Flectar Mail 自己的 Microsoft 应用注册登录 Outlook 和 Microsoft 365。Microsoft 尚未将 Flectar 验证为发布者，因此其登录页面会将应用标记为未验证；工作或学校账户可能需要先由管理员批准该应用，详见[安装指南](../install.md#signing-in-to-gmail-and-outlook)。
+
+Gmail，以及未包含 Flectar Mail 注册的构建版本中的 Outlook，需要你自己的应用密钥。可使用欢迎界面上的**登录设置**齿轮，添加你自己的 Google 或 Microsoft 应用注册信息，或连接 IMAP、POP3 或 JMAP 账户。在 Android 上，要通过你自己的 Google 项目登录 Gmail，需要使用你自己的密钥签名的应用副本，详见[安装指南](../install.md#using-your-own-google-cloud-project)。
 
 [安装指南](../install.md)介绍了安装命令、Linux 密钥环与桌面门户、Flatpak 与 RPM 注意事项、下载校验、Android 签名、iOS 侧载，以及如何使用 `cargo run --bin flectar-mail` 从源码构建。
 
@@ -328,7 +428,7 @@ Flectar Mail 目前仍在开发中，尚未稳定。预览构建发布在 [GitHu
 | 🌍 **翻译** | 在 [Weblate](https://translate.flectar.com/) 上翻译应用、改进现有译文或参与审校，无需编程或 GitHub 使用经验。译文会以拉取请求的形式提交到本仓库，贡献者可在 GitHub 上获得署名。README 译文在本仓库中维护，详见[翻译贡献指南](../../CONTRIBUTING.md#translations)。 |
 | ♿ **无障碍** | 提供键盘导航、浅色和深色主题以及灵活的布局，无障碍支持仍在持续改进。有关现有功能、测试局限以及如何报告使用障碍，请参阅 [ACCESSIBILITY.md](../../ACCESSIBILITY.md)。 |
 | 🔒 **安全** | 如需私下报告安全漏洞，请遵循 [SECURITY.md](../../SECURITY.md)。请勿在公开的问题报告中披露漏洞细节。 |
-| 🌐 **开源** | Flectar Mail 只有一个开源版本，没有单独划分的社区版，采用 [GNU Affero 通用公共许可证 v3](../../LICENSE) 授权。实际细节请阅读[许可说明](../../LICENSING.md)。 |
+| 🌐 **开源** | Flectar Mail 只有一个开源版本，没有单独划分的社区版，采用 [GNU Affero 通用公共许可证 v3](../../LICENSE) 授权，并附有适用于 Apple App Store 和 Slint 的[额外许可](../../LICENSING.md#additional-permissions)。实际细节请阅读[许可说明](../../LICENSING.md)。 |
 | 🛠️ **参与贡献** | 如需参与项目建设，请参阅 [CONTRIBUTING.md](../../CONTRIBUTING.md)。 |
 | 💬 **交流** | 在 [Discord](https://discord.gg/Jk5TUhwdUx) 上提问、分享想法，与开发团队和社区成员互动。 |
 

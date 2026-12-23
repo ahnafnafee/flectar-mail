@@ -113,7 +113,9 @@ pub fn configure_launcher_icon(switch: impl Fn(&str) + Send + Sync + 'static) {
 }
 
 /// Android apps may switch their launcher icon, so Settings offers the choice.
-pub(crate) const SWITCHES_APP_ICON: bool = true;
+pub(crate) fn switches_app_icon() -> bool {
+    true
+}
 
 pub(crate) fn show_app_icon(icon: AppIcon) {
     if let Some(switch) = LAUNCHER_ICON.get() {
@@ -126,8 +128,28 @@ pub(crate) fn email_fonts() -> Option<&'static super::EmailFonts> {
     None
 }
 
+/// Only the iOS app brings a Chinese font.
+pub(crate) fn bundled_chinese_font() -> Option<PathBuf> {
+    None
+}
+
+pub(crate) fn composer_fonts() -> Option<&'static super::ComposerFonts> {
+    Some(&super::android_fonts::COMPOSER_FONTS)
+}
+
+/// The composer reads Android's fonts only to fall back to them.
+pub(crate) fn lists_installed_fonts() -> bool {
+    false
+}
+
 /// The host does not read the clipboard's HTML yet, so pastes are plain text.
 pub(crate) fn clipboard_html() -> Option<String> {
+    None
+}
+
+/// The host does not read a picture from the clipboard; pictures paste as
+/// files picked through the document picker.
+pub(crate) fn clipboard_image_png() -> Option<Vec<u8>> {
     None
 }
 
@@ -143,6 +165,21 @@ pub(crate) fn sells_sync() -> bool {
 /// Say whether Google Play installed this copy, before the app starts.
 pub fn installed_by_play(play: bool) {
     SELLS_SYNC.store(!play, std::sync::atomic::Ordering::Relaxed);
+}
+
+static APP_SIGNING: OnceLock<super::AppSigning> = OnceLock::new();
+
+/// Say which certificate signed this copy, by the SHA-1 and SHA-256 digests
+/// of its DER encoding, before the app starts.
+pub fn signed_with(sha1: &[u8], sha256: &[u8]) {
+    let _ = APP_SIGNING.set(super::AppSigning::from_digests(sha1, sha256));
+}
+
+/// The certificate that signed this copy. Google picks the Cloud project for
+/// a sign-in from it, through Play services, rather than from a client ID.
+pub(crate) fn app_signing() -> Option<&'static super::AppSigning> {
+    static UNKNOWN: super::AppSigning = super::AppSigning::unknown();
+    Some(APP_SIGNING.get().unwrap_or(&UNKNOWN))
 }
 
 /// How this device appears in Flectar Mail Sync's device list: by its model,
@@ -181,6 +218,8 @@ pub fn set_app_active(active: bool) {
         crate::motion::system_changed();
         crate::notifications::app_became_active();
         let _ = slint::invoke_from_event_loop(crate::notifications::ui::came_to_front);
+    } else {
+        crate::notifications::app_left_the_front();
     }
 }
 

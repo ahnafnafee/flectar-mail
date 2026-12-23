@@ -18,7 +18,8 @@
 //! Other OAuth sign-ins never travel: servers such as Fastmail and Stalwart
 //! end the whole grant once one refresh token is used from two places. Nor
 //! does a Google sign-in made through Play services, which leaves the app
-//! only a marker that works on its own device.
+//! only a marker that works on its own device, nor an Exchange account's
+//! sign-in with the computer's Kerberos ticket, which holds no secret.
 //!
 //! A password goes up whenever it changes here. A sign-in goes up when none
 //! is shared yet, when the shared one stopped working, or when the user
@@ -38,7 +39,7 @@ use crate::accounts::credentials::{self, Slot};
 use crate::db::repo;
 use crate::db::repo::sign_ins::{Arrival, Share};
 use crate::error::{CoreError, Result};
-use crate::models::{AuthKind, Provider, now_ms};
+use crate::models::{AccountConfig, AuthKind, Provider, now_ms};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use flectar_mail_sync_client::{Secrets, SyncClient};
@@ -146,7 +147,7 @@ fn kind_for(auth: AuthKind, provider: Provider) -> Option<Kind> {
     match (auth, provider) {
         (AuthKind::Password, _) => Some(Kind::Password),
         (AuthKind::Oauth2, Provider::Gmail | Provider::Microsoft) => Some(Kind::Oauth),
-        (AuthKind::Oauth2, Provider::Generic) => None,
+        (AuthKind::Oauth2, Provider::Generic) | (AuthKind::Device, _) => None,
     }
 }
 
@@ -161,12 +162,7 @@ fn travels(kind: Kind, secret: &str) -> bool {
 fn is_rejection(error: &CoreError) -> bool {
     match error {
         CoreError::NeedsReauth => true,
-        // An OAuth error the token service answered with (RFC 6749 §5.2),
-        // such as invalid_client: not a page a network in between served,
-        // nor a sign-in that isn't stored here.
-        CoreError::Auth(message) => {
-            message.starts_with("token refresh failed:") && message.contains("\"error\"")
-        }
+        CoreError::Auth(message) => crate::oauth::tokens::is_refresh_rejection(message),
         _ => false,
     }
 }
@@ -365,9 +361,16 @@ impl Core {
                 // Accounts this device had before it joined share only once
                 // the user says so.
                 let held = repo::sign_ins::held(conn)?;
+                // A shared mailbox has no sign-in of its own: it opens with
+                // its Outlook account's.
+                let shared: std::collections::HashSet<i64> = repo::accounts::list_configs(conn)?
+                    .into_iter()
+                    .filter(AccountConfig::is_shared_mailbox)
+                    .map(|config| config.id)
+                    .collect();
                 let candidates = repo::accounts::list(conn)?
                     .into_iter()
-                    .filter(|account| !held.contains(&account.id))
+                    .filter(|account| !held.contains(&account.id) && !shared.contains(&account.id))
                     .filter_map(|account| {
                         Some(Candidate {
                             id: account.id,
@@ -539,8 +542,13 @@ impl Core {
         if !works_on(kind, &arrival.family, account.provider, this_family()) {
             return Ok(());
         }
-        // Only the kind of sign-in the account uses here, as sharing does.
-        if kind_for(account.auth_kind, account.provider) != Some(kind) {
+        // Only the kind of sign-in the account uses here, as sharing does,
+        // and the password of an Exchange account that signs in with the
+        // computer's Kerberos sign-in here: another device switched it to
+        // that password, and its settings follow (#809).
+        if kind_for(account.auth_kind, account.provider) != Some(kind)
+            && !(kind == Kind::Password && account.auth_kind == AuthKind::Device)
+        {
             return Ok(());
         }
         let secret = String::from_utf8(open(secrets, &arrival.sealed)?)
@@ -582,7 +590,12 @@ impl Core {
                 .await?;
             if kind == Kind::Oauth {
                 self.tokens.invalidate(account_id).await;
-                match self.tokens.access_token(account_id, account.provider).await {
+                let renewed = if account.mail_protocol == crate::models::MailProtocol::Graph {
+                    self.tokens.graph_mail_token(account_id).await
+                } else {
+                    self.tokens.access_token(account_id, account.provider).await
+                };
+                match renewed {
                     Ok(_) => {}
                     // Revoked or expired: never keep it, and say which one
                     // failed, so a device with another that works shares
@@ -794,6 +807,7 @@ mod tests {
         ));
         // Other providers' sign-ins stay on their device.
         assert_eq!(kind_for(AuthKind::Oauth2, Provider::Generic), None);
+        assert_eq!(kind_for(AuthKind::Device, Provider::Generic), None);
         assert_eq!(
             kind_for(AuthKind::Oauth2, Provider::Gmail),
             Some(Kind::Oauth)
@@ -881,11 +895,15 @@ mod tests {
     fn only_a_provider_rejection_makes_a_sign_in_stale() {
         assert!(is_rejection(&CoreError::NeedsReauth));
         assert!(is_rejection(&CoreError::Auth(
-            r#"token refresh failed: {"error":"invalid_client"}"#.into()
+            crate::oauth::tokens::TOKEN_REFRESH_REJECTED.into()
         )));
+        assert!(is_rejection(&CoreError::Auth(format!(
+            "{} (invalid_client)",
+            crate::oauth::tokens::TOKEN_REFRESH_REJECTED
+        ))));
         // A captive portal's or a proxy's page is not the provider.
         assert!(!is_rejection(&CoreError::Auth(
-            "token refresh failed: <html><title>Sign in to the network</title>".into()
+            "token refresh returned an invalid response".into()
         )));
         assert!(!is_rejection(&CoreError::Auth(
             "no stored credential".into()
@@ -902,7 +920,8 @@ mod tests {
             json!({"version": 1, "refresh_token": refresh_token, "client_id": "client"}).to_string()
         };
         let marker =
-            crate::oauth::tokens::platform_google_marker(&["https://mail.google.com/"]).unwrap();
+            crate::oauth::tokens::platform_google_marker(&["https://mail.google.com/"], None)
+                .unwrap();
         assert!(!travels(Kind::Oauth, &bundle(&marker)));
         assert!(travels(Kind::Oauth, &bundle("1//refresh-token")));
         // A password is never a bundle.

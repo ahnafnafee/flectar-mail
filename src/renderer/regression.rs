@@ -603,6 +603,22 @@ fn scroll_steps_prioritize_visible_tiles_and_discard_obsolete_work() {
     assert_eq!(r.layout_count, layouts);
 }
 
+/// The pane still reports what it shows once its message is closed. A frame
+/// asked for then can't paint anything, so it must not lead to another one.
+#[test]
+fn a_closed_message_leaves_nothing_to_paint() {
+    let mut r = renderer(BODY);
+    assert!(r.set_visible_region(0.0, 900.0));
+    r.render_cpu_if_needed(520, 900, 1.0).unwrap();
+    r.clear();
+    for top in [0.0, 300.0] {
+        assert!(!r.set_visible_region(top, 900.0));
+        r.set_zoom(1.5);
+        assert!(r.render_cpu_if_needed(520, 900, 1.0).unwrap().is_none());
+        assert!(!r.needs_repaint());
+    }
+}
+
 #[derive(Default)]
 struct DeferredImages(std::sync::Mutex<Vec<(String, Box<dyn blitz_traits::net::NetHandler>)>>);
 impl blitz_traits::net::NetProvider for DeferredImages {
@@ -885,6 +901,68 @@ fn ctrl_a_unicode_shift_caret_and_selection_restore() {
 }
 
 #[test]
+fn touch_long_press_selection_slop_word_drag_and_handle_order() {
+    const BODY: &str = "<body style='margin:0;font-size:16px'>Cafe\u{301} hello <a href='https://example.com'>linked</a> world</body>";
+    let mut r = renderer(BODY);
+    assert!(!r.unit_order.is_empty());
+
+    // A small finger roll within 8px screen touch slop right after a long press
+    // near the edge of a word does not pull in the adjacent space or word.
+    r.handle_pointer_event(28.0, 10.0, "long-press", InputModifiers::default());
+    r.handle_pointer_event(34.0, 10.0, "move", InputModifiers::default());
+    r.handle_pointer_event(34.0, 10.0, "up", InputModifiers::default());
+    assert_eq!(r.selected_text().as_deref(), Some("Cafe\u{301}"));
+
+    // Touch slop scales with zoom so 8 screen pixels stays 8 screen pixels:
+    // at 200% zoom, a 3px document move (6px on screen) stays inside slop.
+    r.set_zoom(2.0);
+    r.clear_selection();
+    assert!(!r.unit_order.is_empty());
+    r.handle_pointer_event(28.0, 10.0, "long-press", InputModifiers::default());
+    r.handle_pointer_event(31.0, 10.0, "move", InputModifiers::default());
+    r.handle_pointer_event(31.0, 10.0, "up", InputModifiers::default());
+    assert_eq!(r.selected_text().as_deref(), Some("Cafe\u{301}"));
+    r.set_zoom(1.0);
+
+    // A finger that shifts inside the word before lifting keeps the word.
+    r.clear_selection();
+    r.handle_pointer_event(15.0, 10.0, "long-press", InputModifiers::default());
+    r.handle_pointer_event(5.0, 10.0, "move", InputModifiers::default());
+    r.handle_pointer_event(5.0, 10.0, "up", InputModifiers::default());
+    assert_eq!(r.selected_text().as_deref(), Some("Cafe\u{301}"));
+
+    // Dragging past touch slop after a long press grows whole words.
+    r.clear_selection();
+    r.handle_pointer_event(15.0, 10.0, "long-press", InputModifiers::default());
+    r.handle_pointer_event(55.0, 10.0, "move", InputModifiers::default());
+    r.handle_pointer_event(55.0, 10.0, "up", InputModifiers::default());
+    assert_eq!(r.selected_text().as_deref(), Some("Cafe\u{301} hello"));
+
+    // A backward drag draws carets in text order (start before end) while
+    // keeping selection_focus at the dragged (earlier) end for keyboard
+    // navigation and focus_caret() scrolling.
+    r.clear_selection();
+    r.handle_pointer_event(55.0, 10.0, "long-press", InputModifiers::default());
+    r.handle_pointer_event(15.0, 10.0, "move", InputModifiers::default());
+    let (drag_start, drag_end) = r.selection_carets();
+    assert!(drag_start.valid && drag_end.valid && drag_start.x < drag_end.x);
+    r.handle_pointer_event(15.0, 10.0, "up", InputModifiers::default());
+    assert_eq!(r.selected_text().as_deref(), Some("Cafe\u{301} hello"));
+    let (lift_start, lift_end) = r.selection_carets();
+    assert!(lift_start.valid && lift_end.valid && lift_start.x < lift_end.x);
+    assert_eq!(r.focus_caret().x, lift_start.x);
+    assert!(!r.unit_order.is_empty());
+
+    // Dragging the start handle after a backward drag moves the earlier end
+    // (selection_focus) rather than the later anchor.
+    let anchor_before = r.selection_anchor;
+    r.handle_pointer_event(35.0, 10.0, "extend-start", InputModifiers::default());
+    r.handle_pointer_event(0.0, 0.0, "up", InputModifiers::default());
+    assert_eq!(r.selection_anchor, anchor_before);
+    assert_eq!(r.selected_text().as_deref(), Some(" hello"));
+}
+
+#[test]
 fn links_include_images_padding_transforms_and_exclude_hidden() {
     let mut r = renderer(
         "<body style='margin:0'><a href='https://example.com/image'><img width='100' height='40' alt='Shop'></a><div><a style='display:inline-block;padding:20px' href='https://example.com/button'>Go</a></div><p style='transform:translateX(100px)'><a href='https://example.com/shift'>Shifted</a></p><a style='visibility:hidden' href='https://example.com/hidden'>Hidden</a></body>",
@@ -911,6 +989,59 @@ fn links_include_images_padding_transforms_and_exclude_hidden() {
         r.take_activation().as_deref(),
         Some("https://example.com/button")
     );
+}
+
+#[test]
+fn links_carry_the_text_they_show() {
+    // What the check before a link opens compares with where it goes
+    // (#257): the text in view, whatever the link's name for screen
+    // readers.
+    let r = renderer(
+        "<body style='margin:0'><p style='margin:0'><a href='https://evil.example/' aria-label='Account'>https://www.<span style='display:none'>x</span>paypal.com</a></p></body>",
+    );
+    let link = &r.email.as_ref().unwrap().links[0];
+    assert_eq!(link.name, "Account");
+    assert_eq!(link.text, "https://www.paypal.com");
+    let (x, y) = (link.x * 520.0 + 3.0, link.y * 520.0 + 3.0);
+    assert_eq!(r.link_text_at(x, y), "https://www.paypal.com");
+    assert_eq!(r.link_text_at(x, y + 200.0), "");
+}
+
+#[test]
+fn text_is_told_from_the_space_around_it() {
+    let mut r = renderer(
+        "<body style='margin:0'><p style='margin:0;font-size:20px;line-height:40px'>Text</p><table cellpadding='30' style='border-spacing:0'><tr><td style='font-size:20px;line-height:40px'>Cell</td></tr></table><img width='100' height='40'></body>",
+    );
+    assert!(r.text_at(5.0, 20.0));
+    // Right of a line, in a cell's padding, on an image, and below it all.
+    assert!(!r.text_at(400.0, 20.0));
+    assert!(!r.text_at(10.0, 50.0));
+    assert!(r.text_at(35.0, 90.0));
+    assert!(!r.text_at(20.0, 160.0));
+    assert!(!r.text_at(5.0, 5000.0));
+    // Points are in the zoomed body's pixels.
+    r.set_zoom(2.0);
+    r.render_cpu_if_needed(520, 400, 1.0).unwrap();
+    assert!(r.text_at(10.0, 40.0));
+    assert!(!r.text_at(20.0, 100.0));
+}
+
+#[test]
+fn images_name_the_attachment_they_show() {
+    let r = renderer(
+        "<body style='margin:0'><img width='100' height='40' data-attachment='7'><a href='https://example.com/'><img width='100' height='40' data-attachment='8'></a><img width='100' height='40' data-attachment='x'><img width='100' height='40'><p style='margin:0'>Text</p></body>",
+    );
+    assert_eq!(r.image_at(20.0, 20.0), Some(7));
+    // A linked image offers both.
+    assert_eq!(r.image_at(120.0, 20.0), Some(8));
+    assert_eq!(
+        r.link_at(120.0, 20.0).as_deref(),
+        Some("https://example.com/")
+    );
+    // Only an image the core named, by a number.
+    assert_eq!(r.image_at(220.0, 20.0), None);
+    assert_eq!(r.image_at(320.0, 20.0), None);
+    assert_eq!(r.image_at(5.0, 52.0), None);
 }
 
 #[test]
@@ -1568,6 +1699,121 @@ fn auto_fit_tracks_resize_and_preserves_explicit_zoom() {
     );
     r.render_cpu_if_needed(600, 400, 1.0).unwrap();
     assert_eq!(r.zoom, 1.0);
+}
+
+/// The renderer after showing `html` 520 wide at each of `heights` in turn,
+/// fitted as the app fits messages, in `colors`.
+fn shown_at(html: &str, colors: EmailAppearance, heights: &[u32]) -> GpuEmailRenderer {
+    let mut r = GpuEmailRenderer::default();
+    r.set_appearance(colors);
+    r.set_email(prepare_email_html(html).unwrap());
+    r.set_auto_fit(true);
+    for &height in heights {
+        r.set_visible_region(0.0, height as f32);
+        r.render_cpu_if_needed(520, height, 1.0).unwrap();
+    }
+    r
+}
+
+/// What the reader shows of a message.
+#[derive(PartialEq)]
+struct View {
+    zoom: f32,
+    content_height: f32,
+    layout_width: f32,
+    links: Vec<EmailLink>,
+    plain_text: String,
+    tiles: Vec<(u32, Vec<u8>)>,
+}
+
+fn view(r: &GpuEmailRenderer) -> View {
+    let email = r.email.as_ref().unwrap();
+    View {
+        zoom: r.zoom,
+        content_height: r.content_height,
+        layout_width: r.layout_width,
+        links: email.links.clone(),
+        plain_text: email.plain_text.clone(),
+        tiles: r
+            .tiles
+            .iter()
+            .map(|(index, tile)| {
+                let pixels = tile.image.to_rgb8().expect("tiles are RGB");
+                (*index, pixels.as_bytes().to_vec())
+            })
+            .collect(),
+    }
+}
+
+/// Colors the reader works out from the message's own, as in dark mode.
+fn adapted() -> EmailAppearance {
+    use blitz_dom::util::Color;
+    EmailAppearance {
+        original: false,
+        dark: true,
+        background: Color::from_rgb8(24, 25, 26),
+        foreground: Color::from_rgb8(243, 243, 242),
+        link: Color::from_rgb8(92, 163, 255),
+    }
+}
+
+#[test]
+fn a_change_of_height_alone_keeps_the_layout() {
+    // A notice row above the next message's body makes the reader shorter.
+    let html = "<body style='margin:0'><p>A message</p><div style='height:900px'></div>\
+                <a href='https://example.com'>A link</a></body>";
+    for colors in [EmailAppearance::default(), adapted()] {
+        let mut r = shown_at(html, colors, &[400]);
+        let (layouts, tiles) = (r.layout_count, r.tile_count);
+        r.set_visible_region(0.0, 361.0);
+        r.render_cpu_if_needed(520, 361, 1.0).unwrap();
+        assert_eq!(r.layout_count, layouts);
+        assert_eq!(r.tile_count, tiles);
+        assert!(view(&r) == view(&shown_at(html, colors, &[361])));
+        r.render_cpu_if_needed(500, 361, 1.0).unwrap();
+        assert!(
+            r.layout_count > layouts,
+            "a change of width lays it out again"
+        );
+    }
+}
+
+#[test]
+fn a_message_that_depends_on_the_height_follows_it() {
+    for html in [
+        // Percentages of the viewport's height.
+        "<html style='height:100%'><body style='margin:0;height:100%;background:#eee'>\
+         <div style='height:50%;background:#c00'></div><p>Text</p></body></html>",
+        // Viewport units.
+        "<body style='margin:0'><div style='height:40vh;background:#c00'></div>\
+         <p style='font-size:4vh'>Text</p></body>",
+        // A color the reader's appearance covers with its own.
+        "<style>@media (max-height: 380px) { p { color: #c00 } }</style>\
+         <body style='margin:0'><p>Text</p></body>",
+        // A box placed against the viewport.
+        "<body style='margin:0'><p>Text</p><div style='position:fixed;bottom:0'>Footer</div></body>",
+    ] {
+        for colors in [EmailAppearance::default(), adapted()] {
+            let followed = shown_at(html, colors, &[400, 361]);
+            assert!(
+                view(&followed) == view(&shown_at(html, colors, &[361])),
+                "{html}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_message_fitted_below_full_size_is_fitted_again() {
+    let html =
+        "<body style='margin:0'><div style='width:900px;height:80px'>Wide newsletter</div></body>";
+    let mut r = shown_at(html, EmailAppearance::default(), &[400]);
+    assert!(r.zoom < 1.0);
+    let layouts = r.layout_count;
+    r.set_visible_region(0.0, 361.0);
+    r.render_cpu_if_needed(520, 361, 1.0).unwrap();
+    assert!(r.layout_count > layouts);
+    assert!(view(&r) == view(&shown_at(html, EmailAppearance::default(), &[361])));
 }
 
 #[test]

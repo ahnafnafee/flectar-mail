@@ -1,15 +1,20 @@
-import { abilityAccessCtrl, common, ConfigurationConstant, PermissionRequestResult, Permissions, Want, wantAgent } from '@kit.AbilityKit';
+import { abilityAccessCtrl, bundleManager, common, ConfigurationConstant, PermissionRequestResult, Permissions, Want } from '@kit.AbilityKit';
 import { accessibility } from '@kit.AccessibilityKit';
 import { BusinessError, deviceInfo, pasteboard } from '@kit.BasicServicesKit';
 import { fileIo, fileUri, picker, statfs } from '@kit.CoreFileKit';
 import { inputMethod } from '@kit.IMEKit';
+import { image } from '@kit.ImageKit';
 import { i18n } from '@kit.LocalizationKit';
 import { notificationManager } from '@kit.NotificationKit';
+import { workScheduler } from '@kit.BackgroundTasksKit';
 import { preferences } from '@kit.ArkData';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import { util } from '@kit.ArkTS';
+import { copyFileBounded } from './FileStaging';
 import { scanQr as scanWithKit } from './ScanQr';
+import { keepMailtoLink, MAILTO_LINKS } from '../common/MailtoLinks';
+import { publishNotification, setBadge, withdrawNotifications } from '../common/NotificationPublisher';
 
 const LOG_TAG = 'FlectarOhos';
 const PRIVACY_STORE = 'flectar_ohos';
@@ -37,6 +42,11 @@ const CLIPBOARD_FAILED = 2;
 // string has at least as many UTF-8 bytes as UTF-16 units, so longer HTML is
 // never copied into native memory. The paste then uses the text.
 const CLIPBOARD_HTML_LIMIT = 4 * 1024 * 1024;
+// The native side drops a larger staged PNG; don't write one it won't use.
+const CLIPBOARD_IMAGE_LIMIT = 32 * 1024 * 1024;
+// The composer refuses a picture with either side longer than this
+// (rich_compose.rs); checking before packing avoids encoding one it drops.
+const CLIPBOARD_IMAGE_MAX_SIDE = 16_384;
 const READ_PASTEBOARD: Permissions = 'ohos.permission.READ_PASTEBOARD';
 // A read refused this soon after a Paste from the input method came from it.
 const IME_PASTE_WINDOW = 2000;
@@ -49,15 +59,19 @@ interface FlectarBridge {
   pickOpenMany: (requestId: number, limit: number) => void;
   pickSave: (requestId: number, sourcePath: string, suggestedName: string) => void;
   scanQr: (requestId: number) => void;
-  showIme: (password: boolean) => void;
+  showIme: (password: boolean, reason: number) => void;
   imeUpdateCursor: (left: number, top: number, width: number, height: number) => void;
   hideIme: () => void;
   readClipboard: (requestId: number) => void;
-  notify: (sender: string, subject: string, threadId: number, messageId: number) => void;
+  notify: (request: string) => void;
+  withdrawNotifications: (ids: string) => void;
+  setBadge: (count: number) => void;
+  checksWanted: (wanted: boolean) => void;
   withdrawPrivacyConsent: () => void;
   requestNotificationPermission: () => void;
   openNotificationSettings: () => void;
   setAppPreferredLanguage: (language: string) => void;
+  setAppIcon: (icon: string) => void;
 }
 
 interface ImeCursor {
@@ -70,6 +84,7 @@ interface ImeCursor {
 interface StagedFile {
   path: string;
   name: string;
+  size: number;
 }
 
 // The exports of the native XComponent module (`onLoad` hands them over).
@@ -85,8 +100,13 @@ interface FlectarNativeModule {
   suspendPreview?: () => void;
   memoryLevel?: (level: number) => void;
   reduceMotion?: (reduced: boolean) => void;
-  clipboardResult?: (requestId: number, status: number, text: string, html: string) => void;
+  clipboardResult?: (requestId: number, status: number, text: string, html: string,
+    imagePath: string) => void;
   setNotificationAvailability?: (state: number) => void;
+  notificationResponse?: (payload: string, openOnly: boolean) => void;
+  mailtoLink?: (uri: string) => void;
+  oauthRedirect?: (uri: string) => void;
+  appSetActive?: (active: boolean) => void;
 }
 
 @Entry
@@ -107,7 +127,15 @@ struct Index {
   private imePasteAt: number = 0;
   private imePassword: boolean | undefined = undefined;
   private pendingImePassword: boolean | undefined = undefined;
+  private pendingImeReason: inputMethod.RequestKeyboardReason | undefined = undefined;
   private observedWindow: window.Window | undefined = undefined;
+  // The app is in front of the user. The ability and window lifecycle both
+  // report it; the native side uses it for permission prompts and checks.
+  private pageActive: boolean = false;
+  private setAppActive(active: boolean): void {
+    this.pageActive = active;
+    this.nativeModule?.appSetActive?.(active);
+  }
   // Moving the window moves the surface on the screen without a layout pass.
   private windowRectHandler = (_options: window.RectChangeOptions): void => {
     this.applyImeCursor();
@@ -116,15 +144,72 @@ struct Index {
     if (type === window.WindowEventType.WINDOW_ACTIVE) {
       this.imeReattachTried = false;
       this.reattachIme();
+      this.setAppActive(true);
       this.refreshNotificationAvailability();
+    } else if (type === window.WindowEventType.WINDOW_INACTIVE
+      || type === window.WindowEventType.WINDOW_HIDDEN) {
+      this.setAppActive(false);
     }
   };
+  private appForegroundHandler: () => void = (): void => {
+    this.setAppActive(true);
+    this.refreshNotificationAvailability();
+  };
   private appBackgroundHandler: () => void = (): void => {
+    this.setAppActive(false);
     this.nativeModule?.suspendPreview?.();
+  };
+  private oauthRedirectHandler = (uri: string): void => {
+    if (this.nativeModule?.oauthRedirect !== undefined) {
+      AppStorage.setOrCreate('flectarOAuthRedirect', '');
+      this.nativeModule.oauthRedirect(uri);
+    } else {
+      AppStorage.setOrCreate('flectarOAuthRedirect', uri);
+    }
+  };
+  private notificationResponseHandler = (payload: string, openOnly?: boolean): void => {
+    // Only the ability's word lets a payload act; anything else only opens,
+    // as on the native side.
+    const only = openOnly !== false;
+    if (this.nativeModule?.notificationResponse !== undefined) {
+      // The native side owns the payload now; clear the copy that a later
+      // XComponent load would otherwise run again.
+      AppStorage.setOrCreate('flectarNotificationPayload', '');
+      AppStorage.setOrCreate('flectarNotificationOpenOnly', true);
+      this.nativeModule.notificationResponse(payload, only);
+    } else {
+      // The page is still waiting for the XComponent module; keep the click
+      // and whether it may act until it installs the bridge.
+      AppStorage.setOrCreate('flectarNotificationPayload', payload);
+      AppStorage.setOrCreate('flectarNotificationOpenOnly', only);
+    }
+  };
+  private mailtoHandler: (uri: string) => void = (uri: string): void => {
+    // A mailto: link from the system, already while the app was running.
+    // Take the matching queued copy so a later page load doesn't replay it.
+    const queued = AppStorage.get<string[]>(MAILTO_LINKS) ?? [];
+    const index = queued.indexOf(uri);
+    if (index >= 0) {
+      const next = queued.slice();
+      next.splice(index, 1);
+      AppStorage.setOrCreate(MAILTO_LINKS, next);
+    }
+    if (this.nativeModule?.mailtoLink !== undefined) {
+      hilog.info(0x0000, LOG_TAG, 'mailto link handed to native');
+      this.nativeModule.mailtoLink(uri);
+    } else {
+      // The page is still waiting for the XComponent module; keep the link
+      // until the native module is ready.
+      keepMailtoLink(uri);
+    }
   };
   private memoryLevelHandler: (level: number) => void = (level: number): void => {
     this.nativeModule?.memoryLevel?.(level);
   };
+  // The alternate icon Settings chose last ('' for the primary icon), and
+  // whether a switch is under way.
+  private wantedAppIcon: string = '';
+  private switchingAppIcon: boolean = false;
   // Animation reduction in the accessibility settings, which apps can read
   // from API 23.
   private reduceMotionHandler: (reduced: boolean) => void = (reduced: boolean): void => {
@@ -147,8 +232,12 @@ struct Index {
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
       AppStorage.setOrCreate('flectarColorMode', context.config.colorMode ?? -1);
+      context.eventHub.on('flectarForeground', this.appForegroundHandler);
       context.eventHub.on('flectarBackground', this.appBackgroundHandler);
       context.eventHub.on('flectarMemoryLevel', this.memoryLevelHandler);
+      context.eventHub.on('flectarNotificationPayload', this.notificationResponseHandler);
+      context.eventHub.on('flectarMailtoLink', this.mailtoHandler);
+      context.eventHub.on('flectarOAuthRedirect', this.oauthRedirectHandler);
     } catch (error) {
       hilog.error(0x0000, LOG_TAG, 'could not read the system color mode: %{public}s',
         (error as BusinessError).message);
@@ -161,6 +250,7 @@ struct Index {
           (error as BusinessError).message);
       }
     }
+    this.cleanClipboardImages();
   }
 
   onColorModeChanged(): void {
@@ -171,10 +261,12 @@ struct Index {
     this.applySystemColorScheme(this.colorMode);
     this.applyReduceMotion();
     this.observeWindow();
+    this.setAppActive(true);
     this.refreshNotificationAvailability();
   }
 
   onPageHide(): void {
+    this.setAppActive(false);
     this.nativeModule?.suspendPreview?.();
   }
 
@@ -198,8 +290,12 @@ struct Index {
     }
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      context.eventHub.off('flectarForeground', this.appForegroundHandler);
       context.eventHub.off('flectarBackground', this.appBackgroundHandler);
       context.eventHub.off('flectarMemoryLevel', this.memoryLevelHandler);
+      context.eventHub.off('flectarNotificationPayload', this.notificationResponseHandler);
+      context.eventHub.off('flectarMailtoLink', this.mailtoHandler);
+      context.eventHub.off('flectarOAuthRedirect', this.oauthRedirectHandler);
     } catch (error) {
       hilog.error(0x0000, LOG_TAG, 'background listener cleanup failed: %{public}s',
         (error as BusinessError).message);
@@ -218,6 +314,7 @@ struct Index {
     this.imeFocused = false;
     this.imePassword = undefined;
     this.pendingImePassword = undefined;
+    this.pendingImeReason = undefined;
     this.lastImeCursor = '';
   }
 
@@ -681,8 +778,8 @@ struct Index {
       scanQr: (requestId: number): void => {
         this.scanQr(requestId);
       },
-      showIme: (password: boolean): void => {
-        this.showIme(password);
+      showIme: (password: boolean, reason: number): void => {
+        this.showIme(password, reason as inputMethod.RequestKeyboardReason);
       },
       imeUpdateCursor: (left: number, top: number, width: number, height: number): void => {
         this.imeUpdateCursor(left, top, width, height);
@@ -693,8 +790,17 @@ struct Index {
       readClipboard: (requestId: number): void => {
         this.readClipboard(requestId);
       },
-      notify: (sender: string, subject: string, threadId: number, messageId: number): void => {
-        this.notify(sender, subject, threadId, messageId);
+      notify: (request: string): void => {
+        this.notify(request);
+      },
+      withdrawNotifications: (ids: string): void => {
+        this.withdrawNotifications(ids);
+      },
+      setBadge: (count: number): void => {
+        this.setBadge(count);
+      },
+      checksWanted: (wanted: boolean): void => {
+        this.checksWanted(wanted);
       },
       withdrawPrivacyConsent: (): void => {
         this.withdrawPrivacy();
@@ -708,11 +814,124 @@ struct Index {
       setAppPreferredLanguage: (language: string): void => {
         this.updateAppPreferredLanguage(language);
       },
+      setAppIcon: (icon: string): void => {
+        this.applyAppIcon(icon);
+      },
     });
     this.applySystemColorScheme(this.colorMode);
     this.applyReduceMotion();
     this.observeWindow();
     this.refreshNotificationAvailability();
+    this.deliverPendingNotification();
+    this.deliverPendingMailto();
+    this.deliverPendingOAuthRedirect();
+    this.nativeModule?.appSetActive?.(this.pageActive);
+  }
+
+  // Mailto links that arrived before the XComponent installed the bridge
+  // wait in order; hand them all over now that the native module is ready.
+  private deliverPendingMailto(): void {
+    const pending = AppStorage.get<string[]>(MAILTO_LINKS);
+    if (pending === undefined || pending.length === 0) {
+      return;
+    }
+    if (this.nativeModule?.mailtoLink === undefined) {
+      return;
+    }
+    AppStorage.setOrCreate(MAILTO_LINKS, []);
+    for (const uri of pending) {
+      hilog.info(0x0000, LOG_TAG, 'pending mailto link handed to native');
+      this.nativeModule.mailtoLink(uri);
+    }
+  }
+
+  // The icon picker in Settings sends the icon's stable name; the system
+  // wants the alternate icon name from app.json5, or an empty name for the
+  // primary orange icon.
+  private applyAppIcon(icon: string): void {
+    this.wantedAppIcon = icon === '' || icon === 'orange' ? '' : icon;
+    if (!this.switchingAppIcon) {
+      this.switchAppIcon().catch((error: BusinessError): void => {
+        hilog.error(0x0000, LOG_TAG, 'app icon switch failed: %{public}s', error.message);
+      });
+    }
+  }
+
+  // Bring the system's icon to the one Settings chose last, one call at a
+  // time, since the system may apply calls made together in either order.
+  // It sets and announces an icon again even when it already shows it, as
+  // the replay at every start would, so it is asked only for a different one.
+  private async switchAppIcon(): Promise<void> {
+    if (deviceInfo.sdkApiVersion < 26
+      || typeof bundleManager.setAlternateIcon !== 'function') {
+      hilog.warn(0x0000, LOG_TAG, 'alternate app icons need API 26');
+      return;
+    }
+    this.switchingAppIcon = true;
+    try {
+      // Undefined when the system didn't say, so the icon is set anyway.
+      let shown: string | undefined = undefined;
+      try {
+        const icons = await bundleManager.getAlternateIcons();
+        shown = '';
+        for (const info of icons) {
+          if (info.enabled) {
+            shown = info.iconName;
+          }
+        }
+      } catch (error) {
+        hilog.warn(0x0000, LOG_TAG, 'could not read the app icon: %{public}d',
+          (error as BusinessError).code);
+      }
+      while (shown !== this.wantedAppIcon) {
+        const wanted = this.wantedAppIcon;
+        try {
+          await bundleManager.setAlternateIcon(wanted);
+          shown = wanted;
+          hilog.info(0x0000, LOG_TAG, 'app icon set: %{public}s',
+            wanted.length > 0 ? wanted : 'orange');
+        } catch (error) {
+          const failure = error as BusinessError;
+          if (wanted.length === 0 && failure.code === 17700309) {
+            // No alternate icon was enabled, so the primary one shows.
+            shown = '';
+          } else {
+            hilog.error(0x0000, LOG_TAG, 'app icon switch failed: %{public}d %{public}s',
+              failure.code, failure.message);
+            if (wanted === this.wantedAppIcon) {
+              return;
+            }
+            // Settings chose another icon meanwhile; try that one.
+            shown = undefined;
+          }
+        }
+      }
+    } finally {
+      this.switchingAppIcon = false;
+    }
+  }
+
+  // A notification that launched the app arrives before the XComponent has
+  // installed the bridge; hand it over now that the native module is ready.
+  private deliverPendingNotification(): void {
+    const pending = AppStorage.get<string>('flectarNotificationPayload');
+    if (pending === undefined || pending.length === 0) {
+      return;
+    }
+    const openOnly = AppStorage.get<boolean>('flectarNotificationOpenOnly') !== false;
+    AppStorage.setOrCreate('flectarNotificationPayload', '');
+    AppStorage.setOrCreate('flectarNotificationOpenOnly', true);
+    this.nativeModule?.notificationResponse?.(pending, openOnly);
+  }
+
+  // A browser sign-in that returned while the page was still loading.
+  private deliverPendingOAuthRedirect(): void {
+    const pending = AppStorage.get<string>('flectarOAuthRedirect');
+    if (pending === undefined || pending.length === 0) {
+      return;
+    }
+    AppStorage.setOrCreate('flectarOAuthRedirect', '');
+    this.nativeModule?.oauthRedirect?.(pending);
   }
 
   private reportBridgeResult(
@@ -730,9 +949,11 @@ struct Index {
     let status = CLIPBOARD_FAILED;
     let text = '';
     let html = '';
+    let imagePath = '';
+    let data: pasteboard.PasteData | undefined = undefined;
     try {
       const board = pasteboard.getSystemPasteboard();
-      const data = await board.getData();
+      data = await board.getData();
       const count = data.getRecordCount();
       if (count === 0 && await board.hasData()) {
         // Nothing although the clipboard holds data. Without the permission
@@ -740,12 +961,17 @@ struct Index {
         // copy failed or ran out of time, which the next paste tries again.
         status = this.pasteboardAllowed() ? CLIPBOARD_FAILED : CLIPBOARD_REFUSED;
       } else {
-        // Like getPrimaryText and getPrimaryHtml, take the first text and the
-        // first HTML of all records, extra entries included. The records'
-        // getData fetches delayed and remote entries off this thread.
-        const types: Array<string> = [pasteboard.MIMETYPE_TEXT_PLAIN, pasteboard.MIMETYPE_TEXT_HTML];
+        // Take the first text, HTML and picture of all records, extra
+        // entries included. The records' getData fetches delayed and remote
+        // entries off this thread.
+        const types: Array<string> = [
+          pasteboard.MIMETYPE_TEXT_PLAIN,
+          pasteboard.MIMETYPE_TEXT_HTML,
+          pasteboard.MIMETYPE_PIXELMAP,
+        ];
         let textFailed = false;
-        for (let index = 0; index < count && (text === '' || html === ''); index++) {
+        for (let index = 0; index < count
+          && (text === '' || html === '' || imagePath === ''); index++) {
           const record: pasteboard.PasteDataRecord = data.getRecord(index);
           const valid: Array<string> = record.getValidTypes(types);
           if (text === '' && valid.includes(pasteboard.MIMETYPE_TEXT_PLAIN)) {
@@ -762,6 +988,12 @@ struct Index {
               html = value;
             }
           }
+          if (imagePath === '' && valid.includes(pasteboard.MIMETYPE_PIXELMAP)) {
+            const imagePathValue = await this.packClipboardImage(record, requestId);
+            if (imagePathValue !== undefined) {
+              imagePath = imagePathValue;
+            }
+          }
         }
         // HTML that could not be had leaves a plain paste. Text that could
         // not be had is tried again by the next paste.
@@ -772,10 +1004,90 @@ struct Index {
       // The SDK documents 201 for a read without the permission.
       status = failure.code === 201 ? CLIPBOARD_REFUSED : CLIPBOARD_FAILED;
       hilog.error(0x0000, LOG_TAG, 'clipboard read failed: %{public}d', failure.code);
+    } finally {
+      if (data !== undefined) {
+        try {
+          // The records have been read. A copy from another device keeps the
+          // pasteboard's link to that device open until the paste completes;
+          // a local copy needs nothing.
+          data.pasteComplete();
+        } catch (error) {
+          hilog.error(0x0000, LOG_TAG, 'clipboard complete failed: %{public}s',
+            (error as BusinessError).message);
+        }
+      }
     }
-    this.nativeModule?.clipboardResult?.(requestId, status, text, html);
+    this.nativeModule?.clipboardResult?.(requestId, status, text, html, imagePath);
     if (status === CLIPBOARD_REFUSED) {
       this.askForPasteboard();
+    }
+  }
+
+  // Remove staging files left by a paste that ended before the native side
+  // read it, such as when the app stopped between packing and the result.
+  private async cleanClipboardImages(): Promise<void> {
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const names = await fileIo.listFile(context.cacheDir, { recursion: false });
+      for (const name of names) {
+        if (name.startsWith('clipboard-image-') && name.endsWith('.png')) {
+          await fileIo.unlink(`${context.cacheDir}/${name}`);
+        }
+      }
+    } catch (error) {
+      hilog.error(0x0000, LOG_TAG, 'clipboard image cleanup failed: %{public}s',
+        (error as BusinessError).message);
+    }
+  }
+
+  // A picture on the clipboard, packed into the cache as PNG. The native
+  // side reads it when the paste uses it and removes the staging file.
+  private async packClipboardImage(
+    record: pasteboard.PasteDataRecord, requestId: number): Promise<string | undefined> {
+    let pixelMap: image.PixelMap | undefined = undefined;
+    let packer: image.ImagePacker | undefined = undefined;
+    let path = '';
+    try {
+      const value = await record.getData(pasteboard.MIMETYPE_PIXELMAP);
+      pixelMap = value as image.PixelMap;
+      const info = await pixelMap.getImageInfo();
+      if (info.size.width > CLIPBOARD_IMAGE_MAX_SIDE || info.size.height > CLIPBOARD_IMAGE_MAX_SIDE) {
+        hilog.error(0x0000, LOG_TAG, 'clipboard image too large');
+        return undefined;
+      }
+      packer = image.createImagePacker();
+      const png = await packer.packToData(pixelMap, { format: 'image/png', quality: 100 });
+      if (png.byteLength > CLIPBOARD_IMAGE_LIMIT) {
+        hilog.error(0x0000, LOG_TAG, 'clipboard image too large');
+        return undefined;
+      }
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      path = `${context.cacheDir}/clipboard-image-${requestId}.png`;
+      const file = await fileIo.open(path,
+        fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
+      try {
+        // The write can be several MiB; keep it off the UI thread.
+        const written = await fileIo.write(file.fd, png);
+        // A full disk cuts the write short without an error, and the
+        // composer only reads a PNG's header.
+        if (written !== png.byteLength) {
+          throw new Error('clipboard image written only in part');
+        }
+      } finally {
+        await fileIo.close(file);
+      }
+      return path;
+    } catch (error) {
+      if (path.length > 0) {
+        fileIo.unlink(path).catch((): void => {});
+      }
+      hilog.error(0x0000, LOG_TAG, 'clipboard image failed: %{public}s',
+        (error as BusinessError).message);
+      return undefined;
+    } finally {
+      packer?.release();
+      // Let go of the picture's pixels now rather than at garbage collection.
+      pixelMap?.release();
     }
   }
 
@@ -887,8 +1199,8 @@ struct Index {
         this.reportBridgeResult(requestId, '', '', '');
         return;
       }
-      await this.checkSpace(context, uris, SINGLE_DOCUMENT_LIMIT);
-      const staged = await this.stageCopy(context, uris[0]);
+      const budget = await this.checkSpace(context, uris, SINGLE_DOCUMENT_LIMIT);
+      const staged = await this.stageCopy(context, uris[0], budget);
       hilog.info(0x0000, LOG_TAG, 'picker imported a document (%{public}d picked)', uris.length);
       if (!this.reportBridgeResult(requestId, staged.path, staged.name, '')) {
         // The native request timed out or was cancelled while the picker was
@@ -938,9 +1250,11 @@ struct Index {
         this.reportBridgeResult(requestId, '', '', '');
         return;
       }
-      await this.checkSpace(context, uris, Number.MAX_SAFE_INTEGER);
+      let remaining = await this.checkSpace(context, uris, Number.MAX_SAFE_INTEGER);
       for (const uri of uris) {
-        staged.push(await this.stageCopy(context, uri));
+        const file = await this.stageCopy(context, uri, remaining);
+        staged.push(file);
+        remaining -= file.size;
       }
       const result = this.reportBridgeResult(requestId, JSON.stringify(staged), '', '');
       if (!result) {
@@ -1003,19 +1317,23 @@ struct Index {
   // controller refuses event subscription until it is attached, so attach
   // first and register the text callbacks once it succeeds. A password field
   // changes the keyboard type, which the controller only reads at attach
-  // time, so a type change detaches and attaches again.
-  private showIme(password: boolean): void {
+  // time, so a type change detaches and attaches again. The focus event's
+  // source (touch, mouse or none) travels with the request; the input method
+  // decides whether to raise the soft keyboard, as it does for ArkUI's own
+  // text fields.
+  private showIme(password: boolean, reason: inputMethod.RequestKeyboardReason): void {
     this.imeFocused = true;
     this.imeRequestedPassword = password;
     this.imeReattachTried = false;
     try {
       if (this.imeAttachPending) {
         this.pendingImePassword = password;
+        this.pendingImeReason = reason;
         return;
       }
       const controller = inputMethod.getController();
       if (this.imeAttached && this.imePassword === password) {
-        controller.showTextInput(inputMethod.RequestKeyboardReason.TOUCH)
+        controller.showTextInput(reason)
           .then((): void => {
             // updateCursor can be rejected with 12800016 until the client is
             // editable; replay the latest caret once the keyboard is shown.
@@ -1029,7 +1347,7 @@ struct Index {
               // left the foreground. Clear the flag and attach again so the
               // keyboard can come up on the next focus.
               this.imeAttached = false;
-              this.showIme(password);
+              this.showIme(password, reason);
             }
           });
         return;
@@ -1042,23 +1360,27 @@ struct Index {
           this.imePassword = undefined;
           this.lastImeCursor = '';
           const pending = this.pendingImePassword;
+          const pendingReason = this.pendingImeReason;
           this.pendingImePassword = undefined;
+          this.pendingImeReason = undefined;
           if (this.imeFocused) {
-            this.showIme(pending ?? password);
+            this.showIme(pending ?? password, pendingReason ?? reason);
           }
         }).catch((error: BusinessError): void => {
           this.imeAttachPending = false;
           const pending = this.pendingImePassword;
+          const pendingReason = this.pendingImeReason;
           this.pendingImePassword = undefined;
+          this.pendingImeReason = undefined;
           if (pending !== undefined) {
-            this.showIme(pending);
+            this.showIme(pending, pendingReason ?? reason);
           }
           hilog.error(0x0000, LOG_TAG, 'IME detach failed: %{public}d %{public}s',
             error.code, error.message);
         });
         return;
       }
-      this.attachIme(password, true);
+      this.attachIme(password, reason, true);
     } catch (error) {
       hilog.error(0x0000, LOG_TAG, 'IME setup failed: %{public}s',
         (error as BusinessError).message);
@@ -1066,10 +1388,12 @@ struct Index {
   }
 
   // Attach the controller for a field of this type and register the text
-  // callbacks once it succeeds. With `showKeyboard`, the touch reason asks the
-  // IME service to raise the soft keyboard even when a physical keyboard is
-  // attached (a 2in1 policy would otherwise suppress it).
-  private attachIme(password: boolean, showKeyboard: boolean): void {
+  // callbacks once it succeeds. `reason` is the focus event's input source;
+  // `showKeyboard` is true for a focus request and false for a silent reattach
+  // after the window regains focus. The input method decides whether a focus
+  // request raises the soft keyboard.
+  private attachIme(
+    password: boolean, reason: inputMethod.RequestKeyboardReason, showKeyboard: boolean): void {
     try {
       const controller = inputMethod.getController();
       const config: inputMethod.TextConfig = {
@@ -1083,9 +1407,7 @@ struct Index {
         },
       };
       this.imeAttachPending = true;
-      const attached: Promise<void> = showKeyboard
-        ? controller.attach(true, config, inputMethod.RequestKeyboardReason.TOUCH)
-        : controller.attach(false, config);
+      const attached: Promise<void> = controller.attach(showKeyboard, config, reason);
       attached.then((): void => {
         this.imeAttached = true;
         this.imeAttachPending = false;
@@ -1122,7 +1444,9 @@ struct Index {
         });
         hilog.info(0x0000, LOG_TAG, 'IME attached');
         const pending = this.pendingImePassword;
+        const pendingReason = this.pendingImeReason;
         this.pendingImePassword = undefined;
+        this.pendingImeReason = undefined;
         if (!this.imeFocused) {
           // The field lost focus while the attach was pending, when hideIme
           // had nothing to hide yet. An attached client takes input, so hide
@@ -1130,11 +1454,12 @@ struct Index {
           this.hideIme();
           return;
         }
-        // A request that came in meanwhile is served now: a new type needs a
-        // new attach, and a tap during a reattach without the keyboard
-        // still raises it.
-        if (pending !== undefined && (pending !== password || !showKeyboard)) {
-          this.showIme(pending);
+        // A request that came in meanwhile is served now: a new type or a new
+        // focus source needs another request, so the input method sees it, and
+        // so does any request during a reattach that asked for no keyboard.
+        if (pending !== undefined &&
+          (pending !== password || pendingReason !== reason || !showKeyboard)) {
+          this.showIme(pending, pendingReason ?? reason);
         }
       }).catch((error: BusinessError): void => {
         // A failed attach leaves the controller without its text listener,
@@ -1142,9 +1467,12 @@ struct Index {
         this.imeAttached = false;
         this.imeAttachPending = false;
         const pending = this.pendingImePassword;
+        const pendingReason = this.pendingImeReason;
         this.pendingImePassword = undefined;
-        if (pending !== undefined && (pending !== password || !showKeyboard)) {
-          this.showIme(pending);
+        this.pendingImeReason = undefined;
+        if (pending !== undefined &&
+          (pending !== password || pendingReason !== reason || !showKeyboard)) {
+          this.showIme(pending, pendingReason ?? reason);
         }
         hilog.error(0x0000, LOG_TAG, 'IME attach failed: %{public}d %{public}s',
           error.code, error.message);
@@ -1165,7 +1493,8 @@ struct Index {
     if (!this.imeFocused || this.imeAttachPending) {
       return;
     }
-    this.attachIme(this.imeRequestedPassword, false);
+    this.attachIme(
+      this.imeRequestedPassword, inputMethod.RequestKeyboardReason.NONE, false);
   }
 
   // Slint reports the caret rectangle while the field is focused. The system
@@ -1261,6 +1590,7 @@ struct Index {
     this.imeFocused = false;
     // A request still waiting on an attach is for a field that has left.
     this.pendingImePassword = undefined;
+    this.pendingImeReason = undefined;
     if (!this.imeAttached) {
       return;
     }
@@ -1506,46 +1836,51 @@ struct Index {
     }
   }
 
-  // Publish one new-mail notification. Rust sends raw sender/subject fields;
-  // fixed fallback text comes from resources so the notification follows the
-  // application language. Tapping it opens the app; the want carries the
-  // thread id for opening the thread once the app handles it.
-  private async notify(
-    sender: string, subject: string, threadId: number, messageId: number): Promise<void> {
+  // Publish one notification through the shared ArkTS publisher.
+  private async notify(json: string): Promise<void> {
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    await publishNotification(
+      context, context.abilityInfo.bundleName, context.abilityInfo.name, json);
+  }
+
+  private withdrawNotifications(idsJson: string): void {
+    withdrawNotifications(idsJson);
+  }
+
+  private setBadge(count: number): void {
+    setBadge(count);
+  }
+
+  // Start or stop the deferred task the host runs for new mail. The system
+  // decides the exact time; the request asks for a check about every twenty
+  // minutes, persisted across restarts, on any network.
+  private checksWanted(wanted: boolean): void {
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-      const manager = context.resourceManager;
-      const title = sender.trim().length > 0
-        ? sender
-        : manager.getStringSync($r('app.string.notification_new_mail').id);
-      const text = subject.trim().length > 0
-        ? subject
-        : manager.getStringSync($r('app.string.notification_no_subject').id);
-      const id = Math.abs(threadId > 0 ? threadId : messageId) % 2147483647;
-      const agent = await wantAgent.getWantAgent({
-        wants: [{
-          bundleName: context.abilityInfo.bundleName,
-          abilityName: context.abilityInfo.name,
-          parameters: { threadId: threadId },
-        }],
-        actionType: wantAgent.OperationType.START_ABILITY,
-        requestCode: id,
-      });
-      const request: notificationManager.NotificationRequest = {
-        id,
-        notificationSlotType: notificationManager.SlotType.SOCIAL_COMMUNICATION,
-        content: {
-          notificationContentType:
-            notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
-          normal: { title, text },
-        },
-        wantAgent: agent,
+      const work: workScheduler.WorkInfo = {
+        workId: 1001,
+        bundleName: context.abilityInfo.bundleName,
+        abilityName: 'WorkSchedulerAbility',
+        isPersisted: true,
+        isRepeat: true,
+        repeatCycleTime: 20 * 60 * 1000,
+        networkType: workScheduler.NetworkType.NETWORK_TYPE_ANY,
       };
-      await notificationManager.publish(request);
-      hilog.info(0x0000, LOG_TAG, 'notification published');
+      if (wanted) {
+        workScheduler.startWork(work);
+        hilog.info(0x0000, LOG_TAG, 'background check scheduled');
+      } else {
+        workScheduler.stopWork(work, true);
+        hilog.info(0x0000, LOG_TAG, 'background check stopped');
+      }
     } catch (error) {
-      hilog.error(0x0000, LOG_TAG, 'notification failed: %{public}s',
-        (error as BusinessError).message);
+      const failure = error as BusinessError;
+      if (failure.message.includes('already added')) {
+        hilog.info(0x0000, LOG_TAG, 'background check already scheduled');
+      } else {
+        hilog.error(0x0000, LOG_TAG, 'background check scheduling failed: %{public}s',
+          failure.message);
+      }
     }
   }
 
@@ -1577,11 +1912,12 @@ struct Index {
     return raw;
   }
 
-  // Check the picked documents' sizes before anything is copied: their total
-  // against `maxBytes`, and against the free space, which a copy never takes
-  // below the reserve.
+  // Check the picked documents' reported sizes before anything is copied:
+  // their total against `maxBytes`, and against the free space, which a copy
+  // never takes below the reserve. Returns the most the actual copy may take,
+  // since a provider can report less than it streams.
   private async checkSpace(
-    context: common.UIAbilityContext, uris: string[], maxBytes: number): Promise<void> {
+    context: common.UIAbilityContext, uris: string[], maxBytes: number): Promise<number> {
     let total = 0;
     for (const uri of uris) {
       const file = await fileIo.open(uri, fileIo.OpenMode.READ_ONLY);
@@ -1594,12 +1930,15 @@ struct Index {
     if (total > maxBytes) {
       throw new Error('File exceeds the transfer limit.');
     }
-    if (total + FREE_SPACE_RESERVE > await statfs.getFreeSize(context.cacheDir)) {
+    const free = await statfs.getFreeSize(context.cacheDir);
+    if (total + FREE_SPACE_RESERVE > free) {
       throw new Error('There is not enough free space on this device.');
     }
+    return Math.min(maxBytes, Math.max(0, free - FREE_SPACE_RESERVE));
   }
 
-  private async stageCopy(context: common.UIAbilityContext, uri: string): Promise<StagedFile> {
+  private async stageCopy(
+    context: common.UIAbilityContext, uri: string, maxBytes: number): Promise<StagedFile> {
     const directory = `${context.cacheDir}/imports`;
     try {
       await fileIo.mkdir(directory, true);
@@ -1623,16 +1962,16 @@ struct Index {
         ? raw.substring(dot).replace(/[^A-Za-z0-9.]/g, '').substring(0, 12)
         : '';
       const destination = `${directory}/import-${util.generateRandomUUID(true)}${extension}`;
-      const target = await fileIo.open(
-        destination,
-        fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC,
-      );
       try {
-        await fileIo.copyFile(source.fd, target.fd);
-      } finally {
-        await fileIo.close(target);
+        const size = await copyFileBounded(source.fd, destination, maxBytes);
+        return { path: destination, name: raw, size };
+      } catch (error) {
+        await fileIo.unlink(destination).catch((unlinkError: BusinessError): void => {
+          hilog.info(0x0000, LOG_TAG, 'could not remove partial import: %{public}s',
+            unlinkError.message ?? String(unlinkError));
+        });
+        throw new Error((error as BusinessError).message ?? String(error));
       }
-      return { path: destination, name: raw };
     } finally {
       await fileIo.close(source);
     }

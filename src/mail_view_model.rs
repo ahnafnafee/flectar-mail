@@ -37,14 +37,17 @@ pub(super) fn refresh_from_source(
 /// view (e.g. messages the user just archived/spammed/trashed) — the only
 /// staleness this function actively corrects in that tail. Pass an empty
 /// slice when the refresh does not follow a message-moving action.
+///
+/// Returns the list, whether it kept a tail, and the loaded rows the
+/// refreshed ones replaced.
 fn merge_refreshed_mail_head(
-    current: Vec<MailMessage>,
+    mut current: Vec<MailMessage>,
     refreshed: Vec<MailMessage>,
     next_cursor: Option<MailCursor>,
     drop_ids: &[i32],
-) -> (Vec<MailMessage>, bool) {
+) -> (Vec<MailMessage>, bool, Vec<MailMessage>) {
     if next_cursor.is_none() {
-        return (refreshed, false);
+        return (refreshed, false, current);
     }
 
     // The loaded rows after the last refreshed row come next in the
@@ -58,8 +61,9 @@ fn merge_refreshed_mail_head(
         .and_then(|last| current.iter().position(|old| old.id == last.id))
         .map(|index| index + 1)
     else {
-        return (refreshed, false);
+        return (refreshed, false, current);
     };
+    let tail = current.split_off(tail_start);
     let refreshed_len = refreshed.len();
     let mut merged = refreshed;
     let mut known = merged
@@ -67,14 +71,12 @@ fn merge_refreshed_mail_head(
         .map(|message| message.id)
         .collect::<HashSet<_>>();
     merged.extend(
-        current
-            .into_iter()
-            .skip(tail_start)
+        tail.into_iter()
             .filter(|message| known.insert(message.id))
             .filter(|message| !drop_ids.contains(&message.id)),
     );
     let retained_tail = merged.len() > refreshed_len;
-    (merged, retained_tail)
+    (merged, retained_tail, current)
 }
 
 pub(super) fn carry_selected_detail(
@@ -100,6 +102,8 @@ pub(super) fn carry_selected_detail(
     summary.to = std::mem::take(&mut selected_detail.to);
     summary.to_people = std::mem::take(&mut selected_detail.to_people);
     summary.cc_people = std::mem::take(&mut selected_detail.cc_people);
+    summary.reply_to_people = std::mem::take(&mut selected_detail.reply_to_people);
+    summary.reply_to_line = selected_detail.reply_to_line.take();
     summary.attachments = std::mem::take(&mut selected_detail.attachments);
     summary.body_pending = false;
 }
@@ -124,6 +128,15 @@ pub(super) fn apply_background_mail_page(
         }
         return;
     }
+    if left_out_unasked(&state.borrow(), &page, acted_on_ids) {
+        if let Err(error) = mail_work::refresh(app, state, runtime, true, acted_on_ids) {
+            app.set_render_status(UiMessage::detail(
+                "Background mail refresh failed: {}",
+                error,
+            ));
+        }
+        return;
+    }
     let mail::MailPage {
         mut messages,
         labels,
@@ -131,8 +144,10 @@ pub(super) fn apply_background_mail_page(
         next_cursor,
         order,
         start,
+        open_row,
         ..
     } = page;
+    let end_out_of_sight = end_out_of_sight(app);
     let selection_removed = {
         let mut state = state.borrow_mut();
         state.labels = labels;
@@ -145,6 +160,8 @@ pub(super) fn apply_background_mail_page(
             open_conversation(&state),
         )
         .into_iter()
+        // A row listed on its own has no neighbor to move on to.
+        .filter(|message| !message.detached)
         .map(|message| message.id)
         .collect::<Vec<_>>();
         carry_selected_detail(&mut old_messages, &mut messages, state.selected_id);
@@ -152,12 +169,16 @@ pub(super) fn apply_background_mail_page(
         let old_counts = state
             .mailboxes
             .iter()
-            .filter_map(|mailbox| Some((mailbox.scope?, mailbox.count)))
+            .filter_map(|mailbox| {
+                Some((mailbox.scope?, (mailbox.count, mailbox.spam_trash_overlap)))
+            })
             .collect::<HashMap<_, _>>();
         let mut mailboxes = mailboxes;
         for mailbox in &mut mailboxes {
-            if let Some(count) = mailbox.scope.and_then(|scope| old_counts.get(&scope)) {
-                mailbox.count = *count;
+            if let Some(&(count, overlap)) = mailbox.scope.and_then(|scope| old_counts.get(&scope))
+            {
+                mailbox.count = count;
+                mailbox.spam_trash_overlap = overlap;
             }
         }
 
@@ -169,15 +190,65 @@ pub(super) fn apply_background_mail_page(
             state.list_order = order;
             state.window_start = start;
         }
-        let (merged, retained_tail) =
+        // The refresh goes on from the rows before a row listed on its own.
+        let apart = old_messages.pop_if(|row| row.detached);
+        let (had, read) = (old_messages.len(), messages.len());
+        let (mut merged, retained_tail, replaced) =
             merge_refreshed_mail_head(old_messages, messages, next_cursor, acted_on_ids);
-        state.messages = merged;
-        state.mailboxes = mailboxes;
-        state.next_cursor = if retained_tail {
+        let mut next = if retained_tail {
             old_next_cursor
         } else {
             next_cursor
         };
+        // A list at its top is as long as the user scrolled it. The rows
+        // that new mail pushed past its end leave it, and load again when
+        // the list is scrolled there. Only a mailbox's rows tell where their
+        // list goes on, so a search keeps them.
+        let kept = kept_conversation(&state);
+        if retained_tail
+            && end_out_of_sight
+            && matches!(
+                next_cursor,
+                Some(MailCursor::Thread(_) | MailCursor::Message(_))
+            )
+            && let Some(stay) = rows_that_stay(&merged, had.max(read), kept, &state)
+        {
+            let past = merged.split_off(stay);
+            next = merged.last().map(mail::cursor_of);
+            // The reader's conversation stays, listed on its own.
+            if let Some(mut row) = past.into_iter().find(|row| Some(row.id) == kept) {
+                row.detached = true;
+                merged.push(row);
+            }
+        }
+        state.messages = merged;
+        state.mailboxes = mailboxes;
+        state.next_cursor = next;
+        // Mail that arrives pushes the reader's conversation down the list,
+        // further than a refresh reads when there is much of it. Its row is
+        // then missing from these rows without having left the list, which
+        // the store tells apart: the row stays, listed on its own after rows
+        // that load as the list is scrolled.
+        let pushed_down = kept_conversation(&state).filter(|id| {
+            next_cursor.is_some()
+                && !acted_on_ids.contains(id)
+                && !state.messages.iter().any(|row| row.id == *id)
+        });
+        if let Some(id) = pushed_down
+            && let Some(mut row) = open_row
+                .filter(|found| found.id == id)
+                .and_then(|found| found.row)
+        {
+            if let Some(mut old) = apart.into_iter().chain(replaced).find(|row| row.id == id) {
+                carry_selected_detail(
+                    std::slice::from_mut(&mut old),
+                    std::slice::from_mut(&mut row),
+                    Some(id),
+                );
+            }
+            row.detached = true;
+            state.messages.push(row);
+        }
         // Check against `rendered_id` (what the reading pane actually shows),
         // not `selected_id`: callers are free to clear or redirect the latter
         // before refreshing, and doing so must not be able to make this look
@@ -229,9 +300,61 @@ pub(super) fn apply_background_mail_page(
     app.set_mail_list_revision(app.get_mail_list_revision().wrapping_add(1));
 }
 
-/// Rows to read instead when a refresh shares no row with the list while the
-/// reader shows one of them: new mail filled the refresh and pushed the open
-/// conversation below it. Each read is twice as long, up to one store read.
+/// Whether the rows that new mail pushes past the list's end leave it
+/// unseen. The list shows its first rows, where new ones show at once and
+/// move the others down, and its last rows are further below than where it
+/// asks for more. A list scrolled further keeps the rows it shows in place,
+/// wherever they end up, and a position still being restored counts as where
+/// the list is.
+fn end_out_of_sight(app: &AppWindow) -> bool {
+    let ui = app.global::<TabsUi>();
+    let restoring = ui.get_list_restore();
+    let offset = if restoring >= 0.0 {
+        restoring
+    } else {
+        ui.get_list_offset()
+    };
+    offset < 1.0 && !ui.get_list_near_end()
+}
+
+/// How many of `rows` stay when a refresh left the list longer than `had`,
+/// the rows it had or the rows the refresh read: those, and the rows down to
+/// the reader's conversation, `kept`, while one refresh still reads that far.
+/// None when all of them stay: the list is no longer, or a row past that is
+/// checked.
+fn rows_that_stay(
+    rows: &[MailMessage],
+    had: usize,
+    kept: Option<i32>,
+    state: &InboxState,
+) -> Option<usize> {
+    let most = usize::try_from(mail_work::refresh_limit(usize::MAX, &state.query)).ok()?;
+    let reader = kept
+        .and_then(|id| rows.iter().position(|row| row.id == id))
+        .filter(|at| *at < most)
+        .map_or(0, |at| at + 1);
+    let stay = had.max(reader);
+    (stay < rows.len()
+        && !rows[stay..]
+            .iter()
+            .any(|row| state.checked_ids.contains(&row.id)))
+    .then_some(stay)
+}
+
+/// Whether `page` leaves the conversation the list keeps out of its rows
+/// without having looked for it. Its refresh began for another conversation,
+/// or for none, so it cannot tell a conversation that left the list from one
+/// that mail pushed down it. The list waits for a refresh that looks.
+fn left_out_unasked(state: &InboxState, page: &mail::MailPage, acted_on_ids: &[i32]) -> bool {
+    kept_conversation(state).is_some_and(|id| {
+        page.next_cursor.is_some()
+            && !acted_on_ids.contains(&id)
+            && page.open_row.as_ref().is_none_or(|found| found.id != id)
+            && !page.messages.iter().any(|row| row.id == id)
+            && state.messages.iter().any(|row| row.id == id)
+    })
+}
+
 /// Offer the rows before a list opened further down.
 fn add_earlier_row(entries: &mut Vec<MailListEntry>, window_start: Option<MailCursor>) {
     if window_start.is_some() {
@@ -251,8 +374,12 @@ fn add_server_only_note(entries: &mut Vec<MailListEntry>, count: u32, order: Lis
     }
 }
 
+/// Rows to read instead when a refresh shares no row with the list while the
+/// reader shows one of them: new mail filled the refresh and pushed the open
+/// conversation below it. Each read is twice as long, up to one store read;
+/// a conversation further down than that stays listed on its own.
 fn deeper_refresh(state: &InboxState, page: &mail::MailPage) -> Option<usize> {
-    let open = state.rendered_id?;
+    let open = kept_conversation(state)?;
     let read = page.messages.len();
     let most = usize::try_from(mail_work::refresh_limit(usize::MAX, &state.query)).ok()?;
     let loaded = state
@@ -280,13 +407,23 @@ pub(super) fn prepend_mail_page(
     }
     {
         let mut state = state.borrow_mut();
+        let mut rows = page.messages;
+        // These rows may bring a row listed on its own: then it is in its
+        // place, with the body the reader shows.
+        if let Some(mut apart) = state.messages.pop_if(|row| row.detached) {
+            if rows.iter().any(|loaded| loaded.id == apart.id) {
+                let id = apart.id;
+                carry_selected_detail(std::slice::from_mut(&mut apart), &mut rows, Some(id));
+            } else {
+                state.messages.push(apart);
+            }
+        }
         let known = state
             .messages
             .iter()
             .map(|message| message.id)
             .collect::<HashSet<_>>();
-        let mut messages = page
-            .messages
+        let mut messages = rows
             .into_iter()
             .filter(|message| !known.contains(&message.id))
             .collect::<Vec<_>>();
@@ -320,16 +457,29 @@ pub(super) fn append_mail_page(
     }
 
     let mut state_mut = state.borrow_mut();
+    let mut rows = page.messages;
+    // These rows come before a row listed on its own, or bring it: then it
+    // is in its place, with the body the reader shows.
+    let mut apart = state_mut.messages.pop_if(|row| row.detached);
+    if let Some(row) = apart.as_mut()
+        && rows.iter().any(|loaded| loaded.id == row.id)
+    {
+        let id = row.id;
+        carry_selected_detail(std::slice::from_mut(row), &mut rows, Some(id));
+        apart = None;
+    }
+    // A list that ends without that row gets a refresh, which looks for it.
+    let ended_without = apart.is_some() && page.next_cursor.is_none();
     let mut known_ids = state_mut
         .messages
         .iter()
         .map(|message| message.id)
         .collect::<HashSet<_>>();
     state_mut.messages.extend(
-        page.messages
-            .into_iter()
+        rows.into_iter()
             .filter(|message| known_ids.insert(message.id)),
     );
+    state_mut.messages.extend(apart);
     state_mut.labels = page.labels;
     state_mut.next_cursor = page.next_cursor;
     drop(state_mut);
@@ -341,6 +491,9 @@ pub(super) fn append_mail_page(
     refresh_rows_only(app, state, runtime);
     refresh_list_metadata(app, state);
     app.set_mail_list_revision(app.get_mail_list_revision().wrapping_add(1));
+    if ended_without {
+        mail_work::refresh(app, state, runtime, true, &[])?;
+    }
     Ok(())
 }
 
@@ -356,7 +509,11 @@ pub(super) fn select_message(
             return Ok(());
         };
         if state.query.trim().is_empty() && app.get_group_mail_by_date() {
-            state.mail_groups.reveal(&mail_group_key(date_ms, Local::now()));
+            state.mail_groups.reveal(&mail_group_key(
+                date_ms,
+                Local::now(),
+                date_format::current().first_weekday(),
+            ));
         }
         // A restored tab's open message belongs to its own conversation.
         if state
@@ -368,7 +525,31 @@ pub(super) fn select_message(
         state.selected_id = Some(id);
         state.preview_closed = false;
     }
-    render_current(app, state, runtime)
+    let result = render_current(app, state, runtime);
+    prefetch_neighbours(app, state, runtime);
+    result
+}
+
+/// Reads ahead the stored conversations of the rows above and below the
+/// selected one, for `select_message` to open at once.
+pub(super) fn prefetch_neighbours(
+    app: &AppWindow,
+    state: &Rc<RefCell<InboxState>>,
+    runtime: &tokio::runtime::Handle,
+) {
+    let ids = [app.get_next_email_id(), app.get_previous_email_id()];
+    let Ok(state) = state.try_borrow() else {
+        return;
+    };
+    let Some(core) = state.core.as_ref() else {
+        return;
+    };
+    let rows = ids
+        .iter()
+        .filter(|id| **id >= 0)
+        .filter_map(|id| state.messages.iter().find(|row| row.id == *id).cloned())
+        .collect::<Vec<_>>();
+    crate::body_prefetch::load(core, runtime, rows);
 }
 
 /// The next surviving row below `removed_id` in the previous list order, or
@@ -395,6 +576,10 @@ fn adjacent_message_ids<M: std::borrow::Borrow<MailMessage>>(
     else {
         return (-1, -1);
     };
+    // The rows next to a row listed on its own are not loaded.
+    if std::borrow::Borrow::borrow(&messages[selected_index]).detached {
+        return (-1, -1);
+    }
     let previous_id = selected_index
         .checked_sub(1)
         .and_then(|index| messages.get(index))
@@ -413,6 +598,10 @@ pub(super) fn render_current(
     runtime: &tokio::runtime::Handle,
 ) -> Result<(), String> {
     if app.get_active_view() != "mail" {
+        crate::body_prefetch::clear();
+        next_reader_generation();
+        NEW_MESSAGE_WAITING.set(false);
+        RELOAD_WAITING.set(false);
         let mut state = state.borrow_mut();
         state.email_renderer.borrow_mut().clear();
         release_unselected_bodies(&mut state.messages, None);
@@ -428,6 +617,7 @@ pub(super) fn render_current(
     // Keep list rows lightweight. SQLite already owns the durable body cache.
     {
         let mut state = state.borrow_mut();
+        release_detached_row(&mut state);
         if state.using_core {
             let selected = state.selected_id.filter(|_| !state.preview_closed);
             release_unselected_bodies(&mut state.messages, selected);
@@ -501,23 +691,36 @@ pub(super) fn render_current(
         let selection_changed = state.rendered_id != selected_id;
         state.selected_id = selected_id;
         state.rendered_id = selected_id;
-        state.checked_ids.retain(|id| visible_ids.contains(id));
+        state.checked_ids = state.checked_rows(&visible_ids);
         (selection_changed, state.checked_ids.clone())
     };
+    let mut opened_from_cache = false;
     if selection_changed {
         let mut state = state.borrow_mut();
         state.remote_images_override_id = None;
         state.conversation_owner_id = None;
         state.conversation_messages.clear();
         state.conversation_selected_index = 0;
-        state.conversation_rows.set_vec(Vec::new());
         state.kept.clear();
-        drop(state);
-        // "View plain text" is a message action, not a global display mode.
-        app.global::<ReaderUi>().set_text_mode(false);
-        app.global::<ReaderUi>().set_source_mode(false);
-        crate::message_source::hide(&ReaderRef::main(app));
-        app.global::<ReaderUi>().set_rendering_info_open(false);
+        // A conversation read ahead opens with its body now
+        // instead of a frame after the snippet. It is loaded again when it
+        // shows, as an uncached row would be, in case it changed.
+        if let Some(id) = selected_id
+            && state.restore_thread_message.is_none()
+            && let Some(row) = state.messages.iter().find(|row| row.id == id).cloned()
+            && let Some(conversation) = crate::body_prefetch::take(&row)
+            && !conversation.messages.is_empty()
+        {
+            let any_body_pending =
+                conversation.messages.iter().any(|message| message.body_pending);
+            state.conversation_selected_index = conversation.messages.len() - 1;
+            state.conversation_messages = conversation.messages;
+            state.conversation_owner_id = Some(id);
+            if let Some(row) = state.messages.iter_mut().find(|row| row.id == id) {
+                row.body_pending = any_body_pending;
+            }
+            opened_from_cache = true;
+        }
     }
 
     let (
@@ -557,6 +760,7 @@ pub(super) fn render_current(
             query.trim().is_empty() && app.get_group_mail_by_date(),
             state.list_order,
             Local::now(),
+            date_format::current().first_weekday(),
         );
         add_server_only_note(
             &mut list_projection,
@@ -593,11 +797,13 @@ pub(super) fn render_current(
         same_mail_list_entry,
     );
     server_search::show(app, &state.borrow());
-    app.set_mail_selection_count(checked_ids.len() as i32);
+    crate::whole_list::show(app, state, visible_ids.len());
     refresh_sidebar(state);
     saved_searches::show(app, &state.borrow());
     let title = list_title(&state.borrow());
     show_list_title(app, &title);
+    show_open_folder_refusal(app, &state.borrow());
+    app.set_mail_spans_accounts(state.borrow().view_spans_accounts());
     app.set_trash_view(is_trash_scope(scope));
     app.global::<SnoozeUi>().set_view(scope == Scope::Snoozed);
     app.set_mail_oldest_first(state.borrow().list_order == ListOrder::OldestFirst);
@@ -613,17 +819,6 @@ pub(super) fn render_current(
         visible_count < total_count
     });
     app.set_has_selected(selected_email.is_some());
-    app.global::<ReaderUi>()
-        .set_selected_account_uses_labels(selected_email.as_ref().is_some_and(|email| {
-            state.borrow().connected_accounts.iter().any(|account| {
-                account.id == email.account_id && account.mail_protocol == MailProtocol::Gmail
-            })
-        }));
-    app.global::<LocalMailUi>()
-        .set_selected(selected_email.as_ref().is_some_and(|email| {
-            state.borrow().local_mail.map(|local| local.account_id) == Some(email.account_id)
-        }));
-    apply_label_rows(&ReaderRef::main(app), &labels, selected_email.as_ref());
     app.set_previous_email_id(previous_email_id);
     app.set_next_email_id(next_email_id);
     state.borrow().queue_warm_start_update();
@@ -633,124 +828,65 @@ pub(super) fn render_current(
     crate::reader_window::list_changed();
 
     if let Some(email) = selected_email {
-        let email_id = email.id;
-        let thread_subject = email.subject.clone();
-        // Messages kept open follow the conversation's active message (#435).
-        {
-            let mut state = state.borrow_mut();
-            let state = &mut *state;
-            let active = (state.conversation_owner_id == Some(email_id))
-                .then(|| {
-                    state
-                        .conversation_messages
-                        .get(state.conversation_selected_index)
-                })
-                .flatten()
-                .map(|message| message.id);
-            match active {
-                Some(active) => kept_messages::reconcile(app, state, active),
-                None => state.kept.clear(),
+        // A newly selected message waits for the frame that shows the list's
+        // new highlight, so the highlight answers the key press at once
+        // (#1066). The reader keeps the previous message, header and body,
+        // until then, and both change in the same frame. A newer render
+        // drops the wait, so messages passed on the way are never shown.
+        let generation = next_reader_generation();
+        // A conversation opened from what was read ahead is loaded again once
+        // it shows, also when another render comes while it waits.
+        let reload_waiting = RELOAD_WAITING.take();
+        let reload = opened_from_cache || (!selection_changed && reload_waiting);
+        // A render that comes while a new message waits still shows a new
+        // message.
+        let selection_changed = selection_changed || NEW_MESSAGE_WAITING.take();
+        let show = {
+            let app = app.as_weak();
+            let state = Rc::clone(state);
+            move || {
+                if READER_GENERATION.get() != generation {
+                    return Ok(());
+                }
+                NEW_MESSAGE_WAITING.set(false);
+                RELOAD_WAITING.set(false);
+                let Some(app) = app.upgrade() else {
+                    return Ok(());
+                };
+                show_selected(
+                    &app,
+                    &state,
+                    email,
+                    selection_changed,
+                    reload,
+                    &favicon_icons,
+                    &email_renderer,
+                    use_wgpu,
+                    using_core,
+                )
             }
-        }
-        let (mut display_email, conversation_ready, conversation_selected_index, sent_here) = {
-            let state = state.borrow();
-            let conversation_ready = state.conversation_owner_id == Some(email_id)
-                && !state.conversation_messages.is_empty();
-            // A reply reminder waits on mail the user sent in the
-            // conversation.
-            let sent_here = if conversation_ready {
-                state
-                    .conversation_messages
-                    .iter()
-                    .any(|message| message.is_outgoing)
-            } else {
-                email.is_outgoing || email.has_replied
-            };
-            let display_email = conversation_ready
-                .then(|| {
-                    state
-                        .conversation_messages
-                        .get(state.conversation_selected_index)
-                        .cloned()
-                })
-                .flatten()
-                .unwrap_or(email);
-            if conversation_ready {
-                let viewport_width = email_viewport_size(&ReaderRef::main(app)).0 as f32;
-                let kept = kept_messages::rows(&state, viewport_width);
-                reconcile_model_rows_by(
-                    &state.conversation_rows,
-                    make_thread_rows(
-                        &state.conversation_messages,
-                        state.conversation_selected_index,
-                        &favicon_icons,
-                        &kept,
-                    ),
-                    |row| row.index,
-                    PartialEq::eq,
-                );
-            }
-            app.global::<OpenMessages>()
-                .set_count(i32::try_from(state.kept.open.count()).unwrap_or(i32::MAX));
-            (
-                display_email,
-                conversation_ready,
-                state.conversation_selected_index,
-                sent_here,
-            )
         };
-        if conversation_ready {
-            display_email.subject = thread_subject;
-        }
-        app.global::<ReaderUi>()
-            .set_selected_thread_index(if conversation_ready {
-                i32::try_from(conversation_selected_index).unwrap_or(i32::MAX)
-            } else {
-                0
+        if selection_changed && crate::next_frame::is_reported() {
+            NEW_MESSAGE_WAITING.set(true);
+            RELOAD_WAITING.set(reload);
+            crate::next_frame::after_next_frame(move || {
+                if let Err(error) = show() {
+                    eprintln!("message: {error}");
+                }
             });
-        if (using_core || display_email.body_pending)
-            && (!conversation_ready || display_email.html.is_none())
-        {
-            app.global::<EmailReader>()
-                .invoke_ensure_body(if conversation_ready {
-                    display_email.id
-                } else {
-                    email_id
-                });
+            return Ok(());
         }
-        apply_selected_favicon(
-            &ReaderRef::main(app),
-            favicon_icons.get(&display_email.domain),
-        );
-        let reminder = app.global::<ReminderUi>();
-        reminder.set_open_remind_time(
-            display_email
-                .reply_reminder_at
-                .map(|at| upcoming_time(at, &Local::now()))
-                .unwrap_or_default()
-                .into(),
-        );
-        reminder.set_open_due(display_email.reply_reminder_due);
-        reminder.set_can_remind(sent_here);
-        let allow_remote_images = {
-            let state = state.borrow();
-            state.remote_images_override_id == Some(display_email.id)
-                || allows_automatic_remote_images(app, &state, state.scope, &display_email)
-        };
-        let applied = apply_email(
-            &ReaderRef::main(app),
-            display_email,
-            &email_renderer,
-            use_wgpu,
-            allow_remote_images,
-        );
-        // Messages kept open show their messages as they are now.
-        let mut state = state.borrow_mut();
-        if kept_messages::paint(app, &mut state) {
-            refresh_thread_rows(app, &state);
-        }
-        applied
+        show()
     } else {
+        crate::body_prefetch::clear();
+        next_reader_generation();
+        NEW_MESSAGE_WAITING.set(false);
+        RELOAD_WAITING.set(false);
+        clear_selection_modes(app, &state.borrow());
+        {
+            let state = state.borrow();
+            show_selected_labels(app, &state, &state.labels, None);
+        }
         app.global::<EmailReader>().invoke_ensure_body(-1);
         email_renderer.borrow_mut().clear();
         state.borrow_mut().kept.clear();
@@ -793,6 +929,7 @@ pub(super) fn render_current(
         app.global::<ReaderUi>().set_selected_source("".into());
         app.global::<ReaderUi>().set_selected_text("".into());
         app.global::<ReaderUi>().set_has_selection(false);
+        app.global::<RemoteImages>().set_choosing(false);
         app.global::<ReaderUi>().set_remote_images_blocked(false);
         state.borrow().conversation_rows.set_vec(Vec::new());
         app.global::<ReaderUi>().set_selected_thread_index(0);
@@ -801,6 +938,199 @@ pub(super) fn render_current(
         ));
         Ok(())
     }
+}
+
+thread_local! {
+    /// Counts the main reader's updates, so a newly selected message waiting
+    /// for the next frame is dropped once a newer update came.
+    static READER_GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Whether a newly selected message waits for the next frame.
+    static NEW_MESSAGE_WAITING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether the message waiting for the next frame opened from what was
+    /// read ahead, so it's loaded again once it shows.
+    static RELOAD_WAITING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn next_reader_generation() -> u64 {
+    let generation = READER_GENERATION.get().wrapping_add(1);
+    READER_GENERATION.set(generation);
+    generation
+}
+
+/// What the reader drops when another message is selected.
+fn clear_selection_modes(app: &AppWindow, state: &InboxState) {
+    state.conversation_rows.set_vec(Vec::new());
+    // "View plain text" is a message action, not a global display mode.
+    app.global::<ReaderUi>().set_text_mode(false);
+    app.global::<ReaderUi>().set_source_mode(false);
+    crate::message_source::hide(&ReaderRef::main(app));
+    app.global::<ReaderUi>().set_rendering_info_open(false);
+}
+
+/// Shows the selected message's label chips, and the label tool and local
+/// mail buttons that go with its account, in the main reader.
+fn show_selected_labels(
+    app: &AppWindow,
+    state: &InboxState,
+    labels: &[flectar_mail_core::models::Label],
+    selected: Option<&MailMessage>,
+) {
+    app.global::<ReaderUi>()
+        .set_selected_account_uses_labels(selected.is_some_and(|email| {
+            state.connected_accounts.iter().any(|account| {
+                account.id == email.account_id && account.mail_protocol == MailProtocol::Gmail
+            })
+        }));
+    app.global::<LocalMailUi>()
+        .set_selected(selected.is_some_and(|email| {
+            state.local_mail.map(|local| local.account_id) == Some(email.account_id)
+        }));
+    apply_label_rows(&ReaderRef::main(app), labels, selected, &state.label_search);
+}
+
+/// Shows the selected message in the main reader.
+#[allow(clippy::too_many_arguments)]
+fn show_selected(
+    app: &AppWindow,
+    state: &Rc<RefCell<InboxState>>,
+    email: MailMessage,
+    selection_changed: bool,
+    reload: bool,
+    favicon_icons: &HashMap<String, FaviconImages>,
+    email_renderer: &Rc<RefCell<GpuEmailRenderer>>,
+    use_wgpu: bool,
+    using_core: bool,
+) -> Result<(), String> {
+    if selection_changed {
+        clear_selection_modes(app, &state.borrow());
+    }
+    {
+        // The row as it is now, as its labels may have changed while it
+        // waited for the frame.
+        let state = state.borrow();
+        let row = state.messages.iter().find(|row| row.id == email.id);
+        show_selected_labels(app, &state, &state.labels, Some(row.unwrap_or(&email)));
+    }
+    let email_id = email.id;
+    let thread_subject = email.subject.clone();
+    // Messages kept open follow the conversation's active message (#435).
+    {
+        let mut state = state.borrow_mut();
+        let state = &mut *state;
+        let active = (state.conversation_owner_id == Some(email_id))
+            .then(|| {
+                state
+                    .conversation_messages
+                    .get(state.conversation_selected_index)
+            })
+            .flatten()
+            .map(|message| message.id);
+        match active {
+            Some(active) => kept_messages::reconcile(app, state, active),
+            None => state.kept.clear(),
+        }
+    }
+    let (mut display_email, conversation_ready, conversation_selected_index, sent_here) = {
+        let state = state.borrow();
+        let conversation_ready = state.conversation_owner_id == Some(email_id)
+            && !state.conversation_messages.is_empty();
+        // A reply reminder waits on mail the user sent in the
+        // conversation.
+        let sent_here = if conversation_ready {
+            state
+                .conversation_messages
+                .iter()
+                .any(|message| message.is_outgoing)
+        } else {
+            email.is_outgoing || email.has_replied
+        };
+        let display_email = conversation_ready
+            .then(|| {
+                state
+                    .conversation_messages
+                    .get(state.conversation_selected_index)
+                    .cloned()
+            })
+            .flatten()
+            .unwrap_or(email);
+        if conversation_ready {
+            let viewport_width = email_viewport_size(&ReaderRef::main(app)).0 as f32;
+            let kept = kept_messages::rows(&state, viewport_width);
+            reconcile_model_rows_by(
+                &state.conversation_rows,
+                make_thread_rows(
+                    &state.conversation_messages,
+                    state.conversation_selected_index,
+                    favicon_icons,
+                    &kept,
+                ),
+                |row| row.index,
+                PartialEq::eq,
+            );
+        }
+        app.global::<OpenMessages>()
+            .set_count(i32::try_from(state.kept.open.count()).unwrap_or(i32::MAX));
+        (
+            display_email,
+            conversation_ready,
+            state.conversation_selected_index,
+            sent_here,
+        )
+    };
+    if conversation_ready {
+        display_email.subject = thread_subject;
+    }
+    app.global::<ReaderUi>()
+        .set_selected_thread_index(if conversation_ready {
+            i32::try_from(conversation_selected_index).unwrap_or(i32::MAX)
+        } else {
+            0
+        });
+    if reload
+        || (using_core || display_email.body_pending)
+            && (!conversation_ready || display_email.html.is_none())
+    {
+        app.global::<EmailReader>()
+            .invoke_ensure_body(if conversation_ready {
+                display_email.id
+            } else {
+                email_id
+            });
+    }
+    apply_selected_favicon(
+        &ReaderRef::main(app),
+        favicon_icons.get(&display_email.domain),
+    );
+    let reminder = app.global::<ReminderUi>();
+    reminder.set_open_remind_time(
+        display_email
+            .reply_reminder_at
+            .map(|at| upcoming_time(at, &Local::now()))
+            .unwrap_or_default()
+            .into(),
+    );
+    reminder.set_open_due(display_email.reply_reminder_due);
+    reminder.set_can_remind(sent_here);
+    let allow_remote_images = {
+        let state = state.borrow();
+        state.allow_remote_images(
+            &display_email,
+            state.kept.open.images_loaded(display_email.id),
+        )
+    };
+    let applied = apply_email(
+        &ReaderRef::main(app),
+        display_email,
+        email_renderer,
+        use_wgpu,
+        allow_remote_images,
+    );
+    // Messages kept open show their messages as they are now.
+    let mut state = state.borrow_mut();
+    if kept_messages::paint(app, &mut state) {
+        refresh_thread_rows(app, &state);
+    }
+    applied
 }
 
 pub(super) fn select_thread_message(
@@ -857,7 +1187,8 @@ pub(super) fn make_thread_rows(
                 to: message.to.clone().into(),
                 unread: message.unread,
                 outgoing: message.is_outgoing,
-                body_pending: message.body_pending,
+                // A body that couldn't be downloaded shows its preview.
+                body_pending: message.body_pending && message.body_failure.is_empty(),
                 selected: index == selected_index,
                 open: kept.layout.open,
                 body_aspect: kept.layout.body_aspect,
@@ -891,12 +1222,15 @@ pub(super) fn refresh_thread_rows(app: &AppWindow, state: &InboxState) {
         .set_count(i32::try_from(state.kept.open.count()).unwrap_or(i32::MAX));
 }
 
+/// Show a reader the labels of `selected` and the ones its label picker
+/// lists, which are those that match `search`, what the picker searches for.
 pub(super) fn apply_label_rows(
     host: &ReaderRef,
     labels: &[flectar_mail_core::models::Label],
     selected: Option<&MailMessage>,
+    search: &str,
 ) {
-    let picker_rows = make_label_rows(labels, selected, "");
+    let picker_rows = make_label_rows(labels, selected, search);
     let chip_rows = selected
         .map(|message| applied_label_rows(labels, &message.labels))
         .unwrap_or_default();
@@ -905,8 +1239,42 @@ pub(super) fn apply_label_rows(
     // The header strip must only receive rendered chips. Supplying the whole
     // picker catalog and hiding unapplied entries left layout-sized gaps
     // before labels such as "Social".
-    ui.set_mail_labels(ModelRc::new(VecModel::from(chip_rows)));
-    ui.set_mail_label_results(ModelRc::new(VecModel::from(picker_rows)));
+    show_label_rows(ui.get_mail_labels(), chip_rows, |rows| {
+        ui.set_mail_labels(rows)
+    });
+    show_label_rows(ui.get_mail_label_results(), picker_rows, |rows| {
+        ui.set_mail_label_results(rows)
+    });
+}
+
+/// List the labels that match `search` in the label picker of the main
+/// window's reader, which keeps them through the refreshes that follow.
+pub(super) fn search_labels(app: &AppWindow, state: &Rc<RefCell<InboxState>>, search: &str) {
+    let rows = {
+        let mut state = state.borrow_mut();
+        state.label_search = search.to_owned();
+        let selected = state
+            .selected_id
+            .and_then(|id| state.messages.iter().find(|message| message.id == id));
+        make_label_rows(&state.labels, selected, search)
+    };
+    app.global::<ReaderUi>()
+        .set_mail_label_results(ModelRc::new(VecModel::from(rows)));
+}
+
+/// Put `rows` in the list the window has, changing only the rows that
+/// differ, or hand it a list when it keeps none yet. A new list builds the
+/// chips again, and the reader is laid out and painted again with them,
+/// which every refresh of the mail list did while no label changed.
+fn show_label_rows(
+    shown: ModelRc<MailLabelRow>,
+    rows: Vec<MailLabelRow>,
+    replace: impl FnOnce(ModelRc<MailLabelRow>),
+) {
+    match shown.as_any().downcast_ref::<VecModel<MailLabelRow>>() {
+        Some(model) => reconcile_model_rows(model, rows, |row| row.id),
+        None => replace(ModelRc::new(VecModel::from(rows))),
+    }
 }
 
 pub(super) fn make_label_rows(
@@ -1108,10 +1476,57 @@ pub(super) fn filtered_messages<'a>(
         .collect()
 }
 
+/// The open conversation's thread when mail in it changed while another view
+/// hid mail, or when hiding mail stopped a read of it. The core tells of a
+/// change once, with no reader to take it then, so the reader reads the
+/// conversation again when mail shows.
+#[derive(Default)]
+pub(super) struct ChangedUnseen(Cell<Option<i64>>);
+
+impl ChangedUnseen {
+    /// Whether the reader reads the open conversation, of `thread`, again
+    /// now. `changed` says an update just changed its mail.
+    pub(super) fn read_again(&self, thread: Option<i64>, changed: bool, mail_shown: bool) -> bool {
+        if !mail_shown {
+            if changed && thread.is_some() {
+                self.0.set(thread);
+            }
+            return false;
+        }
+        // A conversation opened since then was read as it opened.
+        let unseen = self.0.take();
+        changed || (thread.is_some() && unseen == thread)
+    }
+
+    /// Hiding mail stopped a read of the open conversation, of `thread`.
+    pub(super) fn read_stopped(&self, thread: Option<i64>) {
+        if thread.is_some() {
+            self.0.set(thread);
+        }
+    }
+}
+
 /// The conversation the reader shows, which the list keeps showing; see
 /// `filtered_messages`.
 pub(super) fn open_conversation(state: &InboxState) -> Option<i32> {
     state.selected_id.filter(|_| !state.preview_closed)
+}
+
+/// The conversation whose row a refresh keeps in the list: the one the reader
+/// shows, or the one it is to show when it has yet to show any, as in a tab
+/// that returned behind Settings.
+pub(super) fn kept_conversation(state: &InboxState) -> Option<i32> {
+    state.rendered_id.or_else(|| open_conversation(state))
+}
+
+/// Take a row listed on its own off the list once the reader shows another
+/// conversation or none: it was there for the reader alone, and the rows
+/// before it are not loaded.
+fn release_detached_row(state: &mut InboxState) {
+    let open = open_conversation(state);
+    state
+        .messages
+        .pop_if(|row| row.detached && Some(row.id) != open);
 }
 
 pub(super) fn scope_matches(email: &MailMessage, scope: Scope) -> bool {
@@ -1412,12 +1827,14 @@ pub(super) fn refresh_rows_only(
     state: &Rc<RefCell<InboxState>>,
     runtime: &tokio::runtime::Handle,
 ) {
+    release_detached_row(&mut state.borrow_mut());
     let (
         selected_id,
         checked_ids,
         selected_email,
         projected_rows,
         list_projection,
+        neighbors,
         visible_domains,
         email_rows,
         mail_list_entries,
@@ -1447,11 +1864,7 @@ pub(super) fn refresh_rows_only(
                 .or_else(|| visible.first().map(|email| email.id))
         };
         let visible_ids = visible.iter().map(|message| message.id).collect::<HashSet<_>>();
-        let checked_ids = state
-            .checked_ids
-            .intersection(&visible_ids)
-            .copied()
-            .collect::<HashSet<_>>();
+        let checked_ids = state.checked_rows(&visible_ids);
         let selected_email = selected_id
             .and_then(|id| visible.iter().find(|email| email.id == id))
             .map(|email| (**email).clone());
@@ -1470,6 +1883,7 @@ pub(super) fn refresh_rows_only(
             state.query.trim().is_empty() && app.get_group_mail_by_date(),
             state.list_order,
             Local::now(),
+            date_format::current().first_weekday(),
         );
         add_server_only_note(
             &mut list_projection,
@@ -1484,6 +1898,7 @@ pub(super) fn refresh_rows_only(
             selected_email,
             projected_rows,
             list_projection,
+            adjacent_message_ids(visible, selected_id),
             visible
                 .iter()
                 .map(|message| message.domain.clone())
@@ -1499,6 +1914,7 @@ pub(super) fn refresh_rows_only(
         state.selected_id = selected_id;
         state.checked_ids.clone_from(&checked_ids);
     }
+    let shown = projected_rows.len();
     reconcile_model_rows_by(
         &email_rows,
         projected_rows,
@@ -1512,59 +1928,58 @@ pub(super) fn refresh_rows_only(
         same_mail_list_entry,
     );
     server_search::show(app, &state.borrow());
-    app.set_mail_selection_count(checked_ids.len() as i32);
-    app.global::<ReaderUi>()
-        .set_selected_account_uses_labels(selected_email.as_ref().is_some_and(|email| {
-            state.borrow().connected_accounts.iter().any(|account| {
-                account.id == email.account_id && account.mail_protocol == MailProtocol::Gmail
-            })
-        }));
-    app.global::<LocalMailUi>()
-        .set_selected(selected_email.as_ref().is_some_and(|email| {
-            state.borrow().local_mail.map(|local| local.account_id) == Some(email.account_id)
-        }));
-    apply_label_rows(&ReaderRef::main(app), &labels, selected_email.as_ref());
+    crate::whole_list::show(app, state, shown);
+    // The rows next to the open one change with the list.
+    app.set_previous_email_id(neighbors.0);
+    app.set_next_email_id(neighbors.1);
     refresh_sidebar(state);
-    let selected_domain = selected_email.as_ref().map(|email| {
-        let state = state.borrow();
-        if state.conversation_owner_id == selected_id {
-            state
-                .conversation_messages
-                .get(state.conversation_selected_index)
-                .map(|message| message.domain.clone())
-                .unwrap_or_else(|| email.domain.clone())
-        } else {
-            email.domain.clone()
+    // While a newly selected message waits for the next frame, the reader
+    // keeps showing the previous one, and `show_selected` brings the rest.
+    if !NEW_MESSAGE_WAITING.get() {
+        show_selected_labels(app, &state.borrow(), &labels, selected_email.as_ref());
+        // An open scheduled draft shows how a send tried since it opened went.
+        let reader = ReaderRef::main(app);
+        if let Some(email) = selected_email.as_ref()
+            && !reader.send_later().get_open_send_time().is_empty()
+        {
+            project_send_later(&reader, email);
         }
-    });
-    let selected_icon = selected_domain
-        .as_deref()
-        .and_then(|domain| favicon_icons.get(domain));
-    apply_selected_favicon(&ReaderRef::main(app), selected_icon);
-    let conversation_projection = {
-        let state = state.borrow();
-        (state.conversation_owner_id == selected_id && !state.conversation_messages.is_empty())
-            .then(|| {
-                let viewport_width = email_viewport_size(&ReaderRef::main(app)).0 as f32;
-                let kept = kept_messages::rows(&state, viewport_width);
-                (
-                    make_thread_rows(
-                        &state.conversation_messages,
-                        state.conversation_selected_index,
-                        &favicon_icons,
-                        &kept,
-                    ),
-                    Rc::clone(&state.conversation_rows),
-                )
-            })
-    };
-    if let Some((thread_rows, rows)) = conversation_projection {
-        reconcile_model_rows_by(
-            &rows,
-            thread_rows,
-            |row| row.index,
-            PartialEq::eq,
-        );
+        let selected_domain = selected_email.as_ref().map(|email| {
+            let state = state.borrow();
+            if state.conversation_owner_id == selected_id {
+                state
+                    .conversation_messages
+                    .get(state.conversation_selected_index)
+                    .map(|message| message.domain.clone())
+                    .unwrap_or_else(|| email.domain.clone())
+            } else {
+                email.domain.clone()
+            }
+        });
+        let selected_icon = selected_domain
+            .as_deref()
+            .and_then(|domain| favicon_icons.get(domain));
+        apply_selected_favicon(&ReaderRef::main(app), selected_icon);
+        let conversation_projection = {
+            let state = state.borrow();
+            (state.conversation_owner_id == selected_id && !state.conversation_messages.is_empty())
+                .then(|| {
+                    let viewport_width = email_viewport_size(&ReaderRef::main(app)).0 as f32;
+                    let kept = kept_messages::rows(&state, viewport_width);
+                    (
+                        make_thread_rows(
+                            &state.conversation_messages,
+                            state.conversation_selected_index,
+                            &favicon_icons,
+                            &kept,
+                        ),
+                        Rc::clone(&state.conversation_rows),
+                    )
+                })
+        };
+        if let Some((thread_rows, rows)) = conversation_projection {
+            reconcile_model_rows_by(&rows, thread_rows, |row| row.index, PartialEq::eq);
+        }
     }
     schedule_favicon_fetches(app, state, runtime, &visible_domains);
     // Conversation windows show the labels the list's rows have now.
@@ -1629,6 +2044,8 @@ pub(super) fn refresh_list_metadata(app: &AppWindow, state: &Rc<RefCell<InboxSta
     saved_searches::show(app, &state.borrow());
     let title = list_title(&state.borrow());
     show_list_title(app, &title);
+    show_open_folder_refusal(app, &state.borrow());
+    app.set_mail_spans_accounts(state.borrow().view_spans_accounts());
     app.set_trash_view(is_trash_scope(scope));
     app.global::<SnoozeUi>().set_view(scope == Scope::Snoozed);
     app.set_mail_oldest_first(state.borrow().list_order == ListOrder::OldestFirst);
@@ -1818,6 +2235,7 @@ pub(super) fn make_mailbox_rows(
     avatars: &HashMap<i64, ProfileAvatarImages>,
     labels: &[flectar_mail_core::models::Label],
     collapsed_folder_ids: &HashSet<i64>,
+    exclude_spam_trash_from_account_unread: bool,
 ) -> Vec<MailboxRow> {
     // Index label colors once; matching every folder against the entire label
     // catalog makes large provider trees unnecessarily quadratic.
@@ -1835,23 +2253,29 @@ pub(super) fn make_mailbox_rows(
     // A collapsed row adds what it hides to its own badge, as in Thunderbird:
     // a folder its subfolders, an account all its folders. Starred lists mail
     // of other folders and Drafts counts drafts, so neither adds to its
-    // account.
+    // account. Spam and Trash add unless the user leaves them out.
     let mut hidden = HashMap::<i64, u32>::new();
     let mut account_totals = HashMap::<i64, u32>::new();
     for mailbox in mailboxes
         .iter()
         .filter(|mailbox| !mailbox.is_account && mailbox.count > 0)
     {
-        if !matches!(
-            mailbox.scope,
+        let contribution = match mailbox.scope {
             Some(Scope::Account {
                 mailbox: StandardMailbox::Starred | StandardMailbox::Drafts,
                 ..
-            })
-        ) {
-            let total = account_totals.entry(mailbox.account_id).or_default();
-            *total = total.saturating_add(mailbox.count);
-        }
+            }) => 0,
+            Some(Scope::Account {
+                mailbox: StandardMailbox::Spam | StandardMailbox::Trash,
+                ..
+            }) if exclude_spam_trash_from_account_unread => 0,
+            _ if exclude_spam_trash_from_account_unread => {
+                mailbox.count.saturating_sub(mailbox.spam_trash_overlap)
+            }
+            _ => mailbox.count,
+        };
+        let total = account_totals.entry(mailbox.account_id).or_default();
+        *total = total.saturating_add(contribution);
         let mut parent = mailbox.parent_folder_id;
         // Broken provider data can loop; no real chain is longer than this.
         for _ in 0..mailboxes.len() {
@@ -1940,8 +2364,11 @@ pub(super) fn make_mailbox_rows(
                 .into(),
                 color: custom_color.unwrap_or_default(),
                 has_custom_color: custom_color.is_some(),
-                // The sidebar sets each account's status.
+                // The sidebar sets each account's status, and whether its
+                // menu adds shared mailboxes, and each folder's refusal.
                 status: AccountStatus::default(),
+                refused: Default::default(),
+                opens_shared_mailboxes: false,
             }
         })
         .collect()
@@ -2009,7 +2436,37 @@ fn show_list_title(app: &AppWindow, title: &MailTitle) {
     app.set_selected_scope_title(text);
 }
 
-fn scope_title(
+/// The folder the list shows, with what the server said when it last turned
+/// down the folder's sync, if it did (#979). Lists of more than one folder
+/// have none.
+fn open_folder_refusal<'a>(
+    scope: Scope,
+    mailboxes: &[MailboxEntry],
+    refusals: &'a HashMap<i64, String>,
+) -> Option<(i64, &'a str)> {
+    let folder_id = mailboxes
+        .iter()
+        .find(|mailbox| {
+            !mailbox.is_account && mailbox.folder_id >= 0 && mailbox.scope == Some(scope)
+        })?
+        .folder_id;
+    refusals
+        .get(&folder_id)
+        .map(|reply| (folder_id, reply.as_str()))
+}
+
+/// Tells the strip over the list what the server said when it last turned
+/// down the sync of the folder the list shows, if it did.
+fn show_open_folder_refusal(app: &AppWindow, state: &InboxState) {
+    let (folder_id, reply) =
+        open_folder_refusal(state.scope, &state.mailboxes, &state.folder_refusals)
+            .unwrap_or((-1, ""));
+    let refusals = app.global::<FolderRefusals>();
+    refusals.set_folder_id(i32::try_from(folder_id).unwrap_or(-1));
+    refusals.set_reply(reply.into());
+}
+
+pub(super) fn scope_title(
     scope: Scope,
     mailboxes: &[MailboxEntry],
     labels: &[flectar_mail_core::models::Label],
@@ -2246,6 +2703,34 @@ mod tests {
     }
 
     #[test]
+    fn a_change_behind_another_view_is_read_once_mail_shows() {
+        let unseen = ChangedUnseen::default();
+        // With mail shown a change is read at once, and nothing waits.
+        assert!(unseen.read_again(Some(7), true, true));
+        assert!(!unseen.read_again(Some(7), false, true));
+        // Behind another view it waits, and is read once when mail shows.
+        assert!(!unseen.read_again(Some(7), true, false));
+        assert!(!unseen.read_again(Some(7), false, false));
+        assert!(unseen.read_again(Some(7), false, true));
+        assert!(!unseen.read_again(Some(7), false, true));
+        // A conversation opened since then was read as it opened.
+        assert!(!unseen.read_again(Some(7), true, false));
+        assert!(!unseen.read_again(Some(9), false, true));
+        assert!(!unseen.read_again(Some(7), false, true));
+        // Mail that changed with no conversation open leaves nothing to read.
+        assert!(!unseen.read_again(None, true, false));
+        assert!(!unseen.read_again(None, false, true));
+        assert!(!unseen.read_again(Some(7), false, true));
+        // A read that hiding mail stopped is asked again when mail shows.
+        unseen.read_stopped(Some(7));
+        assert!(!unseen.read_again(Some(7), false, false));
+        assert!(unseen.read_again(Some(7), false, true));
+        assert!(!unseen.read_again(Some(7), false, true));
+        unseen.read_stopped(None);
+        assert!(!unseen.read_again(None, false, true));
+    }
+
+    #[test]
     fn conversation_rows_keep_messages_separate_and_select_one() {
         let mut received = message(10);
         received.sender = "Maya".into();
@@ -2309,11 +2794,14 @@ mod tests {
             send_at: None,
             send_error: None,
             send_uncertain: false,
+            send_waiting: false,
             reply_reminder_at: None,
             reply_reminder_due: false,
             to: String::new(),
             to_people: Vec::new(),
             cc_people: Vec::new(),
+            reply_to_people: Vec::new(),
+            reply_to_line: None,
             label: String::new(),
             unread: false,
             starred: false,
@@ -2328,9 +2816,12 @@ mod tests {
             text: None,
             attachments: Vec::new(),
             body_pending: true,
+            body_failure: String::new(),
             sender_verification: String::new(),
+            remote_image_sender: None,
             can_unsubscribe: false,
             can_block: false,
+            in_shared_mailbox: false,
             sender_blocked: false,
             in_spam: false,
             invitation: None,
@@ -2340,6 +2831,7 @@ mod tests {
             account_uses_labels: false,
             first_attachment: None,
             attachment_total: 0,
+            detached: false,
         }
     }
 
@@ -2379,6 +2871,72 @@ mod tests {
         );
         assert_eq!(rows(details.cc), ["edsger@example.com"]);
         assert!(details.date.contains("2025"), "{}", details.date);
+    }
+
+    #[test]
+    fn the_details_say_where_replies_go_and_whether_to_warn() {
+        use flectar_mail_core::models::Address;
+        use flectar_mail_core::reply_to_line::ReplyToLine;
+        let mut email = message(1);
+        let details = super::super::mail_render_projection::message_details(&email);
+        assert_eq!(details.reply_to.row_count(), 0);
+        assert_eq!(details.reply_to_addresses, "");
+        assert!(!details.reply_to_warning);
+
+        let people = vec![
+            Address {
+                name: Some("Billing".into()),
+                email: "collect@elsewhere.test".into(),
+            },
+            Address {
+                name: None,
+                email: " desk@elsewhere.test ".into(),
+            },
+        ];
+        // A list that asks replies to go to itself hides the line, and its
+        // details still say so.
+        email.reply_to_people = people.clone();
+        let details = super::super::mail_render_projection::message_details(&email);
+        assert_eq!(details.reply_to_addresses, "");
+        assert_eq!(details.reply_to.row_count(), 2);
+
+        email.reply_to_line = Some(ReplyToLine {
+            addresses: people,
+            warning: true,
+        });
+        let details = super::super::mail_render_projection::message_details(&email);
+        assert_eq!(
+            details.reply_to.row_data(0).unwrap(),
+            "Billing <collect@elsewhere.test>"
+        );
+        assert_eq!(details.reply_to.row_data(1).unwrap(), "desk@elsewhere.test");
+        assert_eq!(
+            details.reply_to_addresses,
+            "collect@elsewhere.test, desk@elsewhere.test"
+        );
+        assert!(details.reply_to_warning);
+    }
+
+    #[test]
+    fn a_refreshed_row_keeps_the_open_messages_reply_to() {
+        use flectar_mail_core::models::Address;
+        use flectar_mail_core::reply_to_line::ReplyToLine;
+        let line = ReplyToLine {
+            addresses: vec![Address {
+                name: None,
+                email: "desk@example.com".into(),
+            }],
+            warning: false,
+        };
+        let mut open = message(1);
+        open.body_pending = false;
+        open.reply_to_line = Some(line.clone());
+        open.reply_to_people = line.addresses.clone();
+        let mut old = vec![open];
+        let mut refreshed = vec![message(1)];
+        carry_selected_detail(&mut old, &mut refreshed, Some(1));
+        assert_eq!(refreshed[0].reply_to_people, line.addresses);
+        assert_eq!(refreshed[0].reply_to_line, Some(line));
     }
 
     #[test]
@@ -2425,7 +2983,7 @@ mod tests {
             .chain(1..=23)
             .map(message)
             .collect::<Vec<_>>();
-        let (merged, retained_tail) = merge_refreshed_mail_head(
+        let (merged, retained_tail, _) = merge_refreshed_mail_head(
             current,
             refreshed,
             Some(MailCursor::Thread(ThreadCursor {
@@ -2481,6 +3039,9 @@ mod tests {
             mime_type: Some("text/plain".into()),
             size: Some(42),
             is_inline: false,
+            in_body: false,
+            holds_files: false,
+            inside_message: false,
         }];
         let html_ptr = old[0].html.as_ref().unwrap().as_ptr();
         let text_ptr = old[0].text.as_ref().unwrap().as_ptr();
@@ -2524,7 +3085,7 @@ mod tests {
     fn refresh_without_a_shared_row_drops_the_old_rows() {
         let current = (1..=50).map(message).collect::<Vec<_>>();
         let refreshed = (101..=150).map(message).collect::<Vec<_>>();
-        let (merged, retained_tail) = merge_refreshed_mail_head(
+        let (merged, retained_tail, _) = merge_refreshed_mail_head(
             current,
             refreshed,
             Some(MailCursor::Thread(ThreadCursor {
@@ -2545,7 +3106,7 @@ mod tests {
         // Row 50 left the mailbox, so the refresh of 50 rows reaches row 51.
         let current = (1..=50).map(message).collect::<Vec<_>>();
         let refreshed = (1..=49).chain([51]).map(message).collect::<Vec<_>>();
-        let (merged, retained_tail) = merge_refreshed_mail_head(
+        let (merged, retained_tail, _) = merge_refreshed_mail_head(
             current,
             refreshed,
             Some(MailCursor::Thread(ThreadCursor {
@@ -2568,7 +3129,7 @@ mod tests {
             .chain(1..=PAGE_SIZE as i32 - 6)
             .map(message)
             .collect::<Vec<_>>();
-        let (merged, retained_tail) = merge_refreshed_mail_head(
+        let (merged, retained_tail, _) = merge_refreshed_mail_head(
             current,
             refreshed,
             Some(MailCursor::Thread(ThreadCursor {
@@ -2588,7 +3149,7 @@ mod tests {
     fn exhausted_head_refresh_replaces_the_old_tail() {
         let current = (1..=50).map(message).collect::<Vec<_>>();
         let refreshed = (1..=12).map(message).collect::<Vec<_>>();
-        let (merged, retained_tail) = merge_refreshed_mail_head(current, refreshed, None, &[]);
+        let (merged, retained_tail, _) = merge_refreshed_mail_head(current, refreshed, None, &[]);
         assert!(!retained_tail);
         assert_eq!(merged.len(), 12);
     }
@@ -2599,7 +3160,7 @@ mod tests {
         // retained tail, well beyond the refreshed head.
         let current = (1..=50).map(message).collect::<Vec<_>>();
         let refreshed = (1..=23).map(message).collect::<Vec<_>>();
-        let (merged, retained_tail) = merge_refreshed_mail_head(
+        let (merged, retained_tail, _) = merge_refreshed_mail_head(
             current,
             refreshed,
             Some(MailCursor::Thread(ThreadCursor {
@@ -2624,7 +3185,7 @@ mod tests {
         // must not be dropped just because `drop_id` names it.
         let current = (1..=50).map(message).collect::<Vec<_>>();
         let refreshed = (1..=23).map(message).collect::<Vec<_>>();
-        let (merged, _) = merge_refreshed_mail_head(
+        let (merged, _, _) = merge_refreshed_mail_head(
             current,
             refreshed,
             Some(MailCursor::Thread(ThreadCursor {
@@ -2710,6 +3271,9 @@ mod tests {
             mime_type: Some("application/pdf".into()),
             size: Some(2048),
             is_inline: false,
+            in_body: false,
+            holds_files: false,
+            inside_message: false,
         });
         email.attachment_total = 3;
         let row = project_row(&email);
@@ -2875,6 +3439,7 @@ mod tests {
             detail: String::new(),
             avatar: String::new(),
             is_account: false,
+            spam_trash_overlap: 0,
             count: 0,
         }];
         let labels = vec![flectar_mail_core::models::Label {
@@ -2888,7 +3453,7 @@ mod tests {
             list_visibility: Default::default(),
         }];
 
-        let rows = make_mailbox_rows(&mailboxes, &HashMap::new(), &labels, &HashSet::new());
+        let rows = make_mailbox_rows(&mailboxes, &HashMap::new(), &labels, &HashSet::new(), false);
         assert!(rows[0].has_custom_color);
         assert_eq!(rows[0].color, slint::Color::from_rgb_u8(0x22, 0xc5, 0x5e));
         assert_eq!(
@@ -2917,8 +3482,46 @@ mod tests {
             detail: String::new(),
             avatar: String::new(),
             is_account: false,
+            spam_trash_overlap: 0,
             count: 0,
         }
+    }
+
+    #[test]
+    fn the_strip_over_the_list_tells_of_the_open_folder_the_server_turned_down() {
+        let sent = Scope::Account {
+            account_id: 3,
+            mailbox: StandardMailbox::Sent,
+        };
+        let mailboxes = [
+            MailboxEntry {
+                folder_id: 5,
+                ..sent_mailbox(sent, "Person")
+            },
+            MailboxEntry {
+                folder_id: 9,
+                is_standard: false,
+                ..sent_mailbox(Scope::Folder(9), "Person")
+            },
+        ];
+        let refusals = HashMap::from([(9, "NO [NOPERM] Permission denied".to_owned())]);
+        let refusal = |scope| open_folder_refusal(scope, &mailboxes, &refusals);
+        assert_eq!(
+            refusal(Scope::Folder(9)),
+            Some((9, "NO [NOPERM] Permission denied"))
+        );
+        assert_eq!(refusal(sent), None);
+        // An account's own Sent is a folder as well.
+        let refusals = HashMap::from([(5, "NO Mailbox is busy".to_owned())]);
+        assert_eq!(
+            open_folder_refusal(sent, &mailboxes, &refusals),
+            Some((5, "NO Mailbox is busy"))
+        );
+        // A list of the Sent mail of every account tells of no one folder.
+        assert_eq!(
+            open_folder_refusal(Scope::Unified(StandardMailbox::Sent), &mailboxes, &refusals),
+            None
+        );
     }
 
     #[test]
@@ -2937,6 +3540,7 @@ mod tests {
             &HashMap::new(),
             &[],
             &HashSet::new(),
+            false,
         );
         assert_eq!(rows[0].role, MailboxRole::Sent);
         assert_eq!(rows[1].role, MailboxRole::None);
@@ -3156,6 +3760,7 @@ mod tests {
             detail: String::new(),
             avatar: String::new(),
             is_account: false,
+            spam_trash_overlap: 0,
             count: 0,
         };
         let mailboxes = vec![
@@ -3165,7 +3770,13 @@ mod tests {
             folder(20, -1, 0, false, "Receipts"),
         ];
 
-        let rows = make_mailbox_rows(&mailboxes, &HashMap::new(), &[], &HashSet::from([10]));
+        let rows = make_mailbox_rows(
+            &mailboxes,
+            &HashMap::new(),
+            &[],
+            &HashSet::from([10]),
+            false,
+        );
 
         assert_eq!(
             rows.iter().map(|row| row.folder_id).collect::<Vec<_>>(),
@@ -3194,6 +3805,7 @@ mod tests {
             detail: String::new(),
             avatar: String::new(),
             is_account: scope.is_none(),
+            spam_trash_overlap: 0,
             count,
         };
         let standard = |mailbox| {
@@ -3209,6 +3821,7 @@ mod tests {
             entry(-1, -1, false, standard(StandardMailbox::Starred), 3),
             entry(3, -1, false, standard(StandardMailbox::Drafts), 2),
             entry(4, -1, false, standard(StandardMailbox::Spam), 5),
+            entry(5, -1, false, standard(StandardMailbox::Trash), 3),
             entry(10, -1, true, Some(Scope::Folder(10)), 0),
             entry(11, 10, true, Some(Scope::Folder(11)), 6),
             entry(12, 11, false, Some(Scope::Folder(12)), 7),
@@ -3220,19 +3833,39 @@ mod tests {
                 .unwrap()
         };
 
-        let open = make_mailbox_rows(&mailboxes, &HashMap::new(), &[], &HashSet::new());
+        let open = make_mailbox_rows(&mailboxes, &HashMap::new(), &[], &HashSet::new(), false);
         assert_eq!(count(&open, "Folder:10"), "");
         assert_eq!(count(&open, "Folder:11"), "6");
         // Starred is a view of other folders and Drafts counts drafts, so the
-        // account adds up Inbox, its subfolder, Spam and the folder tree.
-        assert_eq!(open[0].count, "23");
+        // account adds up Inbox, its subfolder, Spam, Trash and the folder
+        // tree.
+        assert_eq!(open[0].count, "26");
 
-        let collapsed =
-            make_mailbox_rows(&mailboxes, &HashMap::new(), &[], &HashSet::from([1, 10]));
+        let collapsed = make_mailbox_rows(
+            &mailboxes,
+            &HashMap::new(),
+            &[],
+            &HashSet::from([1, 10]),
+            false,
+        );
         assert_eq!(count(&collapsed, "Account:1:Inbox"), "5");
         assert_eq!(count(&collapsed, "Folder:10"), "13");
-        assert_eq!(collapsed[0].count, "23");
+        assert_eq!(collapsed[0].count, "26");
         assert!(collapsed.iter().all(|row| row.scope != "Folder:12"));
+
+        // Leaving Spam and Trash out changes only the account's total: their
+        // own rows still show their unread mail.
+        let excluded = make_mailbox_rows(
+            &mailboxes,
+            &HashMap::new(),
+            &[],
+            &HashSet::from([1, 10]),
+            true,
+        );
+        assert_eq!(excluded[0].count, "18");
+        assert_eq!(count(&excluded, "Account:1:Spam"), "5");
+        assert_eq!(count(&excluded, "Account:1:Trash"), "3");
+        assert_eq!(count(&excluded, "Folder:10"), "13");
     }
 
     #[test]

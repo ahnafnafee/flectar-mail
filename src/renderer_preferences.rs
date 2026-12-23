@@ -76,6 +76,28 @@ fn save(path: &Path, mode: RendererMode) -> Result<(), Box<dyn std::error::Error
     Ok(())
 }
 
+/// A launch that finds the guard file of a GPU start that never finished
+/// (`gpu_start`) puts the saved choice back to CPU, as the next start would
+/// end the same way. Returns the choice to start with, and whether that
+/// happened, for Settings to say so. GPU mode stays off until it is chosen
+/// again.
+#[cfg(desktop)]
+pub(crate) fn recover(path: &Path, guard: &Path, preferred: RendererMode) -> (RendererMode, bool) {
+    if !guard.exists() {
+        return (preferred, false);
+    }
+    eprintln!("the last GPU start did not finish; going back to CPU / Low Memory mode");
+    let saved = preferred == RendererMode::Cpu
+        || save(path, RendererMode::Cpu)
+            .inspect_err(|error| eprintln!("could not save renderer preference: {error}"))
+            .is_ok();
+    // An unsaved choice keeps its guard, so the next launch comes here again.
+    if saved && let Err(error) = std::fs::remove_file(guard) {
+        eprintln!("could not remove the GPU start guard: {error}");
+    }
+    (RendererMode::Cpu, true)
+}
+
 /// Set on the CPU process that replaces one whose GPU startup failed.
 const GPU_FALLBACK: &str = "FLECTAR_GPU_FALLBACK";
 
@@ -126,6 +148,8 @@ pub(crate) fn register(
             Ok(()) => {
                 settings.set_preferred(mode.key().into());
                 settings.set_error("".into());
+                // The failed start has been answered with a choice.
+                settings.set_gpu_failed(false);
             }
             Err(error) => {
                 eprintln!("could not save renderer preference: {error}");
@@ -187,6 +211,10 @@ pub(crate) fn select_backend(
         let mut settings = slint::wgpu_30::WGPUSettings::default();
         // Normal Vello uses compute/storage buffers, unavailable in WebGL2 limits.
         settings.device_required_limits = slint::wgpu_30::wgpu::Limits::default();
+        settings.backends = gpu_backends(
+            slint::wgpu_30::wgpu::Backends::from_env(),
+            cfg!(target_os = "windows"),
+        );
         initialize_step(true, || {
             winit()
                 .renderer_name("femtovg-wgpu".into())
@@ -203,9 +231,28 @@ pub(crate) fn select_backend(
     Ok(false)
 }
 
+/// The graphics APIs the GPU renderer may use. wgpu takes the first adapter it
+/// finds, looking for Vulkan before DX12. On Windows the window then takes
+/// about two seconds to maximize, against no wait with DX12 (#608), so Windows
+/// draws through DX12, its own API. DX12 relies on the dxcompiler.dll that
+/// Windows packages ship (`scripts/stage-dxc.py`), as Windows' own shader
+/// compiler holds the first window back for seconds. `WGPU_BACKEND` still
+/// chooses for itself.
+#[cfg(all(desktop, feature = "gpu-renderer"))]
+fn gpu_backends(
+    from_env: Option<slint::wgpu_30::wgpu::Backends>,
+    windows: bool,
+) -> slint::wgpu_30::wgpu::Backends {
+    match from_env {
+        Some(backends) => backends,
+        None if windows => slint::wgpu_30::wgpu::Backends::DX12,
+        None => slint::wgpu_30::wgpu::Backends::default(),
+    }
+}
+
 #[cfg(desktop)]
 pub(crate) fn restart_cpu(error: &dyn std::error::Error) -> Result<(), Box<dyn std::error::Error>> {
-    eprintln!("GPU initialization failed; restarting once in CPU / Low Memory mode: {error}");
+    eprintln!("GPU rendering failed; restarting once in CPU / Low Memory mode: {error}");
     let mut command = std::process::Command::new(std::env::current_exe()?);
     // The fallback reopens the window rather than the tray: GPU failures
     // surface while the window is being created or shown, and a hidden
@@ -252,5 +299,52 @@ mod tests {
             std::fs::write(&path, bytes).unwrap();
             assert_eq!(load(&path), RendererMode::Cpu);
         }
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn a_gpu_start_that_never_finished_puts_the_choice_back_to_cpu() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("renderer.json");
+        let guard = crate::gpu_start::guard_path(dir.path());
+        save(&path, RendererMode::Gpu).unwrap();
+        // No guard: the last start finished, or was refused with an error.
+        assert_eq!(
+            recover(&path, &guard, RendererMode::Gpu),
+            (RendererMode::Gpu, false)
+        );
+        assert_eq!(load(&path), RendererMode::Gpu);
+
+        std::fs::write(&guard, "").unwrap();
+        assert_eq!(
+            recover(&path, &guard, RendererMode::Gpu),
+            (RendererMode::Cpu, true)
+        );
+        assert_eq!(load(&path), RendererMode::Cpu);
+        assert!(!guard.exists(), "the next launch starts as chosen");
+        assert_eq!(
+            recover(&path, &guard, load(&path)),
+            (RendererMode::Cpu, false)
+        );
+
+        // A choice that cannot be saved keeps its guard, and CPU mode with it.
+        let unwritable = dir.path().join("missing").join("renderer.json");
+        std::fs::write(dir.path().join("missing"), "").unwrap();
+        std::fs::write(&guard, "").unwrap();
+        assert_eq!(
+            recover(&unwritable, &guard, RendererMode::Gpu),
+            (RendererMode::Cpu, true)
+        );
+        assert!(guard.exists());
+    }
+
+    #[cfg(all(desktop, feature = "gpu-renderer"))]
+    #[test]
+    fn windows_draws_through_dx12_unless_wgpu_backend_names_another_api() {
+        use slint::wgpu_30::wgpu::Backends;
+        assert_eq!(gpu_backends(None, true), Backends::DX12);
+        assert_eq!(gpu_backends(Some(Backends::VULKAN), true), Backends::VULKAN);
+        assert_eq!(gpu_backends(None, false), Backends::all());
+        assert_eq!(gpu_backends(Some(Backends::GL), false), Backends::GL);
     }
 }

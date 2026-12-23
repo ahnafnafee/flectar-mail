@@ -131,7 +131,7 @@ impl Importer {
         }
         let sender_verification =
             repo::messages::vouched(conn, self.account_id, headers.sender_verification)?;
-        let thread_id = super::threading::resolve_thread(conn, self.account_id, headers, date_ms)?;
+        let thread_id = super::threading::resolve_thread(conn, self.account_id, headers)?;
         let message = NewMessage {
             account_id: self.account_id,
             folder_id: delivery.folder_id,
@@ -144,6 +144,7 @@ impl Importer {
             to: headers.to.clone(),
             cc: headers.cc.clone(),
             bcc: headers.bcc.clone(),
+            reply_to: headers.reply_to.clone(),
             date: date_ms,
             internal_date: delivery.received_ms,
             is_read: delivery.seen || is_outgoing,
@@ -154,7 +155,7 @@ impl Importer {
             has_attachments: delivery.has_attachments,
             size: delivery.size,
             snippet: String::new(),
-            references: headers.references.clone(),
+            references: headers.reference_chain.clone(),
             list_unsubscribe: headers.list_unsubscribe.clone(),
             list_unsubscribe_post: headers.list_unsubscribe_post.clone(),
             list_id: headers.list_id.clone(),
@@ -340,7 +341,8 @@ pub(crate) fn parse_or_text(raw: &[u8]) -> ParsedBody {
     })
 }
 
-/// Store a parsed full message: its text and sanitized HTML, the raw file,
+/// Store a parsed full message: its text and sanitized HTML, and what was
+/// written when that shows the messages it carries, the raw file,
 /// attachments, sender verification, list fields, the search index, and what
 /// a read receipt reports. Returns the threads holding the message such a
 /// receipt is about, which now show it.
@@ -360,15 +362,17 @@ pub(crate) fn store_body(
         parsed.text.as_deref(),
         parsed.html.as_deref(),
         Some(raw_path),
-        // Real files only, mirroring BODYSTRUCTURE's disposition check and
-        // the message-card footer (both ignore inline images), so the list
-        // paperclip stays consistent before and after the body arrives.
+        // Real files only, by the rule BODYSTRUCTURE's plan follows, so the
+        // list paperclip stays the same before and after the body arrives.
         parsed
             .attachments
             .iter()
-            .any(|attachment| !attachment.is_inline),
+            .any(crate::mime::ParsedAttachment::is_file),
         Some(&parsed.snippet),
     )?;
+    if let Some(written) = &parsed.written {
+        repo::messages::store_written_body(conn, message_id, written)?;
+    }
     repo::messages::fill_list_headers(
         conn,
         message_id,
@@ -376,6 +380,7 @@ pub(crate) fn store_body(
         parsed.headers.list_unsubscribe_post.as_deref(),
         parsed.headers.list_id.as_deref(),
     )?;
+    repo::messages::fill_reply_to(conn, message_id, &parsed.headers.reply_to)?;
     let attachments: Vec<_> = parsed
         .attachments
         .iter()
@@ -387,6 +392,7 @@ pub(crate) fn store_body(
             size: Some(attachment.size),
             content_id: attachment.content_id.as_deref(),
             is_inline: attachment.is_inline,
+            inside_message: attachment.inside_message,
         })
         .collect();
     repo::messages::replace_attachments(conn, message_id, &attachments)?;
@@ -561,6 +567,69 @@ mod tests {
         assert!(chime_worthy(false, "alice@example.com"));
         assert!(!chime_worthy(true, "digest@example.com"));
         assert!(!chime_worthy(false, "notifications@example.com"));
+    }
+
+    /// Reply-To is kept with the message, and a whole message read later
+    /// fills it in for mail stored without it (#767).
+    #[test]
+    fn reply_to_is_kept_with_the_message() {
+        use crate::db::{repo, testutil};
+        use crate::models::Address;
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        let raw = |id: &str, reply_to: &str| {
+            format!(
+                "From: Support Bot <noreply@service.example>\r\n\
+                 {reply_to}\
+                 To: me@test.dev\r\n\
+                 Subject: Ticket\r\n\
+                 Message-ID: <{id}@service.example>\r\n\
+                 \r\n\
+                 body\r\n"
+            )
+        };
+        let reply_to = "Reply-To: Support Team <support@service.example>, \
+                        Desk: desk@service.example;\r\n";
+        let delivery = super::Delivery {
+            folder_id: 1,
+            folder_role: Some("inbox"),
+            uid: None,
+            received_ms: Some(1_800_000_000_000),
+            seen: false,
+            flagged: false,
+            draft: false,
+            has_attachments: false,
+            size: None,
+            receipt_handled: false,
+        };
+        let mut importer = super::Importer::new(&conn, 1).unwrap();
+        let mut insert = |raw: &str| {
+            let parsed = crate::mime::parse_message(raw.as_bytes()).unwrap();
+            importer
+                .insert(&conn, &parsed.headers, &delivery)
+                .unwrap()
+                .message_id
+        };
+        let named = insert(&raw("named", reply_to));
+        let older = insert(&raw("older", ""));
+        let expected = vec![
+            Address {
+                name: Some("Support Team".into()),
+                email: "support@service.example".into(),
+            },
+            // An address of a group counts as one.
+            Address {
+                name: None,
+                email: "desk@service.example".into(),
+            },
+        ];
+        let stored = |id| repo::messages::detail(&conn, id).unwrap().reply_to;
+        assert_eq!(stored(named), expected);
+        assert!(stored(older).is_empty());
+
+        let whole = crate::sync::ingest::parse_or_text(raw("older", reply_to).as_bytes());
+        super::store_body(&conn, older, "/kept/older.eml", &whole).unwrap();
+        assert_eq!(stored(older), expected);
     }
 
     #[test]

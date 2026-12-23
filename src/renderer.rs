@@ -35,6 +35,7 @@ use slint::wgpu_30::wgpu;
 use std::{
     cell::RefCell,
     collections::BTreeMap,
+    hash::{DefaultHasher, Hash, Hasher},
     rc::Rc,
     sync::{
         Arc, LazyLock,
@@ -114,6 +115,10 @@ pub struct EmailLink {
     pub height: f32,
     pub url: String,
     pub name: String,
+    /// What the link shows, which the warning before it opens compares
+    /// with where it goes (#257). `name` can be a label only screen
+    /// readers say.
+    pub text: String,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -241,6 +246,25 @@ pub struct GpuEmailRenderer {
     pub(crate) activation: Option<String>,
     pub(crate) selection_anchor: Option<(NodeId, usize)>,
     pub(crate) selection_focus: Option<(NodeId, usize)>,
+    /// The word, or paragraph, a double click, triple click or long press
+    /// selected, which a drag that follows grows from and never shrinks below.
+    pub(crate) selection_unit: Option<(NodeId, usize, usize)>,
+    /// Cached inline-root order for the current document (updated when a
+    /// document loads or a `<details>` section toggles), so handle sorting and
+    /// word drags don't walk the DOM on every repaint or pointer move.
+    pub(crate) unit_order: Vec<NodeId>,
+    /// Where a long press landed, so small finger jitter before lifting
+    /// doesn't grow the selection until the pointer moves past touch slop.
+    pub(crate) long_press_origin: Option<(f32, f32)>,
+    /// Which selection endpoint an active touch handle drag moves (`Some(true)`
+    /// for `selection_anchor`, `Some(false)` for `selection_focus`), chosen in
+    /// text order when the drag starts so `anchor` and `focus` keep their
+    /// keyboard meaning.
+    pub(crate) handle_drags_anchor: Option<bool>,
+    /// When true (the live CPU reader path), selection highlights are drawn as
+    /// Slint overlay rectangles rather than baked into CPU tiles, avoiding
+    /// tile re-rasterization and keeping resting and active selections identical.
+    pub(crate) overlay_selection: bool,
     pub(crate) click_count: u8,
     pub(crate) find_matches: Vec<FindMatch>,
     pub(crate) find_index: usize,
@@ -303,6 +327,11 @@ impl GpuEmailRenderer {
             activation: None,
             selection_anchor: None,
             selection_focus: None,
+            selection_unit: None,
+            unit_order: Vec::new(),
+            long_press_origin: None,
+            handle_drags_anchor: None,
+            overlay_selection: false,
             click_count: 0,
             find_matches: Vec::new(),
             find_index: 0,
@@ -503,11 +532,15 @@ impl GpuEmailRenderer {
         {
             self.notice = Some(LIMITED_SURFACE.into());
         }
+        self.unit_order = details::inline_roots(&email.document);
         self.email = Some(email);
         self.layout_count += 1;
         self.metadata_revision += 1;
         self.selection_anchor = None;
         self.selection_focus = None;
+        self.selection_unit = None;
+        self.long_press_origin = None;
+        self.handle_drags_anchor = None;
         self.painted_marks = PaintedMarks::default();
         self.find_matches.clear();
         self.find_query.clear();
@@ -536,6 +569,7 @@ impl GpuEmailRenderer {
             return false;
         };
         let layout = lay_out_email(email, size, self.zoom);
+        self.unit_order = details::inline_roots(&email.document);
         self.layout_count += 1;
         self.metadata_revision += 1;
         self.content_height = layout.content_height;
@@ -609,6 +643,10 @@ impl GpuEmailRenderer {
         self.painted_marks = PaintedMarks::default();
         self.selection_anchor = None;
         self.selection_focus = None;
+        self.selection_unit = None;
+        self.unit_order.clear();
+        self.long_press_origin = None;
+        self.handle_drags_anchor = None;
         self.metadata_revision += 1;
         self.resource_poll_ticks.store(0, Ordering::Release);
         self.backend.borrow_mut().cpu_painter = None;
@@ -773,7 +811,7 @@ impl GpuEmailRenderer {
             .tiles
             .keys()
             .any(|index| !desired.clone().any(|wanted| wanted == *index));
-        self.region_dirty |= missing || stale;
+        self.region_dirty |= self.email.is_some() && (missing || stale);
         self.region_dirty
     }
 
@@ -932,6 +970,16 @@ impl GpuEmailRenderer {
         self.email.is_some()
     }
 
+    /// Draw text selection only as Slint overlay rects on CPU tiles instead of
+    /// baking it into rasterized tile pixels.
+    pub fn set_overlay_selection(&mut self, enabled: bool) {
+        self.overlay_selection = enabled;
+    }
+
+    pub fn overlay_selection(&self) -> bool {
+        self.overlay_selection
+    }
+
     /// The backend it paints with, for renderers that share it.
     pub fn backend(&self) -> Rc<RefCell<PaintBackend>> {
         Rc::clone(&self.backend)
@@ -952,11 +1000,13 @@ impl GpuEmailRenderer {
         self.region_dirty = self.email.is_some();
     }
 
+    /// Without a message there is nothing to paint, wherever the pane scrolls.
     pub fn needs_repaint(&self) -> bool {
         let backend = self.backend.borrow();
-        let device_lost =
-            self.email.is_some() && self.tiles_generation != backend.device_generation;
-        !backend.suspended && (self.dirty || self.paint_dirty || self.region_dirty || device_lost)
+        let device_lost = self.tiles_generation != backend.device_generation;
+        self.email.is_some()
+            && !backend.suspended
+            && (self.dirty || self.paint_dirty || self.region_dirty || device_lost)
     }
 
     /// Configure automatic fitting for either renderer.
@@ -1010,6 +1060,94 @@ impl GpuEmailRenderer {
         self.dirty = true;
     }
 
+    /// Follow a change of the reader's height alone, as a notice row above the
+    /// body makes from one message to the next, the way a browser follows a
+    /// resize: Blitz styles again only what depends on the viewport, and lays
+    /// out again only the boxes whose size depends on it. When it styled
+    /// nothing again and moved no box, the tiles, links and fit stay. When it
+    /// only moved boxes, the appearance still fits the styles, and this
+    /// returns `size`, at which the next layout only measures the message.
+    /// Anything else is left to the full layout, at `size` and for the reader
+    /// size `fit`.
+    fn follow_height(
+        &mut self,
+        size: (u32, u32, u32, u32, u32),
+        fit: (u32, u32),
+    ) -> Option<(u32, u32, u32, u32, u32)> {
+        let _runtime = self
+            .resource_runtime
+            .as_ref()
+            .map(tokio::runtime::Handle::enter);
+        let last = self.last_size?;
+        if self.dirty || last == size || (last.0, last.2, last.3) != (size.0, size.2, size.3) {
+            return None;
+        }
+        // The fit measures the message at 100%, which only a layout at 100%
+        // stands in for.
+        if self.auto_fit
+            && (self.zoom != 1.0 || self.fit_viewport.map(|(width, _)| width) != Some(fit.0))
+        {
+            return None;
+        }
+        let email = self.email.as_mut()?;
+        drain_email_updates(
+            email,
+            &self.resources,
+            &mut self.dirty,
+            &mut self.region_dirty,
+            &mut self.tiles,
+            &mut self.metadata_revision,
+            self.tile_height,
+        );
+        if self.dirty || email.document.has_pending_critical_resources() {
+            return None;
+        }
+        let start = render_timings_enabled().then(Instant::now);
+        let styles = style_identity(&email.document);
+        let boxes = layout_geometry(&email.document);
+        email.document.set_viewport(Viewport::new(
+            size.0,
+            size.1,
+            f32::from_bits(size.2),
+            email.appearance.colors.scheme(),
+        ));
+        email.document.resolve(0.0);
+        // The appearance is worked out from the message's own styles, which
+        // its colors may hide, so any style made again calls for it again.
+        let restyled = style_identity(&email.document) != styles;
+        let moved = restyled || layout_geometry(&email.document) != boxes;
+        if let Some(start) = start {
+            eprintln!(
+                "email height change: {} in {:.2}ms",
+                if restyled {
+                    "restyled"
+                } else if moved {
+                    "moved"
+                } else {
+                    "kept"
+                },
+                start.elapsed().as_secs_f64() * 1000.0
+            );
+        }
+        // A fit at 100% holds while the message still fits the width.
+        let logical_width = f32::from_bits(size.3);
+        if restyled
+            || (moved
+                && self.auto_fit
+                && content_surface_width(&email.document, logical_width) > logical_width)
+        {
+            return None;
+        }
+        if self.auto_fit {
+            self.fit_viewport = Some(fit);
+        }
+        if moved {
+            return Some(size);
+        }
+        self.last_size = Some(size);
+        None
+    }
+
     pub fn render_cpu_if_needed(
         &mut self,
         width: u32,
@@ -1024,8 +1162,10 @@ impl GpuEmailRenderer {
         let layouts = self.layout_count;
         let tiles = self.tile_count;
         let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let size = cpu_layout_size(width, height, scale, self.zoom);
+            let measured = self.follow_height(size, (width, height));
             self.fit_to_viewport(width, height);
-            self.render_cpu_inner(width, height, scale)
+            self.render_cpu_inner(width, height, scale, measured)
         })) {
             Ok(result) => result,
             Err(_) => {
@@ -1080,6 +1220,7 @@ impl GpuEmailRenderer {
         logical_width: u32,
         logical_height: u32,
         scale_factor: f32,
+        measured: Option<(u32, u32, u32, u32, u32)>,
     ) -> Result<Option<RenderedEmail>, String> {
         let overscan = self.overscan();
         let _runtime = self
@@ -1099,27 +1240,30 @@ impl GpuEmailRenderer {
             self.tile_height,
         );
 
-        let logical_width = ((logical_width as f32 / self.zoom).max(1.0)).ceil() as u32;
-        let logical_height = ((logical_height as f32 / self.zoom).max(1.0)).ceil() as u32;
-        let scale_factor = scale_factor.clamp(0.5, 4.0) * self.zoom;
+        let size = cpu_layout_size(logical_width, logical_height, scale_factor, self.zoom);
+        let scale_factor = f32::from_bits(size.2);
+        let logical_width = f32::from_bits(size.3) as u32;
+        let logical_height = f32::from_bits(size.4) as u32;
         set_tile_height(
             &mut self.tile_height,
             &mut self.tiles,
             &mut self.region_dirty,
             email_tile_height(scale_factor),
         );
-        let mut physical_width = ((logical_width.max(1) as f32) * scale_factor).ceil() as u32;
-        let physical_height = ((logical_height.max(1) as f32) * scale_factor).ceil() as u32;
-        let size = (
-            physical_width,
-            physical_height,
-            scale_factor.to_bits(),
-            (logical_width as f32).to_bits(),
-            (logical_height as f32).to_bits(),
-        );
         let needs_layout = self.dirty || self.last_size != Some(size);
         if !needs_layout && !self.paint_dirty && !self.region_dirty {
             return Ok(None);
+        }
+
+        // On the live CPU path, keep selection out of the rasterized tiles so
+        // the Slint overlay is the single source of selection highlights.
+        let suspended_selection = if self.overlay_selection {
+            self.selection_anchor.zip(self.selection_focus)
+        } else {
+            None
+        };
+        if suspended_selection.is_some() {
+            email.document.clear_text_selection();
         }
 
         if self.paint_dirty {
@@ -1132,7 +1276,12 @@ impl GpuEmailRenderer {
         }
         if needs_layout {
             let start = render_timings_enabled().then(Instant::now);
-            let layout = lay_out_email(email, size, self.zoom);
+            let layout = if !self.dirty && measured == Some(size) {
+                measure_email(email, size, self.zoom)
+            } else {
+                lay_out_email(email, size, self.zoom)
+            };
+            self.unit_order = details::inline_roots(&email.document);
             self.layout_count += 1;
             self.metadata_revision += 1;
             self.content_height = layout.content_height;
@@ -1150,7 +1299,7 @@ impl GpuEmailRenderer {
         }
 
         let canvas_width = (self.layout_width / self.zoom).max(logical_width as f32);
-        physical_width = (canvas_width * scale_factor).ceil() as u32;
+        let physical_width = (canvas_width * scale_factor).ceil() as u32;
         let wanted = desired_tile_range(
             self.visible_scroll_y,
             self.visible_height.min(logical_height.max(1) as f32),
@@ -1197,7 +1346,13 @@ impl GpuEmailRenderer {
         self.dirty = false;
         self.paint_dirty = false;
         self.painted_marks = PaintedMarks::of(&email.document);
+        if let Some(((a, ai), (f, fi))) = suspended_selection {
+            email.document.set_text_selection(a, ai, f, fi);
+        }
         self.region_dirty = wanted.clone().any(|index| !self.tiles.contains_key(&index));
+        if self.overlay_selection && !needs_layout && rendered == 0 {
+            return Ok(None);
+        }
         Ok(Some(RenderedEmail {
             tiles: self.tiles.values().cloned().collect(),
             width: physical_width,
@@ -1224,8 +1379,11 @@ impl GpuEmailRenderer {
         let tiles = self.tile_count;
         let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.initialize_gpu(device, queue)?;
-            self.fit_to_viewport(width.max(1.0) as u32, height.max(1.0) as u32);
-            self.render_gpu_inner(device, queue, width, height, scale)
+            let size = gpu_layout_size(width, height, scale, self.zoom);
+            let fit = (width.max(1.0) as u32, height.max(1.0) as u32);
+            let measured = self.follow_height(size, fit);
+            self.fit_to_viewport(fit.0, fit.1);
+            self.render_gpu_inner(device, queue, width, height, scale, measured)
         })) {
             Ok(result) => result,
             Err(_) => {
@@ -1263,29 +1421,22 @@ impl GpuEmailRenderer {
         logical_width: f32,
         logical_height: f32,
         scale_factor: f32,
+        measured: Option<(u32, u32, u32, u32, u32)>,
     ) -> Result<Option<RenderedEmail>, String> {
         let overscan = self.overscan();
         let Some(email) = self.email.as_mut() else {
             return Ok(None);
         };
 
-        let logical_width = (logical_width / self.zoom).max(1.0);
-        let logical_height = (logical_height / self.zoom).max(1.0);
-        let scale_factor = scale_factor.clamp(0.5, 4.0) * self.zoom;
+        let size = gpu_layout_size(logical_width, logical_height, scale_factor, self.zoom);
+        let scale_factor = f32::from_bits(size.2);
+        let logical_width = f32::from_bits(size.3);
+        let logical_height = f32::from_bits(size.4);
         set_tile_height(
             &mut self.tile_height,
             &mut self.tiles,
             &mut self.region_dirty,
             email_tile_height(scale_factor),
-        );
-        let mut physical_width = (logical_width * scale_factor).ceil() as u32;
-        let physical_height = (logical_height * scale_factor).ceil() as u32;
-        let size = (
-            physical_width,
-            physical_height,
-            scale_factor.to_bits(),
-            logical_width.to_bits(),
-            logical_height.to_bits(),
         );
 
         drain_email_updates(
@@ -1314,7 +1465,12 @@ impl GpuEmailRenderer {
             );
         }
         if needs_layout {
-            let layout = lay_out_email(email, size, self.zoom);
+            let layout = if !self.dirty && measured == Some(size) {
+                measure_email(email, size, self.zoom)
+            } else {
+                lay_out_email(email, size, self.zoom)
+            };
+            self.unit_order = details::inline_roots(&email.document);
             self.layout_count += 1;
             self.metadata_revision += 1;
             self.content_height = layout.content_height;
@@ -1326,7 +1482,7 @@ impl GpuEmailRenderer {
         }
 
         let logical_width = (self.layout_width / self.zoom).max(logical_width);
-        physical_width = (logical_width * scale_factor).ceil() as u32;
+        let physical_width = (logical_width * scale_factor).ceil() as u32;
 
         let wanted = desired_tile_range(
             self.visible_scroll_y,
@@ -1854,11 +2010,42 @@ struct LaidOut {
     limited: bool,
 }
 
+/// The size the CPU path lays a message out at for a reader `width` by
+/// `height` logical pixels at `scale`: its physical width and height, the
+/// scale with the zoom, and its logical width and height, as bits.
+fn cpu_layout_size(width: u32, height: u32, scale: f32, zoom: f32) -> (u32, u32, u32, u32, u32) {
+    let logical_width = ((width as f32 / zoom).max(1.0)).ceil() as u32;
+    let logical_height = ((height as f32 / zoom).max(1.0)).ceil() as u32;
+    let scale = scale.clamp(0.5, 4.0) * zoom;
+    (
+        ((logical_width.max(1) as f32) * scale).ceil() as u32,
+        ((logical_height.max(1) as f32) * scale).ceil() as u32,
+        scale.to_bits(),
+        (logical_width as f32).to_bits(),
+        (logical_height as f32).to_bits(),
+    )
+}
+
+/// The size the GPU path lays a message out at, as `cpu_layout_size` gives
+/// it, from a reader size in fractional pixels.
+#[cfg(feature = "gpu-renderer")]
+fn gpu_layout_size(width: f32, height: f32, scale: f32, zoom: f32) -> (u32, u32, u32, u32, u32) {
+    let logical_width = (width / zoom).max(1.0);
+    let logical_height = (height / zoom).max(1.0);
+    let scale = scale.clamp(0.5, 4.0) * zoom;
+    (
+        (logical_width * scale).ceil() as u32,
+        (logical_height * scale).ceil() as u32,
+        scale.to_bits(),
+        logical_width.to_bits(),
+        logical_height.to_bits(),
+    )
+}
+
 /// Lay a message out again at `size`, the renderer's `last_size`, after the
 /// viewport, the appearance or the message's own content changed.
 fn lay_out_email(email: &mut PreparedEmail, size: (u32, u32, u32, u32, u32), zoom: f32) -> LaidOut {
-    let (physical_width, physical_height, scale_factor, logical_width, _) = size;
-    let logical_width = f32::from_bits(logical_width);
+    let (physical_width, physical_height, scale_factor, _, _) = size;
     email.document.set_viewport(Viewport::new(
         physical_width,
         physical_height,
@@ -1866,6 +2053,13 @@ fn lay_out_email(email: &mut PreparedEmail, size: (u32, u32, u32, u32, u32), zoo
         email.appearance.colors.scheme(),
     ));
     email.appearance.resolve(&mut email.document);
+    measure_email(email, size, zoom)
+}
+
+/// Measure a message Blitz has laid out at `size`: its links, its text and
+/// the surface it takes.
+fn measure_email(email: &mut PreparedEmail, size: (u32, u32, u32, u32, u32), zoom: f32) -> LaidOut {
+    let logical_width = f32::from_bits(size.3);
     email.paint_cache.clear();
     email.links = collect_email_links(&email.document, logical_width.max(1.0));
     email.plain_text = collect_plain_text(&email.document);
@@ -1880,7 +2074,12 @@ fn lay_out_email(email: &mut PreparedEmail, size: (u32, u32, u32, u32, u32), zoo
 
 fn content_surface_width(document: &HtmlDocument, viewport: f32) -> f32 {
     let mut width = viewport;
-    document.visit(|_, node| {
+    // Only laid out boxes count. A section closed again keeps the geometry its
+    // content had while open, and the document's own children still reach it.
+    for node in layout_nodes(document)
+        .into_iter()
+        .filter_map(|id| document.get_node(id))
+    {
         if node.try_stylo_element_data().is_some() && visible(node) {
             let layout = node.final_layout();
             let right = node.absolute_position(0.0, 0.0).x
@@ -1889,7 +2088,7 @@ fn content_surface_width(document: &HtmlDocument, viewport: f32) -> f32 {
                 width = width.max(right);
             }
         }
-    });
+    }
     width.clamp(viewport, viewport.max(4096.0))
 }
 
@@ -1910,6 +2109,66 @@ fn layout_nodes(document: &BaseDocument) -> Vec<NodeId> {
         }
     }
     nodes
+}
+
+/// Which computed style each element has. Blitz gives an element a new style
+/// object whenever it styles it again.
+fn style_identity(document: &HtmlDocument) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    document.visit(|id, node| {
+        if let Some(style) = node.primary_styles() {
+            id.hash(&mut hasher);
+            std::ptr::from_ref(&**style).hash(&mut hasher);
+        }
+    });
+    hasher.finish()
+}
+
+/// Where each box of a laid-out message is, and how its lines break.
+fn layout_geometry(document: &HtmlDocument) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    for node in layout_nodes(document)
+        .into_iter()
+        .filter_map(|id| document.get_node(id))
+    {
+        node.id.hash(&mut hasher);
+        // As in `content_bottom`, only these nodes have boxes of their own.
+        if node.try_stylo_element_data().is_none() {
+            continue;
+        }
+        let layout = node.final_layout();
+        for value in [
+            layout.location.x,
+            layout.location.y,
+            layout.size.width,
+            layout.size.height,
+            layout.scrollable_overflow_rect.left,
+            layout.scrollable_overflow_rect.right,
+            layout.scrollable_overflow_rect.top,
+            layout.scrollable_overflow_rect.bottom,
+            layout.scrollbar_size.width,
+            layout.scrollbar_size.height,
+            layout.border.left,
+            layout.border.right,
+            layout.border.top,
+            layout.border.bottom,
+            layout.padding.left,
+            layout.padding.right,
+            layout.padding.top,
+            layout.padding.bottom,
+        ] {
+            value.to_bits().hash(&mut hasher);
+        }
+        if let Some(text) = node
+            .element_data()
+            .and_then(|element| element.inline_layout_data.as_deref())
+        {
+            text.layout.width().to_bits().hash(&mut hasher);
+            text.layout.height().to_bits().hash(&mut hasher);
+            text.layout.len().hash(&mut hasher);
+        }
+    }
+    hasher.finish()
 }
 
 fn content_surface_height(document: &HtmlDocument) -> f32 {
@@ -2178,6 +2437,7 @@ fn create_email_font_ctx_with_han_fallback(system_fonts: bool) -> EmailFontCtx {
 
 /// Render a complete message the way the reader paints it, using only the
 /// bundled fonts so committed screenshots do not depend on the host's fonts.
+/// It shows the pictures the message holds itself, and loads nothing.
 #[cfg(test)]
 pub(crate) fn render_screenshot_email(
     html: &str,
@@ -2187,13 +2447,15 @@ pub(crate) fn render_screenshot_email(
 ) -> Result<RenderedEmail, String> {
     let mut email = prepare_email_html_at_with_font_ctx(
         html,
-        None,
+        Some(Arc::new(layout_block::EmbeddedPictures)),
         (logical_width as f32 * scale_factor).ceil() as u32,
         (INITIAL_HEIGHT as f32 * scale_factor).ceil() as u32,
         scale_factor,
         create_email_font_ctx_with_system_fonts(false),
         appearance,
     )?;
+    // Its pictures came in as it was read.
+    email.document.drain_pending_updates();
     render_prepared_cpu(&mut email, logical_width, INITIAL_HEIGHT, scale_factor)
 }
 
@@ -2348,6 +2610,16 @@ fn html_parser_input(html: &str) -> String {
     format!("<!DOCTYPE html>\n{html}")
 }
 
+/// Whether a web address puts a user name, or a password, before its site,
+/// as https://bank.example@phish.example/ does, which reads as
+/// bank.example and opens phish.example (RFC 3986 §7.6). No valid web
+/// address holds one (the URL Standard's invalid-credentials), so such a
+/// link neither shows as a link nor opens, as an image with one doesn't
+/// load.
+pub(crate) fn hides_its_site(url: &url::Url) -> bool {
+    !url.username().is_empty() || url.password().is_some()
+}
+
 fn browser_url(href: &str) -> Option<String> {
     let href = href.trim();
     if href.starts_with('#') {
@@ -2356,18 +2628,29 @@ fn browser_url(href: &str) -> Option<String> {
     let (scheme, _) = href.split_once(':')?;
     let scheme = scheme.to_ascii_lowercase();
     match scheme.as_str() {
-        "http" | "https" | "mailto" | "tel" => {
-            url::Url::parse(href).ok().map(|url| url.to_string())
-        }
+        "http" | "https" | "mailto" | "tel" => url::Url::parse(href)
+            .ok()
+            .filter(|url| !hides_its_site(url))
+            .map(|url| url.to_string()),
         _ => None,
     }
 }
 
-fn anchor_url_for_node(document: &HtmlDocument, mut node_id: NodeId) -> Option<String> {
+fn anchor_url_for_node(document: &HtmlDocument, node_id: NodeId) -> Option<String> {
+    let anchor = anchor_for_node(document, node_id)?;
+    document
+        .get_node(anchor)?
+        .data
+        .attr(local_name!("href"))
+        .and_then(browser_url)
+}
+
+/// The link a node is in: the nearest `<a>` around it.
+fn anchor_for_node(document: &HtmlDocument, mut node_id: NodeId) -> Option<NodeId> {
     loop {
         let node = document.get_node(node_id)?;
         if node.data.is_element_with_tag_name(&local_name!("a")) {
-            return node.data.attr(local_name!("href")).and_then(browser_url);
+            return Some(node_id);
         }
         node_id = node.parent?;
     }
@@ -2494,12 +2777,13 @@ fn collect_email_links(document: &HtmlDocument, logical_width: f32) -> Vec<Email
         .filter_map(|(id, (x0, y0, x1, y1))| {
             let node = document.get_node(id)?;
             let url = node.data.attr(local_name!("href")).and_then(browser_url)?;
+            let text = subtree_text(document, id);
             let name = node
                 .data
                 .attr(local_name!("aria-label"))
                 .map(str::to_owned)
                 .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| subtree_text(document, id));
+                .unwrap_or_else(|| text.clone());
             Some(EmailLink {
                 x: x0 / logical_width,
                 y: y0 / logical_width,
@@ -2507,6 +2791,7 @@ fn collect_email_links(document: &HtmlDocument, logical_width: f32) -> Vec<Email
                 height: (y1 - y0) / logical_width,
                 name: if name.is_empty() { url.clone() } else { name },
                 url,
+                text,
             })
         })
         .collect()
@@ -2550,7 +2835,10 @@ mod tests {
             prepared.document.resolve(0.0);
             let node_id = prepared.document.query_selector("#x").unwrap().unwrap();
             let node = prepared.document.get_node(node_id).unwrap();
-            format!("{:?}", node.primary_styles().unwrap().get_font().font_family)
+            format!(
+                "{:?}",
+                node.primary_styles().unwrap().get_font().font_family
+            )
         };
         let fallback = family(r#"<p id="x">x</p>"#);
         assert!(fallback.contains("Arial"), "{fallback}");
@@ -2560,7 +2848,10 @@ mod tests {
             r#"<body><header>h</header><p id="x" style="font-family: Georgia">x</p></body>"#,
         ] {
             let family = family(html);
-            assert!(family.contains("Georgia") && !family.contains("Arial"), "{html}: {family}");
+            assert!(
+                family.contains("Georgia") && !family.contains("Arial"),
+                "{html}: {family}"
+            );
         }
     }
 
@@ -2642,6 +2933,21 @@ mod tests {
         assert!(rendered.links[0].width > 0.0);
         assert!(rendered.links[0].height > 0.0);
         assert!(rendered.links[0].x >= 0.0 && rendered.links[0].x < 1.0);
+    }
+
+    #[test]
+    fn links_that_hide_their_site_behind_a_user_name_are_not_links() {
+        let rendered = prepare_email_html(
+            r#"<!doctype html><html><body><p>
+            <a href="https://bank.example@phish.example/">https://bank.example</a>
+            <a href="https://user:secret@phish.example/login">Sign in</a>
+            <a href="https://bank.example/">Your bank</a>
+            </p></body></html>"#,
+        )
+        .expect("links should parse");
+
+        assert_eq!(rendered.links.len(), 1);
+        assert_eq!(rendered.links[0].url, "https://bank.example/");
     }
 
     #[test]

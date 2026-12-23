@@ -8,6 +8,12 @@ use super::parse_json_column;
 
 pub const CREDENTIAL_SETUP_STATE: &str = "credential_setup";
 
+/// Whether the account `a` is a shared mailbox, as
+/// [`AccountConfig::is_shared_mailbox`] says. Others use it too, so what the
+/// app does by itself to the mail of every account leaves it alone.
+pub(crate) const IS_SHARED: &str =
+    "(COALESCE(TRIM(json_extract(a.settings_json, '$.connection.oauthLoginEmail')), '') <> '')";
+
 fn account_from_row(row: &Row) -> rusqlite::Result<Account> {
     Ok(Account {
         id: row.get("id")?,
@@ -47,6 +53,7 @@ fn config_from_row(row: &Row) -> rusqlite::Result<AccountConfig> {
         username: row.get("username")?,
         jmap_url: row.get("jmap_url")?,
         jmap_account_id: row.get("jmap_account_id")?,
+        ews_url: row.get("ews_url")?,
         incoming_host: row.get("incoming_host")?,
         incoming_port: row.get("incoming_port")?,
         smtp_host: row.get("smtp_host")?,
@@ -74,7 +81,7 @@ pub fn list(conn: &Connection) -> Result<Vec<Account>> {
 pub fn list_configs(conn: &Connection) -> Result<Vec<AccountConfig>> {
     let mut stmt = conn.prepare(
         "SELECT id, email, display_name, name, avatar_url, provider, auth_kind,
-                mail_protocol, username, jmap_url, jmap_account_id, incoming_host,
+                mail_protocol, username, jmap_url, jmap_account_id, ews_url, incoming_host,
                 incoming_port, smtp_host, smtp_port, settings_json
          FROM accounts
          WHERE sync_state <> ?1 AND mail_protocol <> 'local'
@@ -86,10 +93,19 @@ pub fn list_configs(conn: &Connection) -> Result<Vec<AccountConfig>> {
     Ok(rows)
 }
 
+/// When the account was added to this device.
+pub fn created_at(conn: &Connection, id: i64) -> Result<i64> {
+    Ok(conn.query_row(
+        "SELECT created_at FROM accounts WHERE id = ?1",
+        params![id],
+        |row| row.get(0),
+    )?)
+}
+
 pub fn get_config(conn: &Connection, id: i64) -> Result<Option<AccountConfig>> {
     let mut stmt = conn.prepare(
         "SELECT id, email, display_name, name, avatar_url, provider, auth_kind,
-                mail_protocol, username, jmap_url, jmap_account_id, incoming_host,
+                mail_protocol, username, jmap_url, jmap_account_id, ews_url, incoming_host,
                 incoming_port, smtp_host, smtp_port, settings_json
          FROM accounts WHERE id = ?1 AND mail_protocol <> 'local'",
     )?;
@@ -136,6 +152,45 @@ pub fn find_by_mailbox(conn: &Connection, email: &str) -> Result<Option<Account>
     }
 }
 
+/// The account whose sign-in `config` uses: its own, or for a shared
+/// mailbox, the account it was added from. That account keeps the only
+/// tokens, refreshed for both, or for JMAP the only password.
+pub fn token_owner(conn: &Connection, config: &AccountConfig) -> Result<i64> {
+    Ok(sign_in_owner(conn, config)?.map_or(config.id, |owner| owner.id))
+}
+
+/// For a shared mailbox, the account whose sign-in opens it, or `None` for
+/// any other account.
+pub fn sign_in_owner(conn: &Connection, config: &AccountConfig) -> Result<Option<AccountConfig>> {
+    let Some(owner) = config.shared_mailbox_owner() else {
+        return Ok(None);
+    };
+    let kind = if config.mail_protocol == MailProtocol::Jmap {
+        "JMAP"
+    } else {
+        "Outlook"
+    };
+    list_configs(conn)?
+        .into_iter()
+        .find(|account| account.opens_shared_mailbox(config))
+        .map(Some)
+        .ok_or_else(|| {
+            crate::error::CoreError::Other(format!(
+                "{} opens with the {kind} account {owner}, which isn't on this device. Add {owner} to open it.",
+                config.email
+            ))
+        })
+}
+
+/// The shared mailboxes added from the account `owner`, which open with its
+/// sign-in, in the order of the account list.
+pub fn shared_mailboxes_of(conn: &Connection, owner: &AccountConfig) -> Result<Vec<AccountConfig>> {
+    Ok(list_configs(conn)?
+        .into_iter()
+        .filter(|account| owner.opens_shared_mailbox(account))
+        .collect())
+}
+
 /// The protocol of any account, including the one holding mail kept on
 /// this device, which the other functions here leave out: it has no address,
 /// server, or settings.
@@ -167,10 +222,44 @@ pub struct NewAccount<'a> {
     pub username: &'a str,
     pub jmap_url: &'a str,
     pub jmap_account_id: Option<&'a str>,
+    pub ews_url: &'a str,
     pub incoming_host: &'a str,
     pub incoming_port: u16,
     pub smtp_host: &'a str,
     pub smtp_port: u16,
+}
+
+/// The key in `app_settings` of the highest number of an account that a
+/// start over could not keep (`crate::start_over`).
+pub(crate) const NUMBERS_TAKEN: &str = "accounts.numbers_taken";
+
+/// The number a new account gets: the one above every account's, as SQLite
+/// would give it, above every number of an account that a start over could
+/// not keep, and above that of every account whose removal has not come to
+/// its end. What such an account left outside the store is named by its
+/// number until a launch has removed it, and what is left to do of a removal
+/// is done to whatever account has the number then.
+pub(super) fn next_id(conn: &Connection) -> Result<i64> {
+    Ok(conn.query_row(
+        "SELECT MAX(COALESCE((SELECT MAX(id) FROM accounts), 0),
+                    COALESCE((SELECT CAST(value AS INTEGER) FROM app_settings
+                              WHERE key = ?1), 0),
+                    COALESCE((SELECT MAX(account_id) FROM cross_store_operations
+                              WHERE kind = 'remove_account'), 0)) + 1",
+        [NUMBERS_TAKEN],
+        |row| row.get(0),
+    )?)
+}
+
+/// No new account gets a number up to `number` from now on.
+pub(crate) fn numbers_taken_up_to(conn: &Connection, number: i64) -> Result<()> {
+    conn.execute(
+        "INSERT INTO app_settings (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value
+         WHERE CAST(excluded.value AS INTEGER) > CAST(app_settings.value AS INTEGER)",
+        params![NUMBERS_TAKEN, number.to_string()],
+    )?;
+    Ok(())
 }
 
 pub fn insert(conn: &Connection, a: &NewAccount, settings: &AccountSettings) -> Result<i64> {
@@ -187,22 +276,27 @@ pub fn insert_with_sync_state(
     // JMAP advertises top-level mailbox rights during discovery. Outlook
     // Graph has no folder mutations yet.
     let can_create_top_level_mailbox = match a.mail_protocol {
-        MailProtocol::Gmail | MailProtocol::Imap | MailProtocol::Pop3 => true,
-        MailProtocol::Jmap | MailProtocol::OutlookGraph => false,
+        MailProtocol::Gmail
+        | MailProtocol::Imap
+        | MailProtocol::Pop3
+        | MailProtocol::Exchange
+        | MailProtocol::Graph => true,
+        MailProtocol::Jmap => false,
         MailProtocol::Local => {
             return Err(crate::error::CoreError::Other(
                 "mail kept on this device has no account settings".into(),
             ));
         }
     };
+    let id = next_id(conn)?;
     conn.execute(
         "INSERT INTO accounts (email, display_name, avatar_url, provider, auth_kind, mail_protocol, username,
-                               jmap_url, jmap_account_id,
+                               jmap_url, jmap_account_id, ews_url,
                                incoming_host, incoming_port, smtp_host, smtp_port, created_at,
                                sort_order, settings_json, sync_state,
-                               can_create_top_level_mailbox)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,
-                 COALESCE((SELECT MAX(sort_order) + 1 FROM accounts), 0), ?15, ?16, ?17)",
+                               can_create_top_level_mailbox, id)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,
+                 COALESCE((SELECT MAX(sort_order) + 1 FROM accounts), 0), ?16, ?17, ?18, ?19)",
         params![
             a.email,
             a.display_name,
@@ -213,6 +307,7 @@ pub fn insert_with_sync_state(
             a.username,
             a.jmap_url,
             a.jmap_account_id,
+            a.ews_url,
             a.incoming_host,
             a.incoming_port,
             a.smtp_host,
@@ -221,6 +316,7 @@ pub fn insert_with_sync_state(
             settings_json,
             sync_state,
             can_create_top_level_mailbox,
+            id,
         ],
     )?;
     let account_id = conn.last_insert_rowid();
@@ -237,7 +333,8 @@ pub fn insert_with_sync_state(
         MailProtocol::Gmail
         | MailProtocol::Imap
         | MailProtocol::Jmap
-        | MailProtocol::OutlookGraph => {}
+        | MailProtocol::Exchange
+        | MailProtocol::Graph => {}
         MailProtocol::Local => unreachable!("refused above"),
     }
     Ok(account_id)
@@ -296,6 +393,18 @@ pub fn update_password(conn: &Connection, id: i64, a: &NewAccount) -> Result<()>
             "an account can't switch between POP3 and IMAP or JMAP".into(),
         ));
     }
+    // Nothing matches the mail of an Exchange account with the same mail
+    // read another way yet (#809).
+    if (old_protocol == MailProtocol::Exchange) != (a.mail_protocol == MailProtocol::Exchange) {
+        return Err(crate::error::CoreError::Other(
+            "an account can't switch between Exchange and other protocols yet".into(),
+        ));
+    }
+    if (old_protocol == MailProtocol::Graph) != (a.mail_protocol == MailProtocol::Graph) {
+        return Err(crate::error::CoreError::Other(
+            "an account can't switch between Microsoft Graph and other protocols".into(),
+        ));
+    }
     let jmap_identity_changed = (old_protocol == MailProtocol::Jmap
         || a.mail_protocol == MailProtocol::Jmap)
         && (old_protocol != a.mail_protocol
@@ -331,8 +440,9 @@ pub fn update_password(conn: &Connection, id: i64, a: &NewAccount) -> Result<()>
         "UPDATE accounts SET email = ?2, display_name = COALESCE(?3, display_name),
                 avatar_url = ?4, provider = ?5,
                 auth_kind = ?6, mail_protocol = ?7, username = ?8,
-                jmap_url = ?9, jmap_account_id = ?10, incoming_host = ?11, incoming_port = ?12,
-                smtp_host = ?13, smtp_port = ?14, sync_state = 'idle', sync_error = NULL
+                jmap_url = ?9, jmap_account_id = ?10, ews_url = ?11, incoming_host = ?12,
+                incoming_port = ?13, smtp_host = ?14, smtp_port = ?15, sync_state = 'idle',
+                sync_error = NULL
          WHERE id = ?1",
         params![
             id,
@@ -345,6 +455,7 @@ pub fn update_password(conn: &Connection, id: i64, a: &NewAccount) -> Result<()>
             a.username,
             a.jmap_url,
             a.jmap_account_id,
+            a.ews_url,
             a.incoming_host,
             a.incoming_port,
             a.smtp_host,
@@ -455,6 +566,8 @@ pub fn update_password(conn: &Connection, id: i64, a: &NewAccount) -> Result<()>
                 params![id],
             )?;
         }
+        // The old server's contacts stay on this device.
+        super::jmap_contacts::keep_contacts(conn, id)?;
     }
     Ok(())
 }
@@ -473,6 +586,24 @@ pub fn update_oauth_identity(
         params![id, display_name, avatar_url],
     )?;
     Ok(())
+}
+
+/// Keeps the tenant a Microsoft account signed in from, when its sign-in
+/// named one; see [`AccountSettings::microsoft_tenant`].
+pub fn set_microsoft_tenant(conn: &Connection, id: i64, tenant: Option<&str>) -> Result<()> {
+    let Some(tenant) = tenant else {
+        return Ok(());
+    };
+    let Some(mut config) = get_config(conn, id)? else {
+        return Ok(());
+    };
+    if config.settings.microsoft_tenant.as_deref() == Some(tenant) {
+        return Ok(());
+    }
+    // Permission to send searches to one organization never carries over.
+    config.settings.company_directory = false;
+    config.settings.microsoft_tenant = Some(tenant.to_owned());
+    set_settings(conn, id, &config.settings)
 }
 
 /// Stores the spelling of an OAuth account's address that its provider
@@ -544,6 +675,10 @@ pub fn delete(conn: &Connection, id: i64) -> Result<()> {
          WHERE rowid IN (SELECT id FROM messages WHERE account_id = ?1)",
         params![id],
     )?;
+    // Its address books go with it, and their contacts stay on this device.
+    super::carddav::note_kept_contacts(conn, id)?;
+    super::jmap_contacts::note_kept_contacts(conn, id)?;
+    super::graph_sends::forget(conn, id)?;
     conn.execute("DELETE FROM accounts WHERE id = ?1", params![id])?;
     Ok(())
 }
@@ -673,6 +808,7 @@ mod tests {
             username: "me",
             jmap_url: "",
             jmap_account_id: None,
+            ews_url: "",
             incoming_host: "imap.test.dev",
             incoming_port: 993,
             smtp_host: "smtp.test.dev",
@@ -744,6 +880,7 @@ mod tests {
             username: "me",
             jmap_url: "",
             jmap_account_id: None,
+            ews_url: "",
             incoming_host: "imap.test.dev",
             incoming_port: 993,
             smtp_host: "smtp.test.dev",
@@ -823,6 +960,7 @@ mod tests {
             username: "me",
             jmap_url: "",
             jmap_account_id: None,
+            ews_url: "",
             incoming_host: "imap.test.dev",
             incoming_port: 993,
             smtp_host: "smtp.test.dev",
@@ -853,6 +991,7 @@ mod tests {
             username: "updated-user",
             jmap_url: "",
             jmap_account_id: None,
+            ews_url: "",
             incoming_host: "imap2.test.dev",
             incoming_port: 993,
             smtp_host: "smtp2.test.dev",
@@ -894,6 +1033,7 @@ mod tests {
             username: "pending@test.dev",
             jmap_url: "",
             jmap_account_id: None,
+            ews_url: "",
             incoming_host: "imap.gmail.com",
             incoming_port: 993,
             smtp_host: "smtp.gmail.com",
@@ -928,6 +1068,7 @@ mod tests {
             username: email,
             jmap_url: "",
             jmap_account_id: None,
+            ews_url: "",
             incoming_host: "imap.gmail.com",
             incoming_port: 993,
             smtp_host: "smtp.gmail.com",
@@ -1173,6 +1314,7 @@ mod tests {
             username: "me@test.dev",
             jmap_url: "https://mail.test.dev",
             jmap_account_id: Some("account-a"),
+            ews_url: "",
             incoming_host: "",
             incoming_port: 993,
             smtp_host: "",
@@ -1329,6 +1471,7 @@ mod tests {
                 username: email,
                 jmap_url: "",
                 jmap_account_id: None,
+                ews_url: "",
                 incoming_host: "imap.test.dev",
                 incoming_port: 993,
                 smtp_host: "smtp.test.dev",
@@ -1381,6 +1524,7 @@ mod tests {
             username: "me",
             jmap_url: "",
             jmap_account_id: None,
+            ews_url: "",
             incoming_host: "pop.test.dev",
             incoming_port: 995,
             smtp_host: "smtp.test.dev",
@@ -1460,6 +1604,7 @@ mod tests {
             username: "me",
             jmap_url: "",
             jmap_account_id: None,
+            ews_url: "",
             incoming_host: "imap.test.dev",
             incoming_port: 993,
             smtp_host: "smtp.test.dev",
@@ -1499,7 +1644,8 @@ mod tests {
             )
             .unwrap()
         });
-        super::super::sync_failures::record_header(&conn, inbox, 4, None, "bad header").unwrap();
+        super::super::sync_failures::record_header(&conn, inbox, 4, None, "bad header", None)
+            .unwrap();
         let states = |conn: &Connection| {
             actions.map(|action| {
                 crate::db::repo::actions::get(conn, action)
@@ -1614,6 +1760,7 @@ mod tests {
             username: "me@test.dev",
             jmap_url: "https://mail.test.dev",
             jmap_account_id: Some("account-a"),
+            ews_url: "",
             incoming_host: "",
             incoming_port: 993,
             smtp_host: "",
@@ -1658,5 +1805,77 @@ mod tests {
                 .unwrap()
                 .backfill_done
         );
+    }
+
+    /// An Outlook account and the shared mailboxes added from it, with the
+    /// owner's address as given for each.
+    fn outlook_with_shared(conn: &Connection, owner: &str, shared: &[(&str, &str)]) -> Vec<i64> {
+        let add = |email: &str, opened_with: Option<&str>| {
+            let mut account_settings = settings();
+            account_settings.connection.oauth_login_email = opened_with.map(str::to_owned);
+            insert(
+                conn,
+                &NewAccount {
+                    email,
+                    display_name: None,
+                    avatar_url: None,
+                    provider: Provider::Microsoft,
+                    auth_kind: AuthKind::Oauth2,
+                    mail_protocol: MailProtocol::Imap,
+                    username: email,
+                    jmap_url: "",
+                    jmap_account_id: None,
+                    ews_url: "",
+                    incoming_host: "outlook.office365.com",
+                    incoming_port: 993,
+                    smtp_host: "smtp.office365.com",
+                    smtp_port: 587,
+                },
+                &account_settings,
+            )
+            .unwrap()
+        };
+        let mut ids = vec![add(owner, None)];
+        ids.extend(shared.iter().map(|(email, owner)| add(email, Some(owner))));
+        ids
+    }
+
+    #[test]
+    fn a_shared_mailbox_signs_in_with_its_outlook_account() {
+        let conn = crate::db::testutil::conn();
+        crate::db::testutil::seed_account(&conn);
+        let ids = outlook_with_shared(
+            &conn,
+            "Megan@Contoso.test",
+            &[
+                ("sales@contoso.test", "megan@contoso.test"),
+                ("support@contoso.test", " MEGAN@contoso.test "),
+                ("orphan@contoso.test", "gone@contoso.test"),
+            ],
+        );
+        let config = |id| get_config(&conn, id).unwrap().unwrap();
+        let (owner, sales, support, orphan) = (ids[0], ids[1], ids[2], ids[3]);
+
+        // Accounts that aren't shared mailboxes use their own tokens.
+        assert_eq!(token_owner(&conn, &config(1)).unwrap(), 1);
+        assert_eq!(token_owner(&conn, &config(owner)).unwrap(), owner);
+        assert_eq!(token_owner(&conn, &config(sales)).unwrap(), owner);
+        assert_eq!(token_owner(&conn, &config(support)).unwrap(), owner);
+        let error = token_owner(&conn, &config(orphan)).unwrap_err().to_string();
+        assert!(
+            error.contains("orphan@contoso.test opens with the Outlook account gone@contoso.test"),
+            "{error}"
+        );
+
+        let shared = |id| {
+            shared_mailboxes_of(&conn, &config(id))
+                .unwrap()
+                .into_iter()
+                .map(|account| account.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(shared(owner), [sales, support]);
+        assert!(shared(sales).is_empty());
+        assert!(shared(1).is_empty());
     }
 }

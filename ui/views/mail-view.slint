@@ -1,6 +1,6 @@
 import { HorizontalBox } from "std-widgets.slint";
 import { EmailLink, EmailRow, EmailTile, EmailReader, MailProfileRow, SidebarRow, MailLabelRow, MailListEntry, MessageDetails, ThreadMessageRow } from "../models.slint";
-import { LayoutMetrics, MotionSettings } from "../design-system.slint";
+import { LayoutMetrics, MotionSettings, TabStripMetrics } from "../design-system.slint";
 import { MailSidebar } from "../components/sidebar.slint";
 import { WorkspacePaneResizeHandle } from "../components/workspace-layout.slint";
 import { MailListPane } from "mail-list-pane.slint";
@@ -8,7 +8,6 @@ import { BoundReadingPane, ReaderUi } from "../reader-ui.slint";
 import { TabsUi } from "../components/workspace-navigation.slint";
 import { Shortcuts } from "../shortcuts.slint";
 import { Notice } from "../notice.slint";
-import { KeyboardKeys } from "../components/kbd.slint";
 import { LocalMailUi } from "../local-mail.slint";
 import { MovePickerUi } from "../dialogs/move-dialog.slint";
 import { DialogArea } from "../components/window-backdrop.slint";
@@ -41,6 +40,8 @@ export component MailView inherits FocusScope {
     in property <bool> profiles-in-sidebar: false;
     in property <MailProfileRow> active_mail_profile;
     in property <int> account_count;
+    // Whether the list can hold more than one account's mail.
+    in property <bool> spans_accounts: true;
     callback select_mail_profile(string);
     callback create_mail_profile();
     in-out property <string> folder_filter_query: "";
@@ -76,8 +77,19 @@ export component MailView inherits FocusScope {
     in-out property <int> settings_sign_in_account: -1;
     // The account whose settings Settings shows open.
     in-out property <int> settings_open_account: -1;
+    // An Outlook or JMAP account Settings adds a shared mailbox to once it shows
+    // the account.
+    in-out property <int> settings_add_shared_account: -1;
     in-out property <string> compact-page: "list";
     in-out property <bool> folders-open: false;
+    // A phone's navigation along the bottom of the window: its height, and
+    // how much of it shows now, as it slides. The message list keeps clear
+    // of it.
+    in property <length> navigation-height: 0px;
+    in property <length> navigation-cover: 0px;
+    // The list's bars have slid away while the user scrolls it down, and the
+    // navigation follows them.
+    out property <bool> list-bars-hidden: root.compact && root.compact-page == "list" && compact-list-pane.bars-hidden;
     private property <bool> focus-search-after-page-change: false;
     out property <bool> list-focus-visible: root.single-pane
         ? compact-list-pane.keyboard-focus-visible : desktop-list-pane.keyboard-focus-visible;
@@ -100,12 +112,9 @@ export component MailView inherits FocusScope {
     // The shown list's offset, saved with the tab when it is left.
     private property <length> list-scroll-offset: -(root.single-pane ? compact-list-pane.scroll-y : desktop-list-pane.scroll-y);
     changed list-scroll-offset => { TabsUi.list-offset = root.list-scroll-offset; }
-    private property <length> sidebar-minimum-width: 180px;
-    private property <length> list-pane-minimum-width: 300px;
-    private property <length> sidebar-maximum-width: max(root.sidebar-minimum-width,
-        min(480px, root.available-width - LayoutMetrics.divider-width
-            - (root.single-pane ? root.list-pane-minimum-width : root.list-pane-minimum-width + LayoutMetrics.detail-pane-min-width)));
-    private property <length> effective-sidebar-width: root.sidebar-width.clamp(root.sidebar-minimum-width, root.sidebar-maximum-width);
+    // Whether the shown list's loaded rows end near the ones it shows.
+    private property <bool> list-near-end: root.single-pane ? compact-list-pane.near-end : desktop-list-pane.near-end;
+    changed list-near-end => { TabsUi.list-near-end = root.list-near-end; }
     private property <length> list-pane-maximum-width: max(
         root.list-pane-minimum-width,
         root.available-width - root.desktop-sidebar-width - LayoutMetrics.divider-width - LayoutMetrics.detail-pane-min-width
@@ -122,6 +131,7 @@ export component MailView inherits FocusScope {
     out property <length> email-viewport-width: root.single-pane ? compact-reading-pane.email-viewport-width : desktop-reading-pane.email-viewport-width;
     out property <length> email-viewport-height: root.single-pane ? compact-reading-pane.email-viewport-height : desktop-reading-pane.email-viewport-height;
     out property <length> email-scroll-document-height: root.single-pane ? compact-reading-pane.email-scroll-document-height : desktop-reading-pane.email-scroll-document-height;
+    out property <length> email-banner-height: root.single-pane ? compact-reading-pane.email-banner-height : desktop-reading-pane.email-banner-height;
     in property <color> accent;
     in property <color> accent-soft;
     in property <color> avatar-bg;
@@ -148,6 +158,7 @@ export component MailView inherits FocusScope {
     callback select_scope(string);
     callback toggle_folder(int, bool);
     callback toggle_sidebar_section(string, bool);
+    callback toggle_all_accounts();
     callback filter_folders(string);
     callback request_folder_create(int, int, string, string);
     callback request_label_create(int, string, int, string);
@@ -172,6 +183,7 @@ export component MailView inherits FocusScope {
     callback request_mark_all_read(string, string);
     callback set_email_checked(int, bool);
     callback set_all_emails_checked(bool);
+    callback check_email_range(int, int, int);
     callback toggle_mail_label(int, bool);
     callback save_mail_label(int, int, string, color, bool, int);
     callback search_mail_labels(string);
@@ -180,7 +192,6 @@ export component MailView inherits FocusScope {
     callback print_message();
     callback open_message_in_browser();
     callback open_compose();
-    callback open_email_link(string);
     callback report_rendering_issue();
     callback load-remote-images-for-message();
 
@@ -229,49 +240,50 @@ export component MailView inherits FocusScope {
         }
     }
 
-    KeyBinding {
-        keys: Shortcuts.compose;
-        enabled: LocalMailUi.can-send;
+    // Each action's keys come in a list people can change in Settings. Keys
+    // that type a character wait for the Single-key switch.
+    for shortcut in Shortcuts.compose : KeyBinding {
+        keys: shortcut.keys;
+        enabled: LocalMailUi.can-send && Shortcuts.on(shortcut);
         activated => { root.open_compose(); }
     }
     // Text fields keep Ctrl+Z for their own undo.
-    KeyBinding {
-        keys: Shortcuts.undo;
-        enabled: Notice.can-undo;
+    for shortcut in Shortcuts.undo : KeyBinding {
+        keys: shortcut.keys;
+        enabled: Notice.can-undo && Shortcuts.on(shortcut);
         activated => { Notice.act(); }
     }
-    KeyBinding {
-        keys: Shortcuts.search;
+    for shortcut in Shortcuts.search : KeyBinding {
+        keys: shortcut.keys;
+        enabled: Shortcuts.on(shortcut);
         activated => { root.focus-search(); }
     }
-    KeyBinding {
-        keys: Shortcuts.search-alternate;
-        activated => { root.focus-search(); }
-    }
-    KeyBinding {
-        keys: Shortcuts.switch-pane;
+    for shortcut in Shortcuts.switch-pane : KeyBinding {
+        keys: shortcut.keys;
+        enabled: Shortcuts.on(shortcut);
         activated => { root.switch-pane(); }
     }
-    KeyBinding {
-        keys: Shortcuts.check-mail;
+    for shortcut in Shortcuts.check-mail : KeyBinding {
+        keys: shortcut.keys;
+        enabled: Shortcuts.on(shortcut);
         activated => { root.check_mail_in_view(); }
     }
-    KeyBinding {
-        keys: Shortcuts.check-all-mail;
-        activated => { root.sync_mail(); }
-    }
-    if KeyboardKeys.apple : KeyBinding {
-        keys: Shortcuts.check-all-mail-alternate;
+    for shortcut in Shortcuts.check-all-mail : KeyBinding {
+        keys: shortcut.keys;
+        enabled: Shortcuts.on(shortcut);
         activated => { root.sync_mail(); }
     }
 
     init => {
         // A new mail view starts at the top; an earlier view's offset is stale.
         TabsUi.list-offset = root.list-scroll-offset;
+        TabsUi.list-near-end = root.list-near-end;
         if root.single-pane && root.compact-page == "message" { root.focus-reader(); }
         else { root.focus-list(false); }
     }
     changed compact-page => {
+        // Back at the list, its bars show again.
+        if root.compact-page == "list" { compact-list-pane.show-bars(); }
         if root.compact-page == "list" && root.focus-search-after-page-change {
             root.focus-search-after-page-change = false;
             compact-list-pane.focus-search();
@@ -303,6 +315,13 @@ export component MailView inherits FocusScope {
     // that account's settings showing.
     function show-account-settings(account-id: int) {
         root.settings_open_account = account-id;
+        root.open-settings("Accounts");
+    }
+
+    // An Outlook or JMAP account heading's Add shared mailbox: Settings opens on
+    // Accounts with the dialog that adds one to that account.
+    function add-shared-mailbox(account-id: int) {
+        root.settings_add_shared_account = account-id;
         root.open-settings("Accounts");
     }
 
@@ -369,6 +388,7 @@ export component MailView inherits FocusScope {
                 muted-color: root.muted-text;
                 select-scope(scope) => { root.select_scope(scope); }
                 toggle-section(key, open) => { root.toggle_sidebar_section(key, open); }
+                toggle-all-accounts => { root.toggle_all_accounts(); }
                 toggle-folder(id, expanded) => { root.toggle_folder(id, expanded); }
                 filter-folders(query) => { root.filter_folders(query); }
                 request-create-folder(account-id, parent-id, parent-name, account-name) => {
@@ -393,9 +413,11 @@ export component MailView inherits FocusScope {
                     root.open-settings("Accounts");
                 }
                 account-settings(account-id) => { root.show-account-settings(account-id); }
+                add-shared-mailbox(account-id) => { root.add-shared-mailbox(account-id); }
             }
 
             desktop-list-pane := MailListPane {
+                spans-accounts: root.spans_accounts;
                 restores-scroll: !root.single-pane;
                 width: root.effective-list-pane-width;
                 show-avatars: root.show-avatars;
@@ -449,13 +471,14 @@ export component MailView inherits FocusScope {
                     root.message_action_for_email(id, action);
                 }
                 bulk_message_action(action) => { root.bulk_message_action(action); }
-                edit-as-new => { root.compose_message_action("edit_as_new"); }
+                compose_message_action(action) => { root.compose_message_action(action); }
                 toggle_mail_group(key) => { root.toggle_mail_group(key); }
                 open-mail-history => {
                     root.open-settings("Accounts");
                 }
                 set_email_checked(id, checked) => { root.set_email_checked(id, checked); }
                 set_all_emails_checked(checked) => { root.set_all_emails_checked(checked); }
+                check_email_range(anchor, target, previous) => { root.check_email_range(anchor, target, previous); }
             }
 
             WorkspacePaneResizeHandle {
@@ -513,7 +536,6 @@ export component MailView inherits FocusScope {
                 close_preview => { root.close_preview(); root.focus-list(false); }
                 print_message => { root.print_message(); }
                 open_message_in_browser => { root.open_message_in_browser(); }
-                open_email_link(url) => { root.open_email_link(url); }
                 report_rendering_issue => { root.report_rendering_issue(); }
                 load-remote-images-for-message => { root.load-remote-images-for-message(); }
             }
@@ -527,7 +549,9 @@ export component MailView inherits FocusScope {
             y: 0px;
             width: parent.width;
             height: parent.height;
-            background: root.surface;
+            // A look's own layer shows under the strip (TabStripMetrics.layered),
+            // around the list, which has its own ground.
+            background: TabStripMetrics.layered ? transparent : root.surface;
             clip: true;
 
             // Minimal changes the mail content presentation, not desktop
@@ -570,6 +594,7 @@ export component MailView inherits FocusScope {
                     root.compact-page = "list";
                 }
                 toggle-section(key, open) => { root.toggle_sidebar_section(key, open); }
+                toggle-all-accounts => { root.toggle_all_accounts(); }
                 toggle-folder(id, expanded) => { root.toggle_folder(id, expanded); }
                 filter-folders(query) => { root.filter_folders(query); }
                 request-create-folder(account-id, parent-id, parent-name, account-name) => {
@@ -593,9 +618,11 @@ export component MailView inherits FocusScope {
                     root.open-settings("Accounts");
                 }
                 account-settings(account-id) => { root.show-account-settings(account-id); }
+                add-shared-mailbox(account-id) => { root.add-shared-mailbox(account-id); }
             }
 
             compact-list-pane := MailListPane {
+                spans-accounts: root.spans_accounts;
                 restores-scroll: root.single-pane;
                 loading: root.loading;
                 visible: root.compact-page == "list";
@@ -606,10 +633,12 @@ export component MailView inherits FocusScope {
                 height: parent.height;
                 opacity: root.compact-page == "list" ? 1 : 0;
                 animate x { duration: 260ms; easing: spring(0); enabled: MotionSettings.movement; }
-                animate opacity { duration: 170ms; easing: ease-out; }
+                animate opacity { duration: 170ms; easing: ease-out; enabled: MotionSettings.enabled; }
                 compact: root.compact;
                 single-pane-navigation: root.compact;
                 preview-on-navigation: false;
+                navigation-height: root.navigation-height;
+                navigation-cover: root.navigation-cover;
                 show-avatars: root.show-avatars;
                 dense: !root.compact;
                 emails: root.emails;
@@ -671,13 +700,14 @@ export component MailView inherits FocusScope {
                     root.message_action_for_email(id, action);
                 }
                 bulk_message_action(action) => { root.bulk_message_action(action); }
-                edit-as-new => { root.compose_message_action("edit_as_new"); }
+                compose_message_action(action) => { root.compose_message_action(action); }
                 toggle_mail_group(key) => { root.toggle_mail_group(key); }
                 open-mail-history => {
                     root.open-settings("Accounts");
                 }
                 set_email_checked(id, checked) => { root.set_email_checked(id, checked); }
                 set_all_emails_checked(checked) => { root.set_all_emails_checked(checked); }
+                check_email_range(anchor, target, previous) => { root.check_email_range(anchor, target, previous); }
             }
 
             compact-reading-pane := BoundReadingPane {
@@ -693,7 +723,7 @@ export component MailView inherits FocusScope {
                 height: parent.height;
                 opacity: root.compact-page == "message" ? 1 : 0;
                 animate x { duration: 260ms; easing: spring(0); enabled: MotionSettings.movement; }
-                animate opacity { duration: 170ms; easing: ease-out; }
+                animate opacity { duration: 170ms; easing: ease-out; enabled: MotionSettings.enabled; }
                 compact: root.compact;
                 window-width: self.width;
                 has_selected: root.has_selected;
@@ -726,7 +756,6 @@ export component MailView inherits FocusScope {
                 }
                 print_message => { root.print_message(); }
                 open_message_in_browser => { root.open_message_in_browser(); }
-                open_email_link(url) => { root.open_email_link(url); }
                 report_rendering_issue => { root.report_rendering_issue(); }
                 load-remote-images-for-message => { root.load-remote-images-for-message(); }
             }
@@ -741,7 +770,7 @@ export component MailView inherits FocusScope {
                 z: 100;
                 background: #00000055;
                 opacity: root.folders-open ? 1 : 0;
-                animate opacity { duration: 180ms; easing: ease-out; }
+                animate opacity { duration: 180ms; easing: ease-out; enabled: MotionSettings.enabled; }
                 TouchArea {
                     enabled: root.folders-open;
                     accessible-role: button;
@@ -763,7 +792,7 @@ export component MailView inherits FocusScope {
                 drop-shadow-offset-x: 6px;
                 drop-shadow-color: #00000035;
                 animate x { duration: 260ms; easing: spring(0.08); enabled: MotionSettings.movement; }
-                animate opacity { duration: 180ms; easing: ease-out; }
+                animate opacity { duration: 180ms; easing: ease-out; enabled: MotionSettings.enabled; }
                 animate drop-shadow-blur { duration: 180ms; easing: ease-out; enabled: MotionSettings.movement; }
                 touch-mode: true;
                 tight-rows: root.mail_tight_rows;
@@ -809,6 +838,7 @@ export component MailView inherits FocusScope {
                     root.compact-page = "list";
                 }
                 toggle-section(key, open) => { root.toggle_sidebar_section(key, open); }
+                toggle-all-accounts => { root.toggle_all_accounts(); }
                 toggle-folder(id, expanded) => { root.toggle_folder(id, expanded); }
                 filter-folders(query) => { root.filter_folders(query); }
                 request-create-folder(account-id, parent-id, parent-name, account-name) => {
@@ -839,6 +869,10 @@ export component MailView inherits FocusScope {
                 account-settings(account-id) => {
                     root.folders-open = false;
                     root.show-account-settings(account-id);
+                }
+                add-shared-mailbox(account-id) => {
+                    root.folders-open = false;
+                    root.add-shared-mailbox(account-id);
                 }
             }
         }

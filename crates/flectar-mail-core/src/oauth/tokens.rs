@@ -10,8 +10,7 @@ use crate::accounts::credentials::{self, CredentialStoreHandle, Slot};
 use crate::error::{CoreError, Result};
 use crate::models::Provider;
 use crate::net::proxy::{Owner, SharedClient};
-use crate::oauth::flow::{OAuthOutcome, authorize_with_registration_and_broker};
-use crate::oauth::providers::for_provider;
+use crate::oauth::providers::{self, OAuthProviderConfig, for_provider};
 use crate::oauth::redirect::OAuthRedirectBrokerHandle;
 use base64::Engine;
 use std::collections::HashMap;
@@ -24,9 +23,20 @@ struct CachedToken {
     expires_at_ms: i64,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum MailGrant {
+    Primary,
+    GraphShared,
+    GraphContacts,
+    GraphDirectory,
+    GraphSubmission(crate::SendPermission),
+}
+
+type MailTokenCache = HashMap<(i64, MailGrant), CachedToken>;
+
 #[derive(Clone)]
 pub struct TokenProvider {
-    cache: Arc<Mutex<HashMap<i64, CachedToken>>>,
+    cache: Arc<Mutex<MailTokenCache>>,
     /// OAuth providers can rotate refresh tokens. Serialize refresh-token
     /// grants and consent per account so they cannot race and persist
     /// different generations. Accounts remain fully
@@ -34,13 +44,22 @@ pub struct TokenProvider {
     refresh_locks: Arc<Mutex<HashMap<i64, Arc<Mutex<()>>>>>,
     credentials: CredentialStoreHandle,
     oauth_platform: OAuthRedirectBrokerHandle,
+    /// Where an account's address is read, which a platform refresh names
+    /// so that the platform answers for that account and no other.
+    accounts: Option<crate::db::Db>,
 }
 
 const PLATFORM_GOOGLE_PREFIX: &str = "flectar-platform-google-v1:";
+/// What a Play services sign-in stores as its OAuth client. Play services
+/// picks the client from the app's signing certificate and doesn't say which
+/// it was. Nothing reads it back, since a refresh asks Play services again.
+pub(crate) const PLATFORM_GOOGLE_CLIENT: &str = "flectar-platform-google";
 const MAX_OAUTH_TOKEN_BYTES: usize = 256 * 1024;
 const MAX_OAUTH_REGISTRATION_BYTES: usize = 64 * 1024;
 const MAX_TOKEN_LIFETIME_SECONDS: i64 = 366 * 24 * 60 * 60;
 const OAUTH_CREDENTIAL_VERSION: u8 = 1;
+/// Fixed diagnostic used to recognize a confirmed rejection in device sync.
+pub(crate) const TOKEN_REFRESH_REJECTED: &str = "OAuth provider rejected the token refresh";
 
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 struct OAuthCredentialBundle {
@@ -49,9 +68,45 @@ struct OAuthCredentialBundle {
     client_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     client_secret: Option<String>,
+    /// Where an account without a provider renews its tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    issuer: Option<TokenIssuer>,
 }
 
-pub(super) fn validate_token_fields(
+/// Where an account that signs in at its organization's own sign-in page,
+/// as an Exchange account with AD FS does (#809), renews its access tokens,
+/// and what for.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct TokenIssuer {
+    /// The token endpoint.
+    pub token_url: String,
+    /// The resource the tokens are for, as AD FS names a Web API.
+    pub resource: String,
+}
+
+impl TokenIssuer {
+    fn is_valid(&self) -> bool {
+        url::Url::parse(&self.token_url).is_ok_and(|url| is_secure_url(&url))
+            && self.token_url.len() <= 2048
+            && !self.resource.trim().is_empty()
+            && self.resource.len() <= 2048
+            && !self.resource.chars().any(char::is_control)
+    }
+}
+
+/// Whether `url` keeps what goes to it private: HTTPS, or plain HTTP to
+/// this device, as for JMAP and CalDAV servers.
+pub(crate) fn is_secure_url(url: &url::Url) -> bool {
+    let loopback = match url.host() {
+        Some(url::Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(address)) => address.is_loopback(),
+        Some(url::Host::Ipv6(address)) => address.is_loopback(),
+        None => return false,
+    };
+    url.scheme() == "https" || (url.scheme() == "http" && loopback)
+}
+
+pub(crate) fn validate_token_fields(
     access_token: &str,
     expires_in: Option<i64>,
     refresh_token: Option<&str>,
@@ -94,6 +149,10 @@ fn validate_oauth_credentials(credentials: &OAuthCredentialBundle) -> Result<()>
             .client_secret
             .as_deref()
             .is_some_and(|secret| !valid(secret, MAX_OAUTH_REGISTRATION_BYTES))
+        || credentials
+            .issuer
+            .as_ref()
+            .is_some_and(|issuer| !issuer.is_valid())
     {
         return Err(CoreError::Auth(
             "stored OAuth credentials are invalid; reconnect the account".into(),
@@ -106,14 +165,43 @@ fn is_missing_credential(error: &CoreError) -> bool {
     crate::accounts::credentials::is_missing(error)
 }
 
-pub fn platform_google_marker(scopes: &[&str]) -> std::result::Result<String, &'static str> {
+/// The longest address a Play services marker keeps.
+const MAX_PLATFORM_ACCOUNT_BYTES: usize = 320;
+
+/// What a Play services sign-in stores in place of a refresh token: the
+/// scopes it was granted and, when known, the Google account it was for,
+/// spelled as Google reported it. That is how the device names the account,
+/// which a stored address imported with other capitals or dots may not be.
+/// A marker without an account, as sign-ins before it was kept wrote, still
+/// reads.
+pub fn platform_google_marker(
+    scopes: &[&str],
+    account: Option<&str>,
+) -> std::result::Result<String, &'static str> {
     if scopes.is_empty() || scopes.iter().any(|scope| scope.contains('\n')) {
         return Err("invalid platform OAuth scopes");
     }
-    Ok(format!(
+    let engine = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let mut marker = format!(
         "{PLATFORM_GOOGLE_PREFIX}{}",
-        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(scopes.join("\n"))
-    ))
+        engine.encode(scopes.join("\n"))
+    );
+    if let Some(account) = account {
+        if !valid_platform_account(account) {
+            return Err("invalid platform OAuth account");
+        }
+        // The base64url alphabet has no dot, so it can't be mistaken for
+        // part of the scopes.
+        marker.push('.');
+        marker.push_str(&engine.encode(account));
+    }
+    Ok(marker)
+}
+
+fn valid_platform_account(account: &str) -> bool {
+    !account.trim().is_empty()
+        && account.len() <= MAX_PLATFORM_ACCOUNT_BYTES
+        && !account.chars().any(char::is_control)
 }
 
 /// Whether a stored OAuth bundle holds a Play services marker instead of a
@@ -123,18 +211,38 @@ pub(crate) fn is_platform_managed(bundle: &str) -> bool {
         .is_ok_and(|bundle| bundle.refresh_token.starts_with(PLATFORM_GOOGLE_PREFIX))
 }
 
-fn platform_google_scopes(marker: &str) -> Option<Vec<String>> {
+/// What a Play services marker holds.
+#[derive(Debug, PartialEq, Eq)]
+struct PlatformGrant {
+    scopes: Vec<String>,
+    /// The Google account as Google spelled it, if the sign-in kept it.
+    account: Option<String>,
+}
+
+fn platform_google_grant(marker: &str) -> Option<PlatformGrant> {
+    let engine = base64::engine::general_purpose::URL_SAFE_NO_PAD;
     let encoded = marker.strip_prefix(PLATFORM_GOOGLE_PREFIX)?;
-    let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(encoded)
-        .ok()?;
-    let decoded = String::from_utf8(decoded).ok()?;
+    let (encoded_scopes, encoded_account) = match encoded.split_once('.') {
+        Some((scopes, account)) => (scopes, Some(account)),
+        None => (encoded, None),
+    };
+    let decoded = String::from_utf8(engine.decode(encoded_scopes).ok()?).ok()?;
     let scopes = decoded
         .split('\n')
         .filter(|scope| !scope.is_empty())
         .map(str::to_owned)
         .collect::<Vec<_>>();
-    (!scopes.is_empty()).then_some(scopes)
+    if scopes.is_empty() {
+        return None;
+    }
+    let account = match encoded_account {
+        Some(encoded) => {
+            let account = String::from_utf8(engine.decode(encoded).ok()?).ok()?;
+            Some(valid_platform_account(&account).then_some(account)?)
+        }
+        None => None,
+    };
+    Some(PlatformGrant { scopes, account })
 }
 
 #[derive(serde::Deserialize)]
@@ -156,13 +264,67 @@ impl TokenProvider {
             refresh_locks: Arc::default(),
             credentials,
             oauth_platform,
+            accounts: None,
+        }
+    }
+
+    /// Read each account's address from `db`, which a refresh through the
+    /// platform needs.
+    pub fn with_accounts(mut self, db: crate::db::Db) -> Self {
+        self.accounts = Some(db);
+        self
+    }
+
+    /// The address of the account with id `account_id`, which a platform
+    /// refresh asks the platform for.
+    async fn platform_account(&self, account_id: i64) -> Result<String> {
+        let db = self.accounts.clone().ok_or_else(|| {
+            CoreError::Auth(
+                "platform-managed Google authorization needs the account's address".into(),
+            )
+        })?;
+        db.read(move |conn| crate::db::repo::accounts::get(conn, account_id))
+            .await?
+            .map(|account| account.email)
+            .filter(|email| !email.trim().is_empty())
+            .ok_or_else(|| CoreError::NotFound(format!("account {account_id}")))
+    }
+
+    /// The address an interactive Google sign-in for account `account_id`
+    /// names: Google's spelling from a Play services sign-in when it kept
+    /// one, as a refresh names it, otherwise `stored`. Credentials that
+    /// can't be read name `stored` too, since signing in again repairs them.
+    pub(crate) async fn google_login_hint(&self, account_id: i64, stored: &str) -> String {
+        match self
+            .oauth_credentials(account_id, Some(Provider::Gmail))
+            .await
+        {
+            Ok(bundle) => platform_google_grant(&bundle.refresh_token)
+                .and_then(|grant| grant.account)
+                .unwrap_or_else(|| stored.to_owned()),
+            Err(_) => stored.to_owned(),
         }
     }
 
     /// Drop a provider-rejected access token. The next request performs a
     /// refresh-token grant behind the account's single-flight lock.
     pub async fn invalidate(&self, account_id: i64) {
-        self.cache.lock().await.remove(&account_id);
+        self.cache
+            .lock()
+            .await
+            .retain(|(owner, _), _| *owner != account_id);
+    }
+
+    /// Drop `rejected` while it's still the account's cached access token.
+    /// Shared mailboxes sign in with their Outlook account's token, so one
+    /// rejected token can fail several connections at once. The first one
+    /// refreshes it, and the rest take the new token instead of refreshing
+    /// again.
+    pub async fn invalidate_rejected(&self, account_id: i64, rejected: &str) {
+        self.cache
+            .lock()
+            .await
+            .retain(|(owner, _), token| *owner != account_id || token.access_token != rejected);
     }
 
     /// Remove all in-memory secrets and synchronization state for an account
@@ -173,7 +335,10 @@ impl TokenProvider {
             Some(lock) => Some(lock.lock().await),
             None => None,
         };
-        self.cache.lock().await.remove(&account_id);
+        self.cache
+            .lock()
+            .await
+            .retain(|(owner, _), _| *owner != account_id);
         self.refresh_locks.lock().await.remove(&account_id);
     }
 
@@ -211,6 +376,7 @@ impl TokenProvider {
                 refresh_token,
                 client_id,
                 client_secret,
+                issuer: None,
             },
             None => {
                 let existing = self
@@ -239,8 +405,10 @@ impl TokenProvider {
         self.store_oauth_credentials(account_id, &bundle).await?;
         self.remove_legacy_oauth_credentials(account_id).await;
         let expires_at_ms = token_expiry_ms(expires_in);
-        self.cache.lock().await.insert(
-            account_id,
+        let mut cache = self.cache.lock().await;
+        cache.retain(|(owner, _), _| *owner != account_id);
+        cache.insert(
+            (account_id, MailGrant::Primary),
             CachedToken {
                 access_token,
                 expires_at_ms,
@@ -249,11 +417,138 @@ impl TokenProvider {
         Ok(())
     }
 
+    /// Store the tokens of a sign-in at an organization's own sign-in page,
+    /// which `issuer` renews.
+    pub async fn store_issued(
+        &self,
+        account_id: i64,
+        access_token: String,
+        expires_in: Option<i64>,
+        refresh_token: String,
+        client_id: String,
+        issuer: TokenIssuer,
+    ) -> Result<()> {
+        validate_token_fields(&access_token, expires_in, Some(&refresh_token))?;
+        let refresh_lock = self.refresh_lock(account_id).await;
+        let _refresh_guard = refresh_lock.lock().await;
+        let bundle = OAuthCredentialBundle {
+            version: OAUTH_CREDENTIAL_VERSION,
+            refresh_token,
+            client_id,
+            client_secret: None,
+            issuer: Some(issuer),
+        };
+        validate_oauth_credentials(&bundle)?;
+        self.store_oauth_credentials(account_id, &bundle).await?;
+        let mut cache = self.cache.lock().await;
+        cache.retain(|(owner, _), _| *owner != account_id);
+        cache.insert(
+            (account_id, MailGrant::Primary),
+            CachedToken {
+                access_token,
+                expires_at_ms: token_expiry_ms(expires_in),
+            },
+        );
+        Ok(())
+    }
+
     /// A valid access token, refreshed if less than 5 minutes remain.
     pub async fn access_token(&self, account_id: i64, provider: Provider) -> Result<String> {
+        self.cached_mail_token(
+            account_id,
+            MailGrant::Primary,
+            provider,
+            for_provider(provider),
+        )
+        .await
+    }
+
+    /// The mailbox protocol is fixed for the lifetime of the account. Its
+    /// cached access token always belongs to that protocol's resource.
+    pub(crate) async fn graph_mail_token(&self, account_id: i64) -> Result<String> {
+        self.cached_mail_token(
+            account_id,
+            MailGrant::Primary,
+            Provider::Microsoft,
+            Some(&providers::GRAPH_MAIL),
+        )
+        .await
+    }
+
+    /// IMAP, direct Graph delivery and draft uploads require distinct grants.
+    pub(crate) async fn graph_submission_token(
+        &self,
+        account_id: i64,
+        permission: crate::SendPermission,
+    ) -> Result<String> {
+        self.cached_mail_token(
+            account_id,
+            MailGrant::GraphSubmission(permission),
+            Provider::Microsoft,
+            Some(&providers::MICROSOFT),
+        )
+        .await
+    }
+
+    pub(crate) async fn has_submission_token(
+        &self,
+        account_id: i64,
+        permission: crate::SendPermission,
+    ) -> bool {
+        self.cache
+            .lock()
+            .await
+            .get(&(account_id, MailGrant::GraphSubmission(permission)))
+            .is_some_and(|token| token.expires_at_ms - crate::models::now_ms() > 5 * 60 * 1000)
+    }
+
+    pub(crate) async fn forget_graph_contacts(&self, account_id: i64) {
+        self.cache
+            .lock()
+            .await
+            .remove(&(account_id, MailGrant::GraphContacts));
+    }
+
+    pub(crate) async fn forget_graph_directory(&self, account_id: i64) {
+        let lock = self.refresh_lock(account_id).await;
+        let _guard = lock.lock().await;
+        self.cache
+            .lock()
+            .await
+            .remove(&(account_id, MailGrant::GraphDirectory));
+    }
+
+    pub(crate) async fn shared_graph_token(&self, owner: i64) -> Result<String> {
+        self.cached_mail_token(
+            owner,
+            MailGrant::GraphShared,
+            Provider::Microsoft,
+            Some(&providers::GRAPH_SHARED),
+        )
+        .await
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn cache_test_shared_graph_token(&self, owner: i64, token: &str) {
+        self.cache.lock().await.insert(
+            (owner, MailGrant::GraphShared),
+            CachedToken {
+                access_token: token.to_owned(),
+                expires_at_ms: token_expiry_ms(Some(3600)),
+            },
+        );
+    }
+
+    async fn cached_mail_token(
+        &self,
+        account_id: i64,
+        grant: MailGrant,
+        provider: Provider,
+        config: Option<&OAuthProviderConfig>,
+    ) -> Result<String> {
         {
             let cache = self.cache.lock().await;
-            if let Some(tok) = cache.get(&account_id)
+            if let Some(tok) = cache.get(&(account_id, grant))
                 && tok.expires_at_ms - crate::models::now_ms() > 5 * 60 * 1000
             {
                 return Ok(tok.access_token.clone());
@@ -266,83 +561,36 @@ impl TokenProvider {
         // account lock. Recheck before touching the provider.
         {
             let cache = self.cache.lock().await;
-            if let Some(tok) = cache.get(&account_id)
+            if let Some(tok) = cache.get(&(account_id, grant))
                 && tok.expires_at_ms - crate::models::now_ms() > 5 * 60 * 1000
             {
                 return Ok(tok.access_token.clone());
             }
         }
-        let refreshed = self.refresh(account_id, provider, post_form).await?;
+        let refreshed = match grant {
+            MailGrant::GraphDirectory => {
+                self.refresh_scoped(account_id, provider, providers::MS_DIRECTORY_SCOPE)
+                    .await?
+            }
+            MailGrant::GraphContacts => {
+                self.refresh_scoped(account_id, provider, providers::MS_CONTACTS_SCOPE)
+                    .await?
+            }
+            MailGrant::GraphSubmission(permission) => {
+                self.refresh_scoped(account_id, provider, &permission.scopes().join(" "))
+                    .await?
+            }
+            _ => self.refresh(account_id, provider, config).await?,
+        };
         self.cache
             .lock()
             .await
-            .insert(account_id, refreshed.clone());
+            .insert((account_id, grant), refreshed.clone());
         Ok(refreshed.access_token)
     }
 
-    /// Grant extra Microsoft Graph scopes using the account's stored OAuth
-    /// registration. `login_hint` must be the account's email address and is
-    /// checked against the verified sign-in before saving the refresh token.
-    /// A different client ID is rejected with an authentication error, leaving
-    /// the mail bundle authoritative. A matching grant updates only the refresh
-    /// token and preserves the cached mail access token.
-    pub async fn consent_extra_scopes(
-        &self,
-        account_id: i64,
-        provider: Provider,
-        extra_scopes: &[&str],
-        login_hint: &str,
-        open_url: impl FnOnce(String) -> std::result::Result<(), String> + Send,
-    ) -> Result<()> {
-        if provider != Provider::Microsoft {
-            return Err(CoreError::Auth("needs a Microsoft account".into()));
-        }
-        let refresh_lock = self.refresh_lock(account_id).await;
-        let _refresh_guard = refresh_lock.lock().await;
-        // A legacy account can migrate a saved registration. If it has none,
-        // require a reconnect instead of resolving the current Settings value.
-        let bundle = self.oauth_credentials(account_id, None).await?;
-        let outcome = authorize_with_registration_and_broker(
-            provider,
-            &bundle.client_id,
-            bundle.client_secret.as_deref(),
-            extra_scopes,
-            Some(login_hint),
-            self.oauth_platform.clone(),
-            open_url,
-        )
-        .await?;
-        self.merge_scope_consent(account_id, provider, login_hint, bundle, outcome)
-            .await
-    }
-
-    async fn merge_scope_consent(
-        &self,
-        account_id: i64,
-        provider: Provider,
-        login_hint: &str,
-        mut bundle: OAuthCredentialBundle,
-        outcome: OAuthOutcome,
-    ) -> Result<()> {
-        if outcome.client_id != bundle.client_id {
-            return Err(CoreError::Auth(
-                "Graph consent used a different OAuth client ID than the mail account".into(),
-            ));
-        }
-        crate::sign_in_respells(provider, login_hint, &outcome.email)?;
-        bundle.refresh_token = outcome.refresh_token.ok_or_else(|| {
-            CoreError::Auth("Graph consent did not return a refresh token".into())
-        })?;
-        validate_oauth_credentials(&bundle)?;
-        self.store_oauth_credentials(account_id, &bundle).await
-    }
-
-    /// Mint an access token for a *specific* resource scope (e.g. Microsoft
-    /// Graph), separate from the cached mail token. Microsoft issues
-    /// single-resource tokens, so the mail token cannot be reused against
-    /// `graph.microsoft.com`; this runs a dedicated refresh-token grant with an
-    /// explicit `scope` and returns the resulting (Graph-audience) token
-    /// without disturbing the mail cache or the stored mail access token.
+    /// Mint a token for optional features, such as a Microsoft calendar,
+    /// without replacing the cached mail token or changing its audience.
     ///
     /// The refresh token may be rotated by this grant; the new one is persisted
     /// (it stays multi-resource, so mail refresh keeps working). A rejected
@@ -354,22 +602,44 @@ impl TokenProvider {
         provider: Provider,
         scope: &str,
     ) -> Result<String> {
-        self.access_token_for_scope_with_post(account_id, provider, scope, post_form)
-            .await
+        // Frequent lookups and contact sync use independent, narrow grants.
+        let grant = match scope {
+            providers::MS_DIRECTORY_SCOPE => Some(MailGrant::GraphDirectory),
+            providers::MS_CONTACTS_SCOPE => Some(MailGrant::GraphContacts),
+            _ => None,
+        };
+        if provider == Provider::Microsoft
+            && let Some(grant) = grant
+        {
+            return self
+                .cached_mail_token(account_id, grant, provider, None)
+                .await;
+        }
+        let refresh_lock = self.refresh_lock(account_id).await;
+        let _refresh_guard = refresh_lock.lock().await;
+        Ok(self
+            .refresh_scoped(account_id, provider, scope)
+            .await?
+            .access_token)
     }
 
-    async fn access_token_for_scope_with_post(
+    /// The caller holds the account's refresh lock.
+    async fn refresh_scoped(
         &self,
         account_id: i64,
         provider: Provider,
         scope: &str,
-        post: impl AsyncFnOnce(Owner, &str, &[(String, String)]) -> Result<String>,
-    ) -> Result<String> {
-        let refresh_lock = self.refresh_lock(account_id).await;
-        let _refresh_guard = refresh_lock.lock().await;
+    ) -> Result<CachedToken> {
         let cfg =
             for_provider(provider).ok_or_else(|| CoreError::Auth("not an oauth account".into()))?;
         let mut oauth = self.oauth_credentials(account_id, Some(provider)).await?;
+        #[cfg(test)]
+        if let Some(granted) = crate::graph::test_server::granted(&oauth.refresh_token, scope) {
+            return Ok(CachedToken {
+                access_token: granted?,
+                expires_at_ms: token_expiry_ms(Some(3600)),
+            });
+        }
 
         let mut form = vec![
             ("grant_type".to_string(), "refresh_token".to_string()),
@@ -382,20 +652,9 @@ impl TokenProvider {
             form.push(("client_secret".to_string(), cs));
         }
 
-        let body = post(Owner::Account(account_id), cfg.token_url, &form).await?;
-        let tok: TokenResponse = serde_json::from_str(&body).map_err(|_| {
-            // invalid_grant / consent_required => the scope was never granted.
-            if token_error_requires_reauth(&body) {
-                CoreError::NeedsReauth
-            } else if token_error_is_transient(&body) {
-                CoreError::Network("OAuth token service is temporarily unavailable".into())
-            } else {
-                CoreError::Auth(format!(
-                    "scoped token request failed: {}",
-                    crate::http_body::single_line_excerpt(&body, 512)
-                ))
-            }
-        })?;
+        let body = post_form(Owner::Account(account_id), cfg.token_url, &form).await?;
+        let tok: TokenResponse =
+            serde_json::from_str(&body).map_err(|_| refresh_response_error(&body, true))?;
         validate_token_fields(
             &tok.access_token,
             tok.expires_in,
@@ -408,26 +667,47 @@ impl TokenProvider {
             oauth.refresh_token = rt;
             self.store_oauth_credentials(account_id, &oauth).await?;
         }
-        Ok(tok.access_token)
+        Ok(CachedToken {
+            access_token: tok.access_token,
+            expires_at_ms: token_expiry_ms(tok.expires_in),
+        })
     }
 
     async fn refresh(
         &self,
         account_id: i64,
         provider: Provider,
-        post: impl AsyncFnOnce(Owner, &str, &[(String, String)]) -> Result<String>,
+        config: Option<&OAuthProviderConfig>,
     ) -> Result<CachedToken> {
-        let cfg =
-            for_provider(provider).ok_or_else(|| CoreError::Auth("not an oauth account".into()))?;
+        let Some(cfg) = config else {
+            // An account without a provider renews where its sign-in did.
+            let oauth = self.oauth_credentials(account_id, None).await?;
+            return self.refresh_issued(account_id, oauth).await;
+        };
         let mut oauth = self.oauth_credentials(account_id, Some(provider)).await?;
+        #[cfg(test)]
+        if let Some(granted) = crate::graph::test_server::granted(&oauth.refresh_token, "") {
+            return Ok(CachedToken {
+                access_token: granted?,
+                expires_at_ms: token_expiry_ms(Some(3600)),
+            });
+        }
 
         if provider == Provider::Gmail
-            && let Some(scopes) = platform_google_scopes(&oauth.refresh_token)
+            && let Some(grant) = platform_google_grant(&oauth.refresh_token)
         {
-            let scope_refs = scopes.iter().map(String::as_str).collect::<Vec<_>>();
+            let scope_refs = grant.scopes.iter().map(String::as_str).collect::<Vec<_>>();
+            // Name the account: without one, the platform answers for
+            // whichever account it picks, which with two Google accounts on
+            // the device can be the other one. Google's own spelling from
+            // the sign-in comes first, as the device names the account so.
+            let account = match grant.account {
+                Some(account) => account,
+                None => self.platform_account(account_id).await?,
+            };
             let result = self
                 .oauth_platform
-                .authorize_platform(provider, &scope_refs, false)
+                .authorize_platform(provider, &scope_refs, Some(&account), false)
                 .await
                 .ok_or_else(|| {
                     CoreError::Auth("platform-managed Google authorization is unavailable".into())
@@ -446,7 +726,7 @@ impl TokenProvider {
         ];
         // The Microsoft refresh token may cover both Outlook and Graph
         // resources. Ask explicitly for the mail scopes so the resulting
-        // access token always has the audience expected by IMAP and SMTP.
+        // access token has the mailbox's original audience even after incremental consent.
         if provider == Provider::Microsoft {
             form.push(("scope".to_string(), cfg.scopes.join(" ")));
         }
@@ -454,25 +734,51 @@ impl TokenProvider {
             form.push(("client_secret".to_string(), cs));
         }
 
-        let body = post(Owner::Account(account_id), cfg.token_url, &form).await?;
-        let tok: TokenResponse = serde_json::from_str(&body).map_err(|_| {
-            if token_error_requires_reauth(&body) {
-                CoreError::NeedsReauth
-            } else if token_error_is_transient(&body) {
-                CoreError::Network("OAuth token service is temporarily unavailable".into())
-            } else {
-                CoreError::Auth(format!(
-                    "token refresh failed: {}",
-                    crate::http_body::single_line_excerpt(&body, 512)
-                ))
-            }
-        })?;
+        let body = post_form(Owner::Account(account_id), cfg.token_url, &form).await?;
+        let tok: TokenResponse =
+            serde_json::from_str(&body).map_err(|_| refresh_response_error(&body, false))?;
         validate_token_fields(
             &tok.access_token,
             tok.expires_in,
             tok.refresh_token.as_deref(),
         )?;
 
+        if let Some(rt) = tok.refresh_token {
+            oauth.refresh_token = rt;
+            self.store_oauth_credentials(account_id, &oauth).await?;
+        }
+        Ok(CachedToken {
+            access_token: tok.access_token,
+            expires_at_ms: token_expiry_ms(tok.expires_in),
+        })
+    }
+
+    /// Renew the access token of an account whose sign-in names its issuer.
+    async fn refresh_issued(
+        &self,
+        account_id: i64,
+        mut oauth: OAuthCredentialBundle,
+    ) -> Result<CachedToken> {
+        let issuer = oauth
+            .issuer
+            .clone()
+            .ok_or_else(|| CoreError::Auth("not an oauth account".into()))?;
+        let form = vec![
+            ("grant_type".to_string(), "refresh_token".to_string()),
+            ("refresh_token".to_string(), oauth.refresh_token.clone()),
+            ("client_id".to_string(), oauth.client_id.clone()),
+            ("resource".to_string(), issuer.resource),
+        ];
+        let body = post_form(Owner::Account(account_id), &issuer.token_url, &form).await?;
+        let tok: TokenResponse =
+            serde_json::from_str(&body).map_err(|_| refresh_response_error(&body, false))?;
+        validate_token_fields(
+            &tok.access_token,
+            tok.expires_in,
+            tok.refresh_token.as_deref(),
+        )?;
+        // AD FS hands out a new refresh token only when it would last
+        // longer than the one kept.
         if let Some(rt) = tok.refresh_token {
             oauth.refresh_token = rt;
             self.store_oauth_credentials(account_id, &oauth).await?;
@@ -549,6 +855,7 @@ impl TokenProvider {
             refresh_token,
             client_id,
             client_secret,
+            issuer: None,
         };
         validate_oauth_credentials(&bundle)?;
         self.store_oauth_credentials(account_id, &bundle).await?;
@@ -606,11 +913,30 @@ mod platform_marker_tests {
 
     #[test]
     fn platform_google_marker_round_trips_scopes() {
-        let marker = platform_google_marker(&["openid", "scope/a"]).unwrap();
+        let marker = platform_google_marker(&["openid", "scope/a"], None).unwrap();
         assert_eq!(
-            platform_google_scopes(&marker).unwrap(),
-            vec!["openid".to_owned(), "scope/a".to_owned()]
+            platform_google_grant(&marker).unwrap(),
+            PlatformGrant {
+                scopes: vec!["openid".to_owned(), "scope/a".to_owned()],
+                account: None,
+            }
         );
+    }
+
+    #[test]
+    fn platform_google_marker_keeps_the_account_as_google_spelled_it() {
+        let marker =
+            platform_google_marker(&["openid", "scope/a"], Some("john.doe@gmail.com")).unwrap();
+        assert_eq!(
+            platform_google_grant(&marker).unwrap(),
+            PlatformGrant {
+                scopes: vec!["openid".to_owned(), "scope/a".to_owned()],
+                account: Some("john.doe@gmail.com".to_owned()),
+            }
+        );
+        assert!(platform_google_marker(&["openid"], Some("a\nb@gmail.com")).is_err());
+        // A marker whose account part is damaged is no marker at all.
+        assert!(platform_google_grant(&format!("{marker}!")).is_none());
     }
 }
 
@@ -656,6 +982,60 @@ pub async fn post_form(owner: Owner, url: &str, form: &[(String, String)]) -> Re
         ));
     }
     Ok(body)
+}
+
+fn refresh_response_error(body: &str, scoped: bool) -> CoreError {
+    if token_error_requires_reauth(body) {
+        return CoreError::NeedsReauth;
+    }
+    if token_error_is_transient(body) {
+        return CoreError::Network("OAuth token service is temporarily unavailable".into());
+    }
+    let (rejected, invalid) = if scoped {
+        (
+            "OAuth provider rejected the scoped token request",
+            "scoped token request failed",
+        )
+    } else {
+        (
+            TOKEN_REFRESH_REJECTED,
+            "token refresh returned an invalid response",
+        )
+    };
+    token_response_error(body, rejected, invalid)
+}
+
+pub(crate) fn token_response_error(body: &str, rejected: &str, invalid: &str) -> CoreError {
+    // Only fixed codes leave this boundary. Even a short ASCII value in the
+    // provider's error field could contain sensitive data.
+    const KNOWN_CODES: &[&str] = &[
+        "invalid_request",
+        "invalid_client",
+        "invalid_grant",
+        "unauthorized_client",
+        "unsupported_grant_type",
+        "invalid_scope",
+        "redirect_uri_mismatch",
+        "interaction_required",
+        "consent_required",
+        "invalid_resource",
+    ];
+    let response: Option<serde_json::Value> = serde_json::from_str(body).ok();
+    let code = response.as_ref().and_then(|value| value["error"].as_str());
+    let message = match code.filter(|code| !code.is_empty()) {
+        Some(code) if KNOWN_CODES.contains(&code) => format!("{rejected} ({code})"),
+        Some(_) => rejected.into(),
+        None => invalid.into(),
+    };
+    CoreError::Auth(message)
+}
+
+/// Whether `message` is a refresh rejection from [`token_response_error`],
+/// with or without a recognized code.
+pub(crate) fn is_refresh_rejection(message: &str) -> bool {
+    message
+        .strip_prefix(TOKEN_REFRESH_REJECTED)
+        .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with(" ("))
 }
 
 fn token_error_requires_reauth(body: &str) -> bool {
@@ -877,6 +1257,51 @@ mod tests {
         );
     }
 
+    /// Shared mailboxes sign in with their Outlook account's token. When
+    /// one server rejects it, the connections that used it drop it once.
+    #[cfg(desktop)]
+    #[tokio::test]
+    async fn a_rejected_token_is_dropped_only_while_still_cached() {
+        let directory = tempfile::tempdir().unwrap();
+        let credentials: CredentialStoreHandle =
+            Arc::new(credentials::DevelopmentFileCredentialStore::new(
+                directory.path().join("credentials.json"),
+            ));
+        let provider = TokenProvider::new(
+            credentials,
+            Arc::new(crate::oauth::redirect::LoopbackRedirectBroker::default()),
+        );
+        provider
+            .store_initial(
+                17,
+                "fresh".into(),
+                Some(3600),
+                Some("refresh-token".into()),
+                "oauth-client".into(),
+                None,
+            )
+            .await
+            .unwrap();
+
+        // Another connection refreshed the token this one was refused with.
+        provider.invalidate_rejected(17, "stale").await;
+        assert_eq!(
+            provider
+                .access_token(17, Provider::Microsoft)
+                .await
+                .unwrap(),
+            "fresh"
+        );
+        provider.invalidate_rejected(17, "fresh").await;
+        assert!(
+            !provider
+                .cache
+                .lock()
+                .await
+                .contains_key(&(17, MailGrant::Primary))
+        );
+    }
+
     #[cfg(desktop)]
     #[tokio::test]
     async fn legacy_oauth_entries_migrate_to_one_atomic_bundle() {
@@ -937,6 +1362,199 @@ mod tests {
                     .is_err()
             );
         }
+    }
+
+    /// A platform that answers every request with a token, and keeps what
+    /// it was asked for.
+    #[derive(Default)]
+    struct RecordingPlatform {
+        asked: std::sync::Mutex<Vec<(Option<String>, bool)>>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::oauth::redirect::OAuthRedirectBroker for RecordingPlatform {
+        async fn begin(
+            &self,
+            _provider: Provider,
+            _expected_state: &str,
+        ) -> Result<Box<dyn crate::oauth::redirect::OAuthRedirectSession>> {
+            panic!("a platform refresh opens no browser")
+        }
+
+        async fn authorize_platform(
+            &self,
+            _provider: Provider,
+            _scopes: &[&str],
+            account: Option<&str>,
+            interactive: bool,
+        ) -> Option<Result<crate::oauth::redirect::PlatformAuthorization>> {
+            self.asked
+                .lock()
+                .unwrap()
+                .push((account.map(str::to_owned), interactive));
+            Some(Ok(crate::oauth::redirect::PlatformAuthorization {
+                access_token: "platform-access".into(),
+                expires_in: Some(3600),
+            }))
+        }
+    }
+
+    /// Two Gmail accounts whose tokens come from the platform.
+    async fn platform_accounts(
+        directory: &std::path::Path,
+        with_accounts: bool,
+    ) -> (TokenProvider, Arc<RecordingPlatform>) {
+        let db = crate::db::Db::open(&directory.join("mail.db")).unwrap();
+        db.write(|conn| {
+            for (id, email) in [(7, "first@gmail.com"), (8, "second@gmail.com")] {
+                conn.execute(
+                    "INSERT INTO accounts (id, email, provider, auth_kind, username,
+                     incoming_host, incoming_port, smtp_host, smtp_port, created_at,
+                     mail_protocol, settings_json)
+                     VALUES (?1, ?2, 'gmail', 'oauth2', ?2, 'imap.gmail.com', 993,
+                     'smtp.gmail.com', 465, 0, 'gmail',
+                     '{\"connection\":{\"incomingSecurity\":\"tls\",\"smtpSecurity\":\"tls\"}}')",
+                    rusqlite::params![id, email],
+                )?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let credentials: CredentialStoreHandle = Arc::new(
+            credentials::DevelopmentFileCredentialStore::new(directory.join("credentials.json")),
+        );
+        let platform = Arc::new(RecordingPlatform::default());
+        let mut provider = TokenProvider::new(credentials, platform.clone());
+        if with_accounts {
+            provider = provider.with_accounts(db);
+        }
+        let marker = platform_google_marker(&["https://mail.google.com/", "email"], None).unwrap();
+        for id in [7, 8] {
+            provider
+                .store_initial(
+                    id,
+                    "signed-in-access".into(),
+                    Some(3600),
+                    Some(marker.clone()),
+                    PLATFORM_GOOGLE_CLIENT.into(),
+                    None,
+                )
+                .await
+                .unwrap();
+            provider.invalidate(id).await;
+        }
+        (provider, platform)
+    }
+
+    // With two Google accounts on the device, a refresh that named none
+    // could come back with the other account's token.
+    #[tokio::test]
+    async fn a_platform_refresh_names_the_account_it_is_for() {
+        let directory = tempfile::tempdir().unwrap();
+        let (provider, platform) = platform_accounts(directory.path(), true).await;
+
+        assert_eq!(
+            provider.access_token(8, Provider::Gmail).await.unwrap(),
+            "platform-access"
+        );
+        assert_eq!(
+            provider.access_token(7, Provider::Gmail).await.unwrap(),
+            "platform-access"
+        );
+        assert_eq!(
+            *platform.asked.lock().unwrap(),
+            vec![
+                (Some("second@gmail.com".to_owned()), false),
+                (Some("first@gmail.com".to_owned()), false),
+            ]
+        );
+    }
+
+    // A stored address imported with other capitals isn't how the device
+    // names the account: the spelling Google reported at sign-in is.
+    #[tokio::test]
+    async fn a_platform_refresh_names_the_account_as_google_spelled_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let (provider, platform) = platform_accounts(directory.path(), false).await;
+        let marker = platform_google_marker(
+            &["https://mail.google.com/", "email"],
+            Some("first@gmail.com"),
+        )
+        .unwrap();
+        provider
+            .store_initial(
+                7,
+                "signed-in-access".into(),
+                Some(3600),
+                Some(marker),
+                PLATFORM_GOOGLE_CLIENT.into(),
+                None,
+            )
+            .await
+            .unwrap();
+        provider.invalidate(7).await;
+
+        // No address store is attached, so the name can only come from the
+        // marker.
+        assert_eq!(
+            provider.access_token(7, Provider::Gmail).await.unwrap(),
+            "platform-access"
+        );
+        assert_eq!(
+            *platform.asked.lock().unwrap(),
+            vec![(Some("first@gmail.com".to_owned()), false)]
+        );
+    }
+
+    // Signing in again names the account as a refresh does: Google's
+    // spelling when the sign-in kept it, the stored address otherwise.
+    #[tokio::test]
+    async fn a_google_sign_in_again_names_the_account_as_a_refresh_does() {
+        let directory = tempfile::tempdir().unwrap();
+        let (provider, _platform) = platform_accounts(directory.path(), false).await;
+        let marker = platform_google_marker(
+            &["https://mail.google.com/", "email"],
+            Some("john.doe@gmail.com"),
+        )
+        .unwrap();
+        provider
+            .store_initial(
+                7,
+                "signed-in-access".into(),
+                Some(3600),
+                Some(marker),
+                PLATFORM_GOOGLE_CLIENT.into(),
+                None,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            provider.google_login_hint(7, "John.Doe@gmail.com").await,
+            "john.doe@gmail.com"
+        );
+        // A marker without an account, as older sign-ins wrote.
+        assert_eq!(
+            provider.google_login_hint(8, "Second@gmail.com").await,
+            "Second@gmail.com"
+        );
+        // Nothing stored, as when the credentials were lost.
+        assert_eq!(
+            provider.google_login_hint(9, "third@gmail.com").await,
+            "third@gmail.com"
+        );
+    }
+
+    // Without the account's address there is nothing to name, so the
+    // platform is not asked at all.
+    #[tokio::test]
+    async fn a_platform_refresh_without_the_address_asks_nobody() {
+        let directory = tempfile::tempdir().unwrap();
+        let (provider, platform) = platform_accounts(directory.path(), false).await;
+
+        assert!(provider.access_token(7, Provider::Gmail).await.is_err());
+        assert!(platform.asked.lock().unwrap().is_empty());
     }
 
     #[cfg(desktop)]
@@ -1040,6 +1658,56 @@ mod tests {
         assert!(!token_error_requires_reauth(
             r#"{"error":"invalid_client"}"#
         ));
+    }
+
+    #[test]
+    fn refresh_errors_do_not_include_the_response() {
+        let rejection = r#"{"error":"invalid_client","error_description":"fictional-value"}"#;
+        assert_eq!(
+            refresh_response_error(rejection, false).to_string(),
+            "auth failed: OAuth provider rejected the token refresh (invalid_client)"
+        );
+        assert_eq!(
+            refresh_response_error(rejection, true).to_string(),
+            "auth failed: OAuth provider rejected the scoped token request (invalid_client)"
+        );
+        assert_eq!(
+            refresh_response_error(r#"{"error":"invalid_resource"}"#, false).to_string(),
+            "auth failed: OAuth provider rejected the token refresh (invalid_resource)"
+        );
+        let unknown = r#"{"error":"fictional_value","error_description":"reader@example.test"}"#;
+        assert_eq!(
+            refresh_response_error(unknown, false).to_string(),
+            format!("auth failed: {TOKEN_REFRESH_REJECTED}")
+        );
+        let invalid = r#"{"refresh_token":"fictional-value""#;
+        assert!(
+            matches!(refresh_response_error(invalid, false), CoreError::Auth(message) if message == "token refresh returned an invalid response")
+        );
+    }
+
+    #[test]
+    fn device_sync_recognizes_every_refresh_rejection() {
+        let refresh_message = |body, scoped| match refresh_response_error(body, scoped) {
+            CoreError::Auth(message) => message,
+            error => panic!("{error}"),
+        };
+        for body in [
+            r#"{"error":"invalid_client"}"#,
+            r#"{"error":"fictional_value"}"#,
+        ] {
+            assert!(is_refresh_rejection(&refresh_message(body, false)));
+        }
+        // A scoped request is not the sign-in device sync checks, and a page
+        // that isn't JSON came from something in between.
+        assert!(!is_refresh_rejection(&refresh_message(
+            r#"{"error":"invalid_client"}"#,
+            true
+        )));
+        assert!(!is_refresh_rejection(&refresh_message(
+            "<html><title>Sign in to the network</title>",
+            false
+        )));
     }
 
     #[test]

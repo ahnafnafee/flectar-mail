@@ -157,12 +157,14 @@ fn open(services: impl FnOnce() -> Result<EngineServices, String>) -> Result<Hol
         };
         let core = Arc::new(core);
         // Shows the reminders due and keeps the alarm set for the next.
-        reminders::spawn(
-            &handle,
-            Arc::clone(&core),
-            Arc::clone(&host),
-            headless.clone(),
-        );
+        if host.shows_reminders() {
+            reminders::spawn(
+                &handle,
+                Arc::clone(&core),
+                Arc::clone(&host),
+                headless.clone(),
+            );
+        }
         // Runs the errands that waited for the store.
         super::dispatch_through(&handle, core, Some(host), headless);
     });
@@ -182,13 +184,7 @@ fn open(services: impl FnOnce() -> Result<EngineServices, String>) -> Result<Hol
 /// The UI's language, as the window chooses it from the user's
 /// `preference`.
 fn language(preference: &str) -> &'static str {
-    match crate::normalized_language_preference(preference) {
-        "system" => sys_locale::get_locale()
-            .as_deref()
-            .and_then(crate::bundled_language_for_locale)
-            .unwrap_or("en"),
-        language => language,
-    }
+    crate::ui_language::selected_language(crate::normalized_language_preference(preference))
 }
 
 /// Close the store opened for errands once nothing holds it.

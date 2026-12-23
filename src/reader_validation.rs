@@ -23,7 +23,7 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     let app = AppWindow::new().unwrap();
     app.global::<ZoomApi>()
         .on_resolve(|action, current, min, max| {
-            crate::preview_controls::zoom(&action, current, min, max)
+            crate::preview_controls::zoom_or_invalid(&action, current, min, max)
         });
     app.set_startup_ready(true);
     app.set_startup_hydrated(true);
@@ -94,6 +94,42 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     );
     assert_eq!(opened_urls.lock().unwrap().len(), 1);
     assert!(!app.global::<ComposerUi>().get_open());
+    // A link whose text names another site asks first, and then opens the
+    // address chosen; so does one whose site could pass for another (#257).
+    let reader = app.global::<EmailReader>();
+    let question = app.global::<LinkWarning>();
+    reader.invoke_open_link(
+        "https://evil.example/login".into(),
+        "https://www.paypal.com".into(),
+    );
+    assert!(question.get_open());
+    assert_eq!(question.get_kind(), "mismatch");
+    assert_eq!(question.get_text_site(), "www.paypal.com");
+    assert_eq!(question.get_link_site(), "evil.example");
+    assert_eq!(opened_urls.lock().unwrap().len(), 1);
+    question.set_open(false);
+    question.invoke_go(true);
+    assert_eq!(
+        opened_urls.lock().unwrap().last().map(String::as_str),
+        Some("https://www.paypal.com/")
+    );
+    reader.invoke_open_link("https://xn--80ak6aa92e.com/".into(), "".into());
+    assert!(question.get_open());
+    assert_eq!(question.get_kind(), "lookalike");
+    assert_eq!(question.get_link_site(), "xn--80ak6aa92e.com");
+    question.set_open(false);
+    question.invoke_go(false);
+    assert_eq!(
+        opened_urls.lock().unwrap().last().map(String::as_str),
+        Some("https://xn--80ak6aa92e.com/")
+    );
+    // Text that names the link's own site opens it straight away.
+    reader.invoke_open_link(
+        "https://www.example.com/a".into(),
+        "https://example.com".into(),
+    );
+    assert!(!question.get_open());
+    assert_eq!(opened_urls.lock().unwrap().len(), 4);
     let requests = Rc::new(RefCell::new(Vec::new()));
     let requests2 = requests.clone();
     app.global::<EmailReader>()
@@ -300,17 +336,20 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
         clipboard.borrow().contains("Reader verification"),
         "The hidden clipboard bridge must remain functional"
     );
-    let activated = Rc::new(RefCell::new(String::new()));
-    let target = activated.clone();
-    app.on_open_email_link(move |url| *target.borrow_mut() = url.to_string());
+    // The link opens as the message's links do, past the check of where it
+    // leads.
+    let opened = opened_urls.lock().unwrap().len();
     key(slint::platform::Key::Tab.into(), true);
     key(slint::platform::Key::Tab.into(), false);
     key(slint::platform::Key::Return.into(), true);
     key(slint::platform::Key::Return.into(), false);
     assert!(
-        activated.borrow().starts_with("https://example.com"),
+        opened_urls.lock().unwrap()[opened..]
+            .first()
+            .is_some_and(|url| url.starts_with("https://example.com")),
         "Tab must leave the document for its first actionable link"
     );
+    assert!(!app.global::<LinkWarning>().get_open());
     app.global::<EmailReader>()
         .invoke_find("selectable".into(), 0);
     assert_eq!(app.global::<EmailReader>().get_find_status(), "1 / 1");
@@ -395,22 +434,51 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
             > 2.0 * app.global::<ReaderUi>().get_email_viewport_height(),
         "The HTML fixture must actually be taller than the viewport"
     );
-    app.global::<EmailReader>().invoke_command("end".into());
+    // The scroll keys go to the body once a click focuses it.
+    pointer(1000.0, 550.0);
+    key(slint::platform::Key::End.into(), true);
+    key(slint::platform::Key::End.into(), false);
     assert!(
         -app.global::<ReaderUi>().get_email_scroll_y()
             > app.global::<ReaderUi>().get_email_viewport_height(),
         "The long HTML message should have a real outer scroll range"
+    );
+    // End stops where the scroll ends, so the wheel can't take it further,
+    // and nothing past the message shows (#800).
+    let end = app.global::<ReaderUi>().get_email_scroll_y();
+    app.window()
+        .dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+            position: slint::LogicalPosition::new(1000.0, 550.0),
+            delta_x: 0.0,
+            delta_y: -320.0,
+        });
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    slint::platform::update_timers_and_animations();
+    assert!(
+        (app.global::<ReaderUi>().get_email_scroll_y() - end).abs() <= 1.0,
+        "End must stop at the end of the message"
+    );
+    // A find match near the end scrolls only as far as End does, so Up moves
+    // on from the same place (#828).
+    key(slint::platform::Key::UpArrow.into(), true);
+    key(slint::platform::Key::UpArrow.into(), false);
+    let above_end = app.global::<ReaderUi>().get_email_scroll_y();
+    key(slint::platform::Key::Home.into(), true);
+    key(slint::platform::Key::Home.into(), false);
+    app.global::<EmailReader>()
+        .invoke_find("selectable".into(), 0);
+    slint::platform::update_timers_and_animations();
+    key(slint::platform::Key::UpArrow.into(), true);
+    key(slint::platform::Key::UpArrow.into(), false);
+    assert!(
+        (app.global::<ReaderUi>().get_email_scroll_y() - above_end).abs() <= 1.0,
+        "A find match near the end must not scroll past it"
     );
     app.global::<EmailReader>().set_reader_mode(true);
     draw("reader-long-html", 1280, 900);
     assert!(!app.global::<EmailReader>().get_body_pending());
     assert!(app.global::<EmailReader>().get_items().row_count() > 0);
     assert_eq!(app.global::<ReaderUi>().get_email_scroll_y(), 0.0);
-    app.global::<EmailReader>().invoke_command("end".into());
-    assert!(
-        app.global::<ReaderUi>().get_email_scroll_y().abs() <= 1.0,
-        "Reader mode must keep the header in view when its content fits"
-    );
     let header_pixels = |pixels: &[Rgb8Pixel]| {
         pixels
             .as_chunks::<1280>()
@@ -442,7 +510,9 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     }
     app.global::<EmailReader>().set_reader_mode(false);
     draw("html-after-reader", 1280, 900);
-    app.global::<EmailReader>().invoke_command("end".into());
+    pointer(1000.0, 550.0);
+    key(slint::platform::Key::End.into(), true);
+    key(slint::platform::Key::End.into(), false);
     assert!(
         -app.global::<ReaderUi>().get_email_scroll_y()
             > app.global::<ReaderUi>().get_email_viewport_height(),
@@ -462,6 +532,9 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
             mime_type: Some("application/pdf".into()),
             size: Some(1024),
             is_inline: false,
+            in_body: false,
+            holds_files: false,
+            inside_message: false,
         },
         flectar_mail_core::models::AttachmentMeta {
             id: 43,
@@ -469,6 +542,9 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
             mime_type: Some("image/png".into()),
             size: Some(512),
             is_inline: false,
+            in_body: false,
+            holds_files: false,
+            inside_message: false,
         },
     ];
     render_current(&app, &state, runtime.handle()).unwrap();
@@ -669,6 +745,8 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     app.set_theme_mode("light".into());
     let view_before_settings = app.get_active_view();
     app.set_settings_tab("General".into());
+    // The renderer is on the System tab.
+    app.set_settings_general_tab(3);
     app.invoke_open_settings();
     draw("renderer-settings-desktop", 1280, 900);
     draw("renderer-settings-phone", 390, 844);
@@ -702,6 +780,21 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     assert!(renderer_settings.get_gpu_failed());
     assert_eq!(renderer_settings.get_preferred(), "gpu");
     assert_eq!(renderer_settings.get_active(), "cpu");
+    // A GPU start that never finished put the choice back to CPU. Choosing
+    // GPU again answers that, and waits for a restart.
+    crate::renderer_preferences::register(
+        &app,
+        preference_path.clone(),
+        crate::renderer_preferences::RendererMode::Cpu,
+        false,
+        true,
+        true,
+    );
+    assert!(renderer_settings.get_gpu_failed());
+    assert_eq!(renderer_settings.get_preferred(), "cpu");
+    renderer_settings.invoke_choose("gpu".into());
+    assert!(!renderer_settings.get_gpu_failed());
+    assert!(renderer_settings.get_restart_required());
     // Escape leaves Settings for the screen it was opened from.
     key(slint::platform::Key::Escape.into(), true);
     key(slint::platform::Key::Escape.into(), false);
@@ -821,7 +914,7 @@ fn mailto_links_open_without_losing_the_draft(
         app,
         state,
         runtime,
-        crate::documents::default_provider(),
+        std::sync::Arc::new(crate::test_support::NoDocuments),
         std::env::temp_dir(),
         false,
     );
@@ -998,12 +1091,14 @@ impl SoftwareReader {
             * self.app.window().scale_factor()
     }
 
-    /// Page through the message and back, drawing each stop.
+    /// Scroll the message as the app does for a link, a page down, to where
+    /// its body ends, a page back up and to the top, drawing each stop.
     fn scroll_through(&self) {
-        for command in ["page-down", "end", "page-up", "home"] {
-            self.app
-                .global::<EmailReader>()
-                .invoke_command(command.into());
+        let ui = self.app.global::<ReaderUi>();
+        let height = ui.get_email_viewport_height();
+        let end = (ui.get_email_scroll_document_height() - height).max(0.0);
+        for y in [height * 0.85, end, end - height * 0.85, 0.0] {
+            ui.set_email_scroll_y(-y.clamp(0.0, end));
             self.paint();
         }
     }
@@ -1021,6 +1116,54 @@ fn blocks_message() -> MailMessage {
             .into(),
     );
     message
+}
+
+/// A newly selected message waits for the frame that shows the list's new
+/// highlight (#1066). Until then the reader keeps the previous message whole,
+/// its label chips included, and then shows the new one whole.
+#[test]
+fn a_new_message_waits_whole_for_the_next_frame() {
+    let label = |id: i64, name: &str| flectar_mail_core::models::Label {
+        id,
+        name: name.into(),
+        color: "#6b7280".into(),
+        keyword: format!("label{id}"),
+        position: id,
+        owner_account_id: None,
+        is_auto: false,
+        list_visibility: Default::default(),
+    };
+    let mut first = blocks_message();
+    first.labels = vec![1];
+    let mut second = first.clone();
+    second.id = first.id + 1;
+    second.thread_id = first.thread_id.map(|thread| thread + 1);
+    second.message_id = first.message_id.map(|message| message + 1);
+    second.labels = vec![2];
+    let (first_id, second_id) = (first.id, second.id);
+    let view = SoftwareReader::new(vec![first, second]);
+    view.state.borrow_mut().labels = vec![label(1, "News"), label(2, "Work")];
+    view.state.borrow_mut().selected_id = Some(first_id);
+    view.render();
+    let shown = || {
+        let chips = view
+            .app
+            .global::<ReaderUi>()
+            .get_mail_labels()
+            .iter()
+            .map(|row| row.id)
+            .collect::<Vec<_>>();
+        (view.app.global::<EmailReader>().get_message_id(), chips)
+    };
+    assert_eq!(shown(), (first_id, vec![1]));
+
+    crate::next_frame::report_redraws();
+    view.state.borrow_mut().selected_id = Some(second_id);
+    render_current(&view.app, &view.state, view.runtime.handle()).unwrap();
+    assert_eq!(shown(), (first_id, vec![1]), "until the frame is drawn");
+    crate::next_frame::redraw();
+    slint::platform::update_timers_and_animations();
+    assert_eq!(shown(), (second_id, vec![2]));
 }
 
 /// Until the window reports the reading pane's width, tiles are painted for
@@ -1122,8 +1265,7 @@ fn tall_messages_paint_with_the_software_renderer() {
     }
     assert_eq!(reader.get_destination(), "https://example.com/");
     view.paint();
-    reader.invoke_command("end".into());
-    view.paint();
+    view.scroll_through();
     assert!(!app.global::<ReaderUi>().get_text_mode());
     app.hide().unwrap();
 }

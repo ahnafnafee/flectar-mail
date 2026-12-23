@@ -8,7 +8,8 @@ use crate::db::repo::calendar::{CalendarVersion, NewEvents};
 use crate::error::{CoreError, Result};
 use crate::events::CoreEvent;
 use crate::models::{
-    Address, CalendarEvent, EventAttendee, InvitationCard, InvitationKind, RsvpEventArgs, now_ms,
+    Address, CalendarEvent, EventAttendee, InvitationCard, InvitationKind, Provider, RsvpEventArgs,
+    now_ms,
 };
 use crate::{Core, caldav, calendar};
 
@@ -57,6 +58,10 @@ struct Shown {
     /// The calendar the message carries, whose exceptions a repeating event
     /// skips.
     calendar: Option<String>,
+    /// How many other events the calendar holds, such as the other tickets
+    /// of an order. Occurrences of one event changed on their own don't
+    /// count.
+    more_events: usize,
 }
 
 impl Shown {
@@ -69,8 +74,21 @@ impl Shown {
             .iter()
             .filter(|event| event.uid == uid)
             .min_by_key(|event| (event.recurrence_id_ms.is_some(), event.recurrence_id_ms))?;
+        let more_events = events
+            .iter()
+            .map(|event| event.uid.as_str())
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+            - 1;
+        let kind = match InvitationKind::of(shown.method.as_deref()) {
+            // An invitation is to one event (RFC 5546 section 3.2.2), and an
+            // answer to it answers that event alone. Events of others are
+            // only added, as Outlook imports such a file.
+            InvitationKind::Request if more_events > 0 => InvitationKind::Publish,
+            kind => kind,
+        };
         Some(Self {
-            kind: InvitationKind::of(shown.method.as_deref()),
+            kind,
             title: shown.summary.clone(),
             starts_at: shown.starts_at_ms,
             ends_at: shown.ends_at_ms,
@@ -89,6 +107,7 @@ impl Shown {
             dtstamp: shown.dtstamp_ms,
             uid,
             calendar: Some(text),
+            more_events,
         })
     }
 
@@ -126,6 +145,7 @@ impl Shown {
             sequence: version.sequence,
             dtstamp: version.dtstamp,
             calendar: None,
+            more_events: 0,
         }
     }
 
@@ -164,19 +184,49 @@ impl Core {
     /// The event of the invitation a message carries, in the user's
     /// calendar: added to it first when the calendar doesn't have it, as for
     /// an invitation held until answered (`AddInvitations`) or an event
-    /// only shared with the user. An event they removed from the calendar
-    /// before comes back.
+    /// only shared with the user. The other events the message's calendar
+    /// holds are added with it, and events the user removed from the
+    /// calendar before come back. An event the calendar has changes only
+    /// when its organizer sent the message, as the message's sender
+    /// verification confirms.
     pub async fn add_invitation(&self, message_id: i64) -> Result<i64> {
+        self.take_invitation(message_id, false, true).await
+    }
+
+    /// Change the event the calendar has as the message says, although its
+    /// sender wasn't confirmed: the card said so, and the user chose to
+    /// trust it (RFC 6047 section 3).
+    pub async fn trust_invitation(&self, message_id: i64) -> Result<i64> {
+        self.take_invitation(message_id, true, false).await
+    }
+
+    /// With `adding`, new events become the user's own and go up to their
+    /// calendar (see [`repo::calendar::keep_added`]).
+    async fn take_invitation(
+        &self,
+        message_id: i64,
+        user_trusts: bool,
+        adding: bool,
+    ) -> Result<i64> {
+        if self.mail_links_are_stale() {
+            return Err(CoreError::NotFound("invitation".into()));
+        }
         let text = self
             .calendar_db
             .read(move |conn| repo::calendar::message_calendar(conn, message_id))
             .await?
             .ok_or_else(|| CoreError::NotFound("invitation".into()))?;
-        let uid = calendar::parse_ics(&text)
+        let mut seen = std::collections::HashSet::new();
+        let uids: Vec<String> = calendar::parse_ics(&text)
+            .into_iter()
+            .map(|event| event.uid)
+            .filter(|uid| seen.insert(uid.clone()))
+            .collect();
+        let uid = uids
             .first()
-            .map(|event| event.uid.clone())
+            .cloned()
             .ok_or_else(|| CoreError::NotFound("invitation".into()))?;
-        let (account_id, own, from) = self
+        let (account_id, own, from, confirmed) = self
             .db
             .read(move |conn| {
                 let row = repo::messages::get_row(conn, message_id)?
@@ -188,27 +238,44 @@ impl Core {
                         "move the message out of Spam or Trash first".into(),
                     ));
                 }
+                let (from, confirmed) = repo::messages::senders(conn, &[message_id])?
+                    .remove(&message_id)
+                    .unwrap_or_default();
                 Ok((
                     row.account_id,
                     repo::sender_identities::own_addresses(conn, row.account_id)?,
-                    repo::messages::senders(conn, &[message_id])?
-                        .remove(&message_id)
-                        .map(|(from, _)| from)
-                        .unwrap_or_default(),
+                    from,
+                    confirmed,
                 ))
             })
             .await?;
-        let event_id = self
+        let (event_id, added) = self
             .calendar_db
             .write(move |conn| {
                 let tx = conn.transaction()?;
-                if let Some(removed) = repo::calendar::version(&tx, account_id, &uid)?
-                    .filter(|stored| stored.deleted && stored.event.calendar_id.is_none())
-                {
-                    repo::calendar::hard_delete(&tx, removed.event.id)?;
+                for uid in &uids {
+                    if let Some(removed) = repo::calendar::version(&tx, account_id, uid)?
+                        .filter(|stored| stored.deleted)
+                    {
+                        let id = removed.event.id;
+                        let on_server = repo::calendar::sync_row_for(&tx, id)?
+                            .is_some_and(|row| row.caldav_href.is_some());
+                        if removed.event.calendar_id.is_none() {
+                            repo::calendar::hard_delete(&tx, id)?;
+                        } else if removed.event.message_id.is_some() {
+                            // Its deletion hasn't reached the server yet.
+                            if on_server {
+                                repo::calendar::restore_added(&tx, id)?;
+                            } else {
+                                repo::calendar::hard_delete(&tx, id)?;
+                            }
+                        }
+                    }
                 }
-                // The user chose to act on this message, but it still changes
-                // an event the calendar has only when its organizer sent it.
+                // The user chose to add or answer this message, so an event
+                // the calendar doesn't have joins it. One it has changes only
+                // when its organizer sent the message, as its sender
+                // verification confirms or the user chose to trust.
                 repo::calendar::apply_invitation(
                     &tx,
                     account_id,
@@ -218,19 +285,62 @@ impl Core {
                     NewEvents::Add,
                     repo::calendar::Originator {
                         email: &from,
-                        trusted: true,
+                        trusted: confirmed || user_trusts,
                     },
                 )?;
-                let added = repo::calendar::version(&tx, account_id, &uid)?
+                let added = if adding {
+                    repo::calendar::keep_added(&tx, account_id, message_id, &uids)?
+                } else {
+                    Vec::new()
+                };
+                for event_id in &added {
+                    Self::queue_cal_push(&tx, *event_id, account_id, "cal_put", false)?;
+                }
+                let event_id = repo::calendar::version(&tx, account_id, &uid)?
                     .filter(|stored| !stored.deleted)
-                    .map(|stored| stored.event.id);
+                    .map(|stored| stored.event.id)
+                    .ok_or_else(|| CoreError::Other("this message has no event to add".into()))?;
                 tx.commit()?;
-                Ok(added)
+                Ok((event_id, added))
             })
-            .await?
-            .ok_or_else(|| CoreError::Other("this message has no event to add".into()))?;
+            .await?;
+        if !added.is_empty() {
+            self.nudge_cal(Some(account_id)).await;
+            self.put_added_in_outlook(account_id, &added).await?;
+            self.bus.emit(CoreEvent::RemindersChanged);
+        }
         self.bus.emit(CoreEvent::CalendarUpdated { account_id });
         Ok(event_id)
+    }
+
+    /// Put the events just added in the calendar of a Microsoft account
+    /// without a calendar connection, as one made there is (see
+    /// [`Core::create_event_with_details`]).
+    async fn put_added_in_outlook(&self, account_id: i64, added: &[i64]) -> Result<()> {
+        let microsoft = self
+            .db
+            .read(move |conn| repo::accounts::get(conn, account_id))
+            .await?
+            .is_some_and(|account| account.provider == Provider::Microsoft);
+        if !microsoft
+            || self
+                .calendar_db
+                .read(move |conn| repo::caldav::account_has_connections(conn, account_id))
+                .await?
+        {
+            return Ok(());
+        }
+        for event_id in added.iter().copied() {
+            let takes = self
+                .calendar_db
+                .read(move |conn| repo::calendar::sync_row_for(conn, event_id))
+                .await?
+                .is_some_and(|row| crate::graphcal::takes(&row));
+            if takes && let Err(e) = self.push_event_to_graph(account_id, event_id).await {
+                tracing::warn!(error = %e, "graph: could not sync event to Outlook calendar");
+            }
+        }
+        Ok(())
     }
 
     /// Answer the invitation a message carries, or with `occurrence` one
@@ -243,7 +353,7 @@ impl Core {
         response: &str,
         occurrence: Option<i64>,
     ) -> Result<CalendarEvent> {
-        let event_id = self.add_invitation(message_id).await?;
+        let event_id = self.take_invitation(message_id, false, false).await?;
         let notify = self
             .db
             .read(move |conn| {
@@ -267,6 +377,9 @@ impl Core {
     /// The card above a message that carries a calendar, or None for a
     /// message without one.
     pub async fn invitation_card(&self, message_id: i64) -> Result<Option<InvitationCard>> {
+        if self.mail_links_are_stale() {
+            return Ok(None);
+        }
         let (text, recorded_uid) = self
             .calendar_db
             .read(move |conn| {
@@ -298,19 +411,33 @@ impl Core {
                 let own = repo::sender_identities::own_addresses(conn, row.account_id)?;
                 let kept_out =
                     repo::messages::kept_from_calendar(conn, &[message_id])?.contains(&message_id);
-                Ok(Some((row.account_id, own, kept_out)))
+                let sender = repo::messages::senders(conn, &[message_id])?
+                    .remove(&message_id)
+                    .unwrap_or_default();
+                Ok(Some((row.account_id, own, kept_out, sender)))
             })
             .await?;
-        let Some((account_id, own, kept_out)) = mail else {
+        let Some((account_id, own, kept_out, (from, confirmed))) = mail else {
             return Ok(None);
         };
         let lookup = uid.clone();
-        let (stored, same_meeting) = self
+        let mine = own.clone();
+        let unconfirmed_text = shown
+            .as_ref()
+            .and_then(|shown| shown.calendar.clone())
+            .filter(|_| !confirmed);
+        let (stored, same_meeting, awaits_trust) = self
             .calendar_db
             .read(move |conn| {
                 Ok((
                     repo::calendar::version(conn, account_id, &lookup)?,
                     repo::calendar::meeting_rows(conn, account_id, &lookup)?,
+                    match unconfirmed_text {
+                        Some(text) => {
+                            repo::calendar::awaits_trust(conn, account_id, &text, &from, &mine)?
+                        }
+                        None => false,
+                    },
                 ))
             })
             .await?;
@@ -403,6 +530,10 @@ impl Core {
             || stored
                 .as_ref()
                 .is_some_and(|stored| stored.event.status.as_deref() == Some("CANCELLED"));
+        // A change from the event's organizer whose sender wasn't confirmed,
+        // which anyone who knows the event could have sent: the calendar
+        // keeps its own version until the user trusts it.
+        let unconfirmed = awaits_trust && !kept_out && !organized;
         // A repeating event whose first occurrence is over shows its next,
         // as that occurrence's own VEVENT has it when it was changed on its
         // own.
@@ -453,10 +584,12 @@ impl Core {
             invited_as,
             organized,
             out_of_date,
+            unconfirmed,
             cancelled,
             answer,
             kept_out,
             conflicts,
+            more_events: shown.more_events,
         }))
     }
 

@@ -1,7 +1,7 @@
 //! Files sent by link: uploaded to a storage service, such as a Nextcloud server, as they go
 //! into the message, which carries links to them in place of the files. The links go in a
-//! block after what's written, and a draft keeps each link's details in the block, to reopen
-//! as the files it holds.
+//! block after what's written and above the signature, and a draft keeps each link's details
+//! in the block, to reopen as the files it holds.
 
 use super::link_block::{BlockWords, block_html, block_text, take_block};
 use super::*;
@@ -244,7 +244,7 @@ impl ComposeSession {
             .borrow()
             .iter()
             .map(|file| {
-                let size = crate::compose_controller::format_file_size(file.size);
+                let size = crate::number_format::bytes(file.size);
                 let (detail, failed) = match &file.state {
                     LinkState::Uploading(observer) => {
                         let snapshot = observer.snapshot();

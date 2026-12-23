@@ -39,6 +39,10 @@ impl Provider {
 pub enum AuthKind {
     Password,
     Oauth2,
+    /// The Kerberos sign-in the computer holds, which an Exchange account
+    /// signs in with as the principal in its user name (#809). Nothing
+    /// secret is kept.
+    Device,
 }
 
 /// The wire protocol an account uses for mail. Every synchronization,
@@ -49,6 +53,8 @@ pub enum AuthKind {
 pub enum MailProtocol {
     /// The Gmail REST API for synchronization, labels, drafts, and sending.
     Gmail,
+    /// Microsoft Graph for an Outlook or Microsoft 365 mailbox.
+    Graph,
     /// IMAP access with SMTP submission.
     Imap,
     /// RFC 8620/8621 JMAP Mail and EmailSubmission.
@@ -63,6 +69,9 @@ pub enum MailProtocol {
     /// only on this device. There is at most one such account, and it has no
     /// address, sign-in, or settings, so it never sends.
     Local,
+    /// Exchange Web Services, for the Exchange Servers organizations run
+    /// themselves (#809).
+    Exchange,
 }
 
 impl MailProtocol {
@@ -74,6 +83,8 @@ impl MailProtocol {
             Self::OutlookGraph => "outlookGraph",
             Self::Pop3 => "pop3",
             Self::Local => "local",
+            Self::Exchange => "exchange",
+            Self::Graph => "graph",
         }
     }
 
@@ -85,6 +96,8 @@ impl MailProtocol {
             "outlookGraph" => Some(Self::OutlookGraph),
             "pop3" => Some(Self::Pop3),
             "local" => Some(Self::Local),
+            "exchange" => Some(Self::Exchange),
+            "graph" => Some(Self::Graph),
             _ => None,
         }
     }
@@ -95,7 +108,7 @@ impl MailProtocol {
     pub const fn has_multi_mailbox_messages(self) -> bool {
         match self {
             Self::Gmail | Self::Jmap => true,
-            Self::Imap | Self::OutlookGraph | Self::Pop3 | Self::Local => false,
+            Self::Imap | Self::Pop3 | Self::Local | Self::Exchange | Self::Graph => false,
         }
     }
 }
@@ -151,6 +164,7 @@ impl AuthKind {
         match self {
             Self::Password => "password",
             Self::Oauth2 => "oauth2",
+            Self::Device => "device",
         }
     }
 
@@ -158,6 +172,7 @@ impl AuthKind {
         match value {
             "password" => Some(Self::Password),
             "oauth2" => Some(Self::Oauth2),
+            "device" => Some(Self::Device),
             _ => None,
         }
     }
@@ -316,6 +331,15 @@ pub struct MailConnectionSettings {
     /// validity checks still apply. Contains public certificates, never keys.
     #[serde(default)]
     pub trusted_certificate_pem: String,
+    /// Server certificates the user accepted for this account although they
+    /// don't name its servers (#891). Each covers one certificate on one
+    /// host and port, and waives only the name check.
+    #[serde(default)]
+    pub certificate_exceptions: Vec<CertificateException>,
+    /// The account's servers the user allowed older encryption, DHE key
+    /// exchange, because they offer nothing newer (#721).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dhe_servers: Vec<DheServer>,
     /// The proxy the account's connections go through: the app's, none, or
     /// its own (#250).
     #[serde(default)]
@@ -334,6 +358,14 @@ pub struct MailConnectionSettings {
     /// the standard [`crate::net::timeouts::STANDARD`] (#252).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_timeout_secs: Option<u32>,
+    /// For a shared mailbox, the address of the account it was added from,
+    /// whose sign-in opens it: a Microsoft 365 one keeps no tokens of its
+    /// own, and [`AccountConfig::email`] and `username` hold the shared
+    /// address; a JMAP one keeps no password of its own, and
+    /// [`AccountConfig::jmap_account_id`] names the shared account in that
+    /// account's JMAP Session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oauth_login_email: Option<String>,
 }
 
 impl MailConnectionSettings {
@@ -342,11 +374,14 @@ impl MailConnectionSettings {
             incoming_security,
             smtp_security,
             trusted_certificate_pem: String::new(),
+            certificate_exceptions: Vec::new(),
+            dhe_servers: Vec::new(),
             proxy: crate::net::proxy::AccountProxy::App,
             incoming_login: LoginMethod::Automatic,
             smtp_login: LoginMethod::Automatic,
             smtp_username: None,
             server_timeout_secs: None,
+            oauth_login_email: None,
         }
     }
 
@@ -356,6 +391,60 @@ impl MailConnectionSettings {
             .map_or(crate::net::timeouts::STANDARD, |seconds| {
                 std::time::Duration::from_secs(u64::from(seconds))
             })
+    }
+}
+
+/// A server certificate the user accepted for one of an account's servers
+/// although it is issued for other names, as when a hosting provider serves
+/// its own certificate for every domain it hosts (#891). The certificate's
+/// chain and validity period are still checked, and a new certificate,
+/// such as a renewed one, needs to be accepted again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CertificateException {
+    /// The server's host name as the account names it.
+    pub host: String,
+    pub port: u16,
+    /// SHA-256 of the server's certificate (DER), as lowercase hex.
+    pub sha256: String,
+    /// What the certificate says, to show beside a new certificate the
+    /// server presents later: the DNS names it's issued for, the
+    /// organization it's issued to and who issued it.
+    #[serde(default)]
+    pub names: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub organization: Option<String>,
+    #[serde(default)]
+    pub issuer: String,
+    /// When the certificate expires, in seconds since 1970, to show.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_after: Option<i64>,
+}
+
+impl CertificateException {
+    /// Whether this exception is for the server at `host` and `port`. Host
+    /// names compare without regard to case, as DNS names do.
+    pub fn is_for(&self, host: &str, port: u16) -> bool {
+        self.port == port && self.host.eq_ignore_ascii_case(host)
+    }
+}
+
+/// One of an account's servers that the user allowed DHE key exchange,
+/// which the app otherwise doesn't offer, because the server offers no
+/// ECDHE (#721). DHE stays limited to the groups the app checked in advance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DheServer {
+    /// The server's host name as the account names it.
+    pub host: String,
+    pub port: u16,
+}
+
+impl DheServer {
+    /// Whether this is the server at `host` and `port`, host names compared
+    /// without regard to case.
+    pub fn is_for(&self, host: &str, port: u16) -> bool {
+        self.port == port && self.host.eq_ignore_ascii_case(host)
     }
 }
 
@@ -581,6 +670,10 @@ pub struct AccountSettings {
     /// message as text to answer between its lines (#544).
     #[serde(default)]
     pub reply_below_quote: bool,
+    /// A signature goes into a message under the standard `-- ` line, which
+    /// lets mail apps tell it from the message and leave it out of quotes.
+    #[serde(default = "signature_separator_default")]
+    pub signature_separator: bool,
     /// New messages ask for a read receipt (RFC 8098), which each message
     /// can still change.
     #[serde(default)]
@@ -593,8 +686,10 @@ pub struct AccountSettings {
     /// How often the account checks for new mail.
     #[serde(default)]
     pub check_interval: CheckInterval,
-    /// IMAP and JMAP accounts: the server tells of new mail as it arrives
-    /// (IMAP IDLE, JMAP's event source). Off, the account checks at its
+    /// IMAP, JMAP, Gmail and Exchange accounts: the server tells of new
+    /// mail as it arrives (IMAP IDLE, JMAP's event source; for Gmail, IMAP
+    /// IDLE wakes the sync through its API; for Exchange, the streaming
+    /// notifications of its web services). Off, the account checks at its
     /// interval instead. An account that checks only when asked doesn't
     /// listen either.
     #[serde(default = "push_default")]
@@ -620,13 +715,63 @@ pub struct AccountSettings {
     pub hidden_folders: std::collections::BTreeSet<String>,
     /// IMAP accounts: the folders this device leaves out of its background
     /// sync, by their paths (#253). Opening one checks it once. The Inbox,
-    /// Sent and Drafts always sync. Each device keeps its own, as it does
-    /// `mail_history`.
+    /// Sent, Drafts and Scheduled always sync. Each device keeps its own, as
+    /// it does `mail_history`.
     #[serde(default)]
     pub unsynced_folders: std::collections::BTreeSet<String>,
+    /// The Microsoft Entra tenant a Microsoft account signed in from, as its
+    /// ID token's `tid` claim names it. Every personal Microsoft account
+    /// shares one, [`PERSONAL_MICROSOFT_TENANT`]. Accounts that last signed
+    /// in before it was kept have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub microsoft_tenant: Option<String>,
+    /// Only this device may send recipient prefixes to this account's
+    /// Microsoft 365 directory, and only after an explicit opt-in.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub company_directory: bool,
+    /// For a JMAP account, the shared accounts of its Session, by id, whose
+    /// shared mailbox the user removed. They aren't added again by
+    /// themselves, only from Add shared mailbox. Kept even when empty, as
+    /// Flectar Mail Sync carries a field a record leaves out over from the
+    /// copy it replaces (see `keep_unknown_fields`), so a list emptied here
+    /// would come back.
+    #[serde(default)]
+    pub declined_shared_accounts: std::collections::BTreeSet<String>,
+}
+
+/// The tenant of every personal Microsoft account (Outlook.com, Hotmail),
+/// as Microsoft documents it for the ID token's `tid` claim.
+pub const PERSONAL_MICROSOFT_TENANT: &str = "9188040d-6c67-4c5b-b112-36a304b66dad";
+
+/// Whether `email` is at one of Outlook.com's own domains, such as
+/// outlook.com, hotmail.co.uk or live.fr, which only personal Microsoft
+/// accounts have. Work domains merely starting with one, such as a
+/// university's live.example.edu, aren't.
+pub fn personal_microsoft_address(email: &str) -> bool {
+    let domain = email
+        .rsplit_once('@')
+        .map_or("", |(_, domain)| domain)
+        .trim()
+        .to_ascii_lowercase();
+    let Some((brand, rest)) = domain.split_once('.') else {
+        return false;
+    };
+    let country = |code: &str| code.len() == 2 && code.bytes().all(|b| b.is_ascii_lowercase());
+    let suffix = match rest.split_once('.') {
+        None => rest == "com" || country(rest),
+        Some((second, code)) => matches!(second, "co" | "com") && country(code),
+    };
+    matches!(
+        domain.as_str(),
+        "msn.com" | "passport.com" | "windowslive.com"
+    ) || (matches!(brand, "outlook" | "hotmail" | "live") && suffix)
 }
 
 const fn plain_text_replies_default() -> bool {
+    true
+}
+
+const fn signature_separator_default() -> bool {
     true
 }
 
@@ -649,6 +794,7 @@ impl AccountSettings {
             message_format: MessageFormat::Formatted,
             plain_text_replies: plain_text_replies_default(),
             reply_below_quote: false,
+            signature_separator: signature_separator_default(),
             request_read_receipts: false,
             subscribed_folders_only: false,
             check_interval: CheckInterval::App,
@@ -658,6 +804,9 @@ impl AccountSettings {
             unsynced_folders: std::collections::BTreeSet::new(),
             copies: AutomaticCopies::default(),
             identity_copies: std::collections::BTreeMap::new(),
+            microsoft_tenant: None,
+            company_directory: false,
+            declined_shared_accounts: std::collections::BTreeSet::new(),
         }
     }
 
@@ -725,6 +874,13 @@ mod account_settings_tests {
         let restored: AccountSettings =
             serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
         assert!(restored.reply_below_quote);
+        // Signatures go in under a separator line, until the account says otherwise.
+        assert!(settings.signature_separator);
+        assert!(AccountSettings::new(settings.connection.clone()).signature_separator);
+        settings.signature_separator = false;
+        let restored: AccountSettings =
+            serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+        assert!(!restored.signature_separator);
         let new = AccountSettings::new(settings.connection.clone());
         assert_eq!(
             (new.message_format, new.plain_text_replies),
@@ -763,6 +919,46 @@ mod account_settings_tests {
         }
         assert!(SentCopyPolicy::Client.should_append(Provider::Microsoft));
         assert!(!SentCopyPolicy::Server.should_append(Provider::Generic));
+    }
+
+    /// Microsoft 365 files the copy of a shared mailbox's mail in the Sent
+    /// Items of the user who signed in, so the app files the shared
+    /// mailbox's own, unless the account says the server does.
+    #[test]
+    fn shared_mailboxes_file_their_own_sent_copies() {
+        let mut config = AccountConfig {
+            id: 2,
+            email: "sales@contoso.test".into(),
+            display_name: None,
+            name: None,
+            avatar_url: None,
+            provider: Provider::Microsoft,
+            auth_kind: AuthKind::Oauth2,
+            mail_protocol: MailProtocol::Imap,
+            username: "sales@contoso.test".into(),
+            jmap_url: String::new(),
+            jmap_account_id: None,
+            ews_url: String::new(),
+            incoming_host: "outlook.office365.com".into(),
+            incoming_port: 993,
+            smtp_host: "smtp.office365.com".into(),
+            smtp_port: 587,
+            settings: serde_json::from_str(MINIMAL_SETTINGS).unwrap(),
+        };
+        assert!(!config.is_shared_mailbox());
+        assert!(!config.appends_sent_copies());
+        assert_eq!(config.smtp_oauth_username(), "sales@contoso.test");
+
+        config.settings.connection.oauth_login_email = Some(" ".into());
+        assert!(!config.is_shared_mailbox());
+        config.settings.connection.oauth_login_email = Some("megan@contoso.test".into());
+        assert_eq!(config.shared_mailbox_owner(), Some("megan@contoso.test"));
+        assert_eq!(config.smtp_oauth_username(), "megan@contoso.test");
+        assert!(config.appends_sent_copies());
+        config.settings.sent_copy_policy = SentCopyPolicy::Server;
+        assert!(!config.appends_sent_copies());
+        config.settings.sent_copy_policy = SentCopyPolicy::Client;
+        assert!(config.appends_sent_copies());
     }
 
     fn address(name: Option<&str>, email: &str) -> Address {
@@ -1085,6 +1281,9 @@ pub struct AccountConfig {
     pub jmap_url: String,
     /// Selected JMAP Mail account id advertised by the Session resource.
     pub jmap_account_id: Option<String>,
+    /// The address of an Exchange account's web services, empty for other
+    /// protocols.
+    pub ews_url: String,
     /// Incoming mail server (IMAP). Unused by API protocols.
     pub incoming_host: String,
     pub incoming_port: u16,
@@ -1103,13 +1302,124 @@ impl AccountConfig {
             .unwrap_or(&self.username)
     }
 
+    /// Whether this is a shared mailbox, which opens with the sign-in of the
+    /// account it was added from: a Microsoft 365 one with its Outlook
+    /// account's, a JMAP one with the password of the account whose JMAP
+    /// Session shares it.
+    pub fn is_shared_mailbox(&self) -> bool {
+        self.shared_mailbox_owner().is_some()
+    }
+
+    /// Graph /me must refer to the owner of the mailbox on this account.
+    pub fn can_sync_outlook_contacts(&self) -> bool {
+        self.provider == Provider::Microsoft
+            && self.auth_kind == AuthKind::Oauth2
+            && matches!(self.mail_protocol, MailProtocol::Graph | MailProtocol::Imap)
+            && !self.is_shared_mailbox()
+    }
+
+    /// The signed-in user's Entra organization. A shared mailbox does
+    /// not have a directory or a delegated consent of its own.
+    pub fn can_search_company_directory(&self) -> bool {
+        self.can_sync_outlook_contacts() && !self.personal_microsoft_account()
+    }
+
+    /// Whether this is a personal Microsoft account, such as an Outlook.com
+    /// one, rather than a work or school one: by the tenant it last signed in
+    /// from, or else by its address.
+    pub fn personal_microsoft_account(&self) -> bool {
+        self.provider == Provider::Microsoft
+            && match self.settings.microsoft_tenant.as_deref() {
+                Some(tenant) => tenant.eq_ignore_ascii_case(PERSONAL_MICROSOFT_TENANT),
+                None => personal_microsoft_address(&self.email),
+            }
+    }
+
+    /// Whether shared mailboxes can be added from this account: a work or
+    /// school Microsoft 365 account that signs in with Microsoft, or a JMAP
+    /// account, whose Session may list mail accounts shared with it.
+    /// Personal Microsoft accounts have none.
+    pub fn opens_shared_mailboxes(&self) -> bool {
+        if self.is_shared_mailbox() {
+            return false;
+        }
+        self.opens_jmap_shared_mailboxes()
+            || self.provider == Provider::Microsoft
+                && self.auth_kind == AuthKind::Oauth2
+                && matches!(self.mail_protocol, MailProtocol::Imap | MailProtocol::Graph)
+                && !self.personal_microsoft_account()
+    }
+
+    /// Whether this is a JMAP account, which signs in with a password.
+    fn opens_jmap_shared_mailboxes(&self) -> bool {
+        self.provider == Provider::Generic
+            && self.auth_kind == AuthKind::Password
+            && self.mail_protocol == MailProtocol::Jmap
+    }
+
+    /// Whether this is a JMAP shared mailbox: a mail account another JMAP
+    /// account's Session shares with it, opened with that account's password.
+    pub fn jmap_shared_mailbox(&self) -> bool {
+        self.mail_protocol == MailProtocol::Jmap && self.is_shared_mailbox()
+    }
+
+    /// For a shared mailbox, the address of the account whose sign-in opens
+    /// it.
+    pub fn shared_mailbox_owner(&self) -> Option<&str> {
+        self.settings
+            .connection
+            .oauth_login_email
+            .as_deref()
+            .map(str::trim)
+            .filter(|owner| !owner.is_empty())
+    }
+
+    /// Whether this is the account that `shared`, a shared mailbox, was added
+    /// from, whose sign-in opens it: the Outlook account of a Microsoft 365
+    /// one, or the JMAP account of a JMAP one.
+    pub fn opens_shared_mailbox(&self, shared: &AccountConfig) -> bool {
+        shared.shared_mailbox_owner().is_some_and(|owner| {
+            let same_kind = if shared.mail_protocol == MailProtocol::Jmap {
+                self.opens_jmap_shared_mailboxes()
+            } else {
+                self.provider == Provider::Microsoft
+                    && self.mail_protocol == shared.mail_protocol
+                    && self.auth_kind == AuthKind::Oauth2
+            };
+            same_kind
+                && !self.is_shared_mailbox()
+                && crate::accounts::same_mailbox(&self.email, owner)
+        })
+    }
+
+    /// The username of an OAuth sign-in to the SMTP server. Microsoft 365
+    /// takes a shared mailbox's mail from the user who signed in, with the
+    /// shared address as the sender, and refuses the shared address itself.
+    pub fn smtp_oauth_username(&self) -> &str {
+        self.shared_mailbox_owner().unwrap_or(&self.username)
+    }
+
+    /// Whether the app files a copy in the Sent folder after sending through
+    /// SMTP, as [`SentCopyPolicy`] says. Microsoft 365 files its own copy in
+    /// the Sent Items of the user who signed in, so a shared mailbox's Sent
+    /// folder gets one only from the app.
+    pub fn appends_sent_copies(&self) -> bool {
+        match self.settings.sent_copy_policy {
+            SentCopyPolicy::Auto if self.is_shared_mailbox() => true,
+            policy => policy.should_append(self.provider),
+        }
+    }
+
     /// Whether the account sends mail. API accounts send through their API,
     /// IMAP and POP3 accounts through an SMTP server unless they only
     /// receive (#252).
     pub fn sends_mail(&self) -> bool {
         match self.mail_protocol {
             MailProtocol::Imap | MailProtocol::Pop3 => !self.smtp_host.is_empty(),
-            MailProtocol::Gmail | MailProtocol::Jmap | MailProtocol::OutlookGraph => true,
+            MailProtocol::Gmail
+            | MailProtocol::Jmap
+            | MailProtocol::Exchange
+            | MailProtocol::Graph => true,
             MailProtocol::Local => false,
         }
     }
@@ -1141,6 +1451,13 @@ pub struct PortableAccountConfig {
     pub username: String,
     #[serde(default)]
     pub jmap_url: String,
+    /// The shared account a JMAP shared mailbox opens in its owner's JMAP
+    /// Session. Other accounts leave it out: they find their own account
+    /// when they first connect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jmap_account_id: Option<String>,
+    #[serde(default)]
+    pub ews_url: String,
     pub incoming_host: String,
     pub incoming_port: u16,
     pub smtp_host: String,
@@ -1159,12 +1476,18 @@ impl From<&AccountConfig> for PortableAccountConfig {
             mail_protocol: config.mail_protocol,
             username: config.username.clone(),
             jmap_url: config.jmap_url.clone(),
+            jmap_account_id: config
+                .jmap_shared_mailbox()
+                .then(|| config.jmap_account_id.clone())
+                .flatten(),
+            ews_url: config.ews_url.clone(),
             incoming_host: config.incoming_host.clone(),
             incoming_port: config.incoming_port,
             smtp_host: config.smtp_host.clone(),
             smtp_port: config.smtp_port,
             settings: {
                 let mut settings = config.settings.clone();
+                settings.company_directory = false;
                 // A proxy belongs to the network a device is on, so an
                 // account moving to another device leaves its own behind.
                 settings.connection.proxy = crate::net::proxy::AccountProxy::App;
@@ -1502,7 +1825,7 @@ pub struct AddressBook {
     pub last_synced_at: Option<i64>,
 }
 
-/// How a CardDAV connection signs in.
+/// The provider behind an account’s address books.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CardDavKind {
@@ -1510,6 +1833,8 @@ pub enum CardDavKind {
     Generic,
     /// Google Contacts, with the Gmail account's own OAuth tokens.
     Google,
+    /// Personal Outlook contacts over Microsoft Graph.
+    Microsoft,
 }
 
 impl CardDavKind {
@@ -1517,6 +1842,7 @@ impl CardDavKind {
         match self {
             Self::Generic => "generic",
             Self::Google => "google",
+            Self::Microsoft => "microsoft",
         }
     }
 
@@ -1524,6 +1850,7 @@ impl CardDavKind {
         match value {
             "generic" => Some(Self::Generic),
             "google" => Some(Self::Google),
+            "microsoft" => Some(Self::Microsoft),
             _ => None,
         }
     }
@@ -1539,6 +1866,144 @@ pub struct CardDavConnection {
     pub username: String,
     pub enabled: bool,
     pub last_error: Option<String>,
+}
+
+/// The contacts a JMAP account's server offers (RFC 9610), as this device
+/// syncs them.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct JmapContacts {
+    pub account_id: i64,
+    /// Whether they sync on this device.
+    pub enabled: bool,
+    /// Why their last sync failed.
+    pub last_error: Option<String>,
+}
+
+/// The address books of a JMAP account's contacts as its server has them
+/// (RFC 9610 section 2), for the user to manage.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct JmapAddressBooks {
+    /// Whether the user may create address books there.
+    pub may_create: bool,
+    /// Whether the server has a default address book, which the user can
+    /// choose. One that predates `isDefault` lists none.
+    pub has_default: bool,
+    /// By their `sortOrder`, then by name.
+    pub books: Vec<JmapAddressBook>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct JmapAddressBook {
+    /// The server's id of it.
+    pub id: String,
+    pub name: String,
+    /// Where new contacts go.
+    pub is_default: bool,
+    /// Its contacts show on this device. Those only in address books the
+    /// user doesn't subscribe to stay on the server.
+    pub is_subscribed: bool,
+    /// The user may add, change and remove its contacts.
+    pub may_write: bool,
+    /// The user may delete it.
+    pub may_delete: bool,
+    /// Others have access to it (RFC 9670).
+    pub shared: bool,
+}
+
+/// A change to a JMAP account's address books on its server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AddressBookChange {
+    Create {
+        name: String,
+    },
+    Rename {
+        id: String,
+        name: String,
+    },
+    /// Its contacts show on this device, or stay on the server.
+    Subscribe {
+        id: String,
+        subscribed: bool,
+    },
+    /// New contacts go to it.
+    MakeDefault {
+        id: String,
+    },
+    /// Deletes it, with its contacts that are in no other address book.
+    Delete {
+        id: String,
+    },
+}
+
+/// The calendars of a JMAP account as its server has them
+/// (draft-ietf-jmap-calendars section 4), for the user to manage.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct JmapCalendars {
+    /// Whether the user may create calendars there.
+    pub may_create: bool,
+    /// Whether the server has a default calendar, which the user can
+    /// choose.
+    pub has_default: bool,
+    /// By their `sortOrder`, then by name.
+    pub calendars: Vec<JmapCalendar>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct JmapCalendar {
+    /// The server's id of it.
+    pub id: String,
+    pub name: String,
+    /// The color it shows in on this device while it syncs here, else the
+    /// server's, as `#rrggbb`. None while it has none.
+    pub color: Option<String>,
+    /// The calendar on this device, while it syncs here.
+    pub calendar_id: Option<i64>,
+    /// Where new events go on this device.
+    pub is_default: bool,
+    /// Its events sync to this device. Those only in calendars the user
+    /// doesn't subscribe to stay on the server.
+    pub is_subscribed: bool,
+    /// The user may add and change its events.
+    pub may_write: bool,
+    /// The user may delete it.
+    pub may_delete: bool,
+    /// Others have access to it.
+    pub shared: bool,
+}
+
+/// A change to a JMAP account's calendars on its server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CalendarChange {
+    Create {
+        name: String,
+    },
+    Rename {
+        id: String,
+        name: String,
+    },
+    /// The color it shows in, as `#rrggbb`.
+    Recolor {
+        id: String,
+        color: String,
+    },
+    /// Its events sync to this device, or stay on the server.
+    Subscribe {
+        id: String,
+        subscribed: bool,
+    },
+    /// New events go to it.
+    MakeDefault {
+        id: String,
+    },
+    /// Deletes it, with its events that are in no other calendar.
+    Delete {
+        id: String,
+    },
 }
 
 /// Why a contacts file can't be imported at all.
@@ -1625,6 +2090,9 @@ pub struct ThreadSummary {
     pub subject: String,
     pub snippet: String,
     pub participants: Vec<Address>,
+    /// Whom the newest message went to, or a draft is for. Empty once someone
+    /// else has written in the conversation, whom `participants` names.
+    pub sent_to: Vec<Address>,
     pub last_message_at: i64,
     pub message_count: i64,
     pub unread_count: i64,
@@ -1760,11 +2228,27 @@ impl LabelListVisibility {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AttachmentMeta {
+    /// The `id` of the `attachments` row. A file that the composer attached
+    /// to a draft has the negative `id` of its `draft_attachments` row.
     pub id: i64,
     pub filename: Option<String>,
     pub mime_type: Option<String>,
     pub size: Option<i64>,
     pub is_inline: bool,
+    /// The message's body shows it, through a `cid:` link or in the local
+    /// copy of a sent message as a `data:` address, so it isn't listed with
+    /// the files. A body loaded with its images drawn in says
+    /// exactly; until the body is here, the part's headers do
+    /// ([`crate::mime::is_file_part`]).
+    pub in_body: bool,
+    /// A winmail.dat or an Outlook message file not read yet (#257): once
+    /// it's downloaded, what it holds shows in its place
+    /// ([`crate::Core::get_attachment`]).
+    pub holds_files: bool,
+    /// A file of a message that is one of the files, listed with them: it
+    /// goes where that message goes, so a forward carries it only inside
+    /// that message (#257).
+    pub inside_message: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1776,6 +2260,11 @@ pub struct MessageDetail {
     pub from: Address,
     pub to: Vec<Address>,
     pub cc: Vec<Address>,
+    /// Where the author asks replies to go (RFC 5322 section 3.6.2), in
+    /// place of `from`. Empty when the message names none, and for mail
+    /// stored before Reply-To was kept, unless the original read for a reply
+    /// names it.
+    pub reply_to: Vec<Address>,
     pub subject: String,
     pub date: i64,
     pub is_read: bool,
@@ -1784,6 +2273,9 @@ pub struct MessageDetail {
     pub is_outgoing: bool,
     pub snippet: String,
     pub body_state: String,
+    /// Why the body the reader asked for couldn't be downloaded, while it
+    /// isn't stored (#1116).
+    pub body_failure: Option<crate::sync::body_failures::BodyFailure>,
     pub text_body: Option<String>,
     pub html_body: Option<String>,
     /// Local-only note appended by an AI automation. It is displayed after the
@@ -1812,6 +2304,9 @@ pub struct MessageDetail {
     pub send_error: Option<String>,
     /// It is in its account's spam folder, as a folder or a label.
     pub in_spam: bool,
+    /// Its account is a shared mailbox, whose mail blocking a sender leaves
+    /// alone, as others use it too.
+    pub in_shared_mailbox: bool,
     /// Its sender is blocked: their mail goes to Spam.
     pub sender_blocked: bool,
     /// The read receipt it asks for, when one may be sent and nothing has
@@ -1820,6 +2315,10 @@ pub struct MessageDetail {
     /// For a message one sent, the read receipts that came back for it,
     /// earliest first.
     pub returned_receipts: Vec<ReturnedReceipt>,
+    /// Its body shows messages it carries below its own text, such as a
+    /// forward sent as an attachment or the messages of a digest (#455,
+    /// #257). Their senders wrote those, not its own.
+    pub shows_messages_inside: bool,
 }
 
 /// A read receipt a received message asks for (RFC 8098), which this client
@@ -2414,6 +2913,9 @@ pub struct AddPasswordAccountArgs {
     pub mail_protocol: MailProtocol,
     #[serde(default)]
     pub jmap_url: String,
+    /// The address of an Exchange account's web services.
+    #[serde(default)]
+    pub ews_url: String,
     pub incoming_host: String,
     pub incoming_port: u16,
     /// Empty, with port 0, for an account that only receives mail.
@@ -2425,6 +2927,33 @@ pub struct AddPasswordAccountArgs {
     #[serde(default)]
     pub smtp_password: Option<String>,
     pub connection: MailConnectionSettings,
+}
+
+/// An Exchange account that signs in through its organization's sign-in
+/// page (#809).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddExchangeOAuthArgs {
+    pub email: String,
+    pub display_name: Option<String>,
+    /// The address of its web services.
+    pub ews_url: String,
+    pub connection: MailConnectionSettings,
+}
+
+/// An Exchange account that signs in with the Kerberos sign-in the
+/// computer holds (#809).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddExchangeDeviceArgs {
+    pub email: String,
+    pub display_name: Option<String>,
+    /// The address of its web services.
+    pub ews_url: String,
+    pub connection: MailConnectionSettings,
+    /// The principal it signs in as, such as `ana@CORP.EXAMPLE.COM`: the
+    /// one the computer offered.
+    pub principal: String,
 }
 
 /// What an account's mail export wrote.
@@ -2544,11 +3073,14 @@ impl ActionKind {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActionParams {
     pub wake_at: Option<i64>,
     pub target_folder_id: Option<i64>,
+    /// The folder whose list a move was made from, which a JMAP message in
+    /// several leaves. Without one, it leaves the folder it is at home in.
+    pub source_folder_id: Option<i64>,
     pub label_id: Option<i64>,
 }
 
@@ -2580,7 +3112,7 @@ pub struct PerformActionArgs {
     pub params: Option<ActionParams>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActionResult {
     pub action_ids: Vec<i64>,
@@ -2787,7 +3319,7 @@ pub struct AccountFolder {
     pub inside_hidden: bool,
     /// IMAP accounts: whether this device syncs it in the background.
     pub synced: bool,
-    /// The Inbox, Sent and Drafts always sync.
+    /// The Inbox, Sent, Drafts and Scheduled always sync.
     pub always_synced: bool,
     /// A folder Flectar Mail syncs at all: one that holds mail, but not the
     /// All Mail folder that repeats every other one.
@@ -2978,6 +3510,10 @@ pub struct MailboxBadgeCounts {
     pub archive: i64,
     pub spam: i64,
     pub trash: i64,
+    /// What to subtract from the other rows when a collapsed account leaves
+    /// out Spam and Trash. The rows themselves keep their regular badges.
+    #[serde(skip)]
+    pub spam_trash_overlap: SpamTrashOverlap,
     /// The inbox's split into Important and Other.
     pub important: i64,
     pub other: i64,
@@ -2988,6 +3524,15 @@ pub struct MailboxBadgeCounts {
     pub labels: Vec<(i64, i64)>,
     /// The built-in mailboxes that hold mail, read or not.
     pub non_empty: NonEmptyMailboxes,
+}
+
+/// Items listed in these mailboxes but unread only in Spam or Trash.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SpamTrashOverlap {
+    pub inbox: i64,
+    pub sent: i64,
+    pub archive: i64,
+    pub folders: std::collections::HashMap<i64, i64>,
 }
 
 /// Which of an account's built-in mailboxes hold mail, read or not, as
@@ -3139,7 +3684,8 @@ impl MessageAppearance {
 }
 
 /// Whether the interface reduces motion (#231): as the operating system asks,
-/// or always, or never.
+/// or always, or never. `NoAnimations` goes further than reducing motion: fades
+/// and color changes happen at once too, and a wheel step lands at once.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ReduceMotion {
@@ -3147,6 +3693,8 @@ pub enum ReduceMotion {
     System,
     On,
     Off,
+    #[serde(rename = "none")]
+    NoAnimations,
 }
 
 impl ReduceMotion {
@@ -3155,6 +3703,7 @@ impl ReduceMotion {
             Self::System => "system",
             Self::On => "on",
             Self::Off => "off",
+            Self::NoAnimations => "none",
         }
     }
 
@@ -3163,6 +3712,7 @@ impl ReduceMotion {
             "system" => Some(Self::System),
             "on" => Some(Self::On),
             "off" => Some(Self::Off),
+            "none" => Some(Self::NoAnimations),
             _ => None,
         }
     }
@@ -3231,6 +3781,36 @@ impl Corners {
             "default" => Some(Self::Default),
             "large" => Some(Self::Large),
             "larger" => Some(Self::Larger),
+            _ => None,
+        }
+    }
+}
+
+/// The look the interface is drawn in: Flectar Mail's own, or one that
+/// follows the system the device runs (src/look.rs in the app). A system
+/// offers only its own, so each device keeps its choice.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Look {
+    #[default]
+    Flectar,
+    /// The colors of the theme Omarchy shows, with square corners and
+    /// sidebar icons of one color.
+    Omarchy,
+}
+
+impl Look {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Flectar => "flectar",
+            Self::Omarchy => "omarchy",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "flectar" => Some(Self::Flectar),
+            "omarchy" => Some(Self::Omarchy),
             _ => None,
         }
     }
@@ -3469,6 +4049,39 @@ impl TimeFormat {
     }
 }
 
+/// The day weeks start on in the calendar and date pickers: the one the
+/// user's region starts them on, or a day the user chose.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FirstWeekday {
+    #[default]
+    Automatic,
+    Monday,
+    Sunday,
+    Saturday,
+}
+
+impl FirstWeekday {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Automatic => "automatic",
+            Self::Monday => "monday",
+            Self::Sunday => "sunday",
+            Self::Saturday => "saturday",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "automatic" => Some(Self::Automatic),
+            "monday" => Some(Self::Monday),
+            "sunday" => Some(Self::Sunday),
+            "saturday" => Some(Self::Saturday),
+            _ => None,
+        }
+    }
+}
+
 /// The application icon shown by the window, tray, Dock, and launcher.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -3633,6 +4246,74 @@ impl MarkRead {
     }
 }
 
+/// Desktop choices local to this device. The operating system keeps the
+/// separate choice of whether to start the app at sign-in.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", from = "StoredBackgroundSettings")]
+pub struct BackgroundSettings {
+    pub show_tray_icon: bool,
+    pub keep_running_on_close: bool,
+    pub start_in_background: bool,
+}
+
+/// Older versions implied an icon whenever they hid the window. Resolve
+/// those defaults once on read, then save the three independent choices.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredBackgroundSettings {
+    show_tray_icon: Option<bool>,
+    keep_running_on_close: Option<bool>,
+    start_in_background: Option<bool>,
+    close_to_tray: Option<bool>,
+    start_minimized: Option<bool>,
+    hide_tray_icon: Option<bool>,
+}
+
+impl StoredBackgroundSettings {
+    fn apply_to(self, mut current: BackgroundSettings) -> BackgroundSettings {
+        if self.keep_running_on_close.is_none()
+            && self.start_in_background.is_none()
+            && (self.close_to_tray.is_some() || self.start_minimized.is_some())
+        {
+            let close = self.close_to_tray.unwrap_or_default();
+            let start = self.start_minimized.unwrap_or(close);
+            let hidden = close && self.hide_tray_icon.unwrap_or_default();
+            current.show_tray_icon =
+                !hidden && (self.show_tray_icon.unwrap_or_default() || close || start);
+            current.start_in_background = start;
+            if let Some(close) = self.close_to_tray {
+                current.keep_running_on_close = close;
+            }
+            return current;
+        }
+        if let Some(show) = self.show_tray_icon {
+            current.show_tray_icon = show;
+        }
+        if let Some(close) = self.keep_running_on_close {
+            current.keep_running_on_close = close;
+        }
+        if let Some(start) = self.start_in_background {
+            current.start_in_background = start;
+        }
+        current
+    }
+}
+
+impl From<StoredBackgroundSettings> for BackgroundSettings {
+    fn from(saved: StoredBackgroundSettings) -> Self {
+        saved.apply_to(Self::default())
+    }
+}
+
+impl BackgroundSettings {
+    /// Apply only the choices present in a backup or the early startup read.
+    pub fn restore(&mut self, preferences: &serde_json::Value) {
+        if let Ok(saved) = StoredBackgroundSettings::deserialize(preferences) {
+            *self = saved.apply_to(*self);
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
@@ -3651,6 +4332,9 @@ pub struct Settings {
     /// How round the interface's corners are.
     #[serde(default)]
     pub corners: Corners,
+    /// The look the interface is drawn in. Each device keeps its own.
+    #[serde(default)]
+    pub look: Look,
     /// On a metered connection, such as a phone's mobile data, accounts
     /// check for mail but download messages only when they're opened
     /// (#253). Each device keeps its own.
@@ -3735,9 +4419,8 @@ pub struct Settings {
     pub language: String,
     #[serde(default)]
     pub time_format: TimeFormat,
-    /// First day shown in calendar week and month views: "sunday" | "monday".
-    #[serde(default = "default_calendar_week_start")]
-    pub calendar_week_start: String,
+    #[serde(default)]
+    pub first_weekday: FirstWeekday,
     pub undo_send_seconds: i64,
     /// The font and size new messages start in: "default", which names none, "serif" or
     /// "monospace", and "small", "normal", "large" or "huge".
@@ -3764,9 +4447,9 @@ pub struct Settings {
     pub link_password: bool,
     #[serde(default)]
     pub load_remote_images: bool,
-    /// Allow automatic remote images in Spam when remote images are enabled.
+    /// Exceptions to blocking remote images, shared by all accounts.
     #[serde(default)]
-    pub load_remote_images_in_spam: bool,
+    pub remote_image_senders: crate::remote_images::RemoteImageRules,
     /// When an unread message the user opens counts as read.
     #[serde(default)]
     pub mark_read: MarkRead,
@@ -3844,19 +4527,8 @@ pub struct Settings {
     /// Play a sound on new mail and when sending.
     #[serde(default = "default_true")]
     pub sound_enabled: bool,
-    /// Keep the process running in the system tray when the main window is
-    /// closed. Disabled by default so close retains normal desktop semantics.
-    #[serde(default)]
-    pub close_to_tray: bool,
-    /// Show the tray icon while the window is open. Closing to the tray
-    /// always keeps the icon, whatever this says.
-    #[serde(default)]
-    pub show_tray_icon: bool,
-    /// Start in the tray, without the window, when launched at sign-in.
-    /// Unset in settings saved before it existed, where closing to the tray
-    /// decided it: see [`Settings::starts_minimized`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub start_minimized: Option<bool>,
+    #[serde(flatten)]
+    pub background: BackgroundSettings,
     /// After archiving from a conversation, open the next thread (vs. back to list).
     #[serde(default = "default_true")]
     pub auto_advance: bool,
@@ -3913,6 +4585,25 @@ pub struct Settings {
     /// the taskbar, a Linux dock or a phone's home screen.
     #[serde(default = "default_true")]
     pub unread_badge_enabled: bool,
+    /// Show, copy and open links in mail without the query parameters
+    /// senders add to track clicks (`message_links::without_tracking`).
+    #[serde(default = "default_true")]
+    pub remove_link_tracking: bool,
+    /// Act on mail with keys that type a character, such as A to archive.
+    /// People who press them by accident turn them off, as WCAG 2.1.4 asks
+    /// of shortcuts that are a single character.
+    #[serde(default = "default_true")]
+    pub single_key_shortcuts: bool,
+    /// The keys people gave actions in Settings > Keyboard shortcuts, by
+    /// operating system ("linux", "macos", "windows", "android", "ios",
+    /// "ohos") and then by action. Each key is the parts `slint::Keys`
+    /// builds from, such as `["Control", "Shift", "r"]`. An action missing
+    /// here has its default keys; one with an empty list has none. Keys
+    /// differ between systems, so each device reads and changes only its
+    /// own system's entry, and sync carries all of them.
+    #[serde(default)]
+    pub keyboard_shortcuts:
+        std::collections::BTreeMap<String, std::collections::BTreeMap<String, Vec<Vec<String>>>>,
     /// Ask GitHub once a day whether a newer release is out. Only builds made
     /// for direct download ask; app stores and package managers update the
     /// app themselves.
@@ -3930,6 +4621,11 @@ pub struct Settings {
     /// in `threads.routed_tab`).
     #[serde(default)]
     pub notification_tabs: Vec<String>,
+    /// On the desktop, a click on a new-mail notification opens the
+    /// conversation in a window of its own instead of bringing the main
+    /// window up. Off by default, which keeps the main window's behavior.
+    #[serde(default)]
+    pub notification_open_in_window: bool,
     /// Rich signatures. An account may own several; the composer picks one by
     /// mode via `signature_defaults` (or a manual override).
     #[serde(default)]
@@ -3944,6 +4640,10 @@ pub struct Settings {
     /// Show which account each mail-list row belongs to with a color marker.
     #[serde(default)]
     pub show_account_badges: bool,
+    /// Leave Spam and Trash out of a collapsed account's unread count. Open
+    /// accounts still show each folder's own count.
+    #[serde(default)]
+    pub exclude_spam_trash_from_account_unread: bool,
     /// Flectar Mail Sync carries passwords and sign-ins between the user's
     /// devices too, end-to-end encrypted, so accounts arrive signed in.
     #[serde(default = "default_true")]
@@ -4067,6 +4767,11 @@ pub struct AgentAccess {
     pub shown_folders: Vec<i64>,
     /// Write drafts for the user to review and send. Agents never send them.
     pub can_write_drafts: bool,
+    /// Attach files from the user's computer to the drafts that agents
+    /// write. Settings saved before this switch existed read it as off.
+    pub can_attach_files: bool,
+    /// Save the attachments of messages as new files on this computer.
+    pub can_save_attachments: bool,
     /// Mark messages read or unread, flagged or not.
     pub can_mark: bool,
     /// Move messages between folders, to the archive or to the trash.
@@ -4141,9 +4846,6 @@ fn default_embedding_model() -> String {
 fn default_language() -> String {
     "system".into()
 }
-fn default_calendar_week_start() -> String {
-    "monday".into()
-}
 fn default_notification_scope() -> String {
     "important".into()
 }
@@ -4196,16 +4898,12 @@ pub fn normalized_window_frame(frame: &str) -> &'static str {
 }
 
 /// Presentation preferences read before the main window is first shown.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone)]
 pub struct StartupPresentation {
     pub workspace_list_pane_width: Option<i64>,
     pub window_frame: Option<String>,
-    /// Whether a launch for a notification may stay in the system tray
-    /// without first showing the window.
-    pub close_to_tray: bool,
-    /// Whether a launch at sign-in stays in the system tray without first
-    /// showing the window.
-    pub start_minimized: bool,
+    /// Resolved before the tray or the main window is shown.
+    pub background: BackgroundSettings,
     pub app_icon: AppIcon,
     /// Whether the first mail list, and the cached one shown before it,
     /// group conversations.
@@ -4213,6 +4911,9 @@ pub struct StartupPresentation {
     /// Where the first sidebar, and the cached one shown before it, shows
     /// each built-in mailbox (#665).
     pub sidebar_views: SidebarViews,
+    /// All the saved settings, when they read as a whole, so the first frame
+    /// already shows the chosen look (#793). Normal startup loads them again.
+    pub settings: Option<Settings>,
 }
 fn default_theme_preset() -> String {
     "default".into()
@@ -4220,14 +4921,6 @@ fn default_theme_preset() -> String {
 
 fn default_preview_lines() -> u8 {
     1
-}
-
-impl Settings {
-    /// Whether a launch at sign-in starts in the tray. Settings saved before
-    /// the choice existed started there whenever closing to the tray was on.
-    pub fn starts_minimized(&self) -> bool {
-        self.start_minimized.unwrap_or(self.close_to_tray)
-    }
 }
 
 impl Default for Settings {
@@ -4239,6 +4932,7 @@ impl Default for Settings {
             interface_font_family: String::new(),
             interface_text_size: InterfaceTextSize::default(),
             corners: Corners::default(),
+            look: Look::default(),
             pause_downloads_when_metered: false,
             read_receipts: ReadReceiptPolicy::default(),
             empty_trash_after_days: 0,
@@ -4263,7 +4957,7 @@ impl Default for Settings {
             app_icon: AppIcon::default(),
             language: "system".into(),
             time_format: TimeFormat::default(),
-            calendar_week_start: default_calendar_week_start(),
+            first_weekday: FirstWeekday::default(),
             undo_send_seconds: 10,
             compose_font: default_compose_font(),
             compose_text_size: default_compose_text_size(),
@@ -4272,7 +4966,7 @@ impl Default for Settings {
             link_expiry_days: default_link_expiry_days(),
             link_password: false,
             load_remote_images: false,
-            load_remote_images_in_spam: false,
+            remote_image_senders: Default::default(),
             mark_read: MarkRead::Immediately,
             message_view: MessageView::Original,
             plain_text_fixed_width: default_plain_text_fixed_width(),
@@ -4294,9 +4988,7 @@ impl Default for Settings {
             notifications_enabled: true,
             sync_interval_minutes: default_sync_interval_minutes(),
             sound_enabled: true,
-            close_to_tray: false,
-            show_tray_icon: false,
-            start_minimized: None,
+            background: BackgroundSettings::default(),
             auto_advance: true,
             select_advance: true,
             auto_labels_enabled: true,
@@ -4311,13 +5003,18 @@ impl Default for Settings {
             spelling_enabled: true,
             spelling_languages: None,
             unread_badge_enabled: true,
+            remove_link_tracking: true,
+            single_key_shortcuts: true,
+            keyboard_shortcuts: std::collections::BTreeMap::new(),
             check_for_updates: true,
             notification_scope: default_notification_scope(),
             notification_tabs: Vec::new(),
+            notification_open_in_window: false,
             signature_list: Vec::new(),
             signature_defaults: std::collections::HashMap::new(),
             account_themes: std::collections::HashMap::new(),
             show_account_badges: false,
+            exclude_spam_trash_from_account_unread: false,
             sync_sign_ins: true,
             account_colors: std::collections::HashMap::new(),
             mail_profiles: Vec::new(),
@@ -4421,9 +5118,9 @@ pub struct CalendarEvent {
 }
 
 /// How a calendar connection reaches its server. An account holds at most
-/// one Google or Microsoft connection, which signs in with the account's own
-/// OAuth tokens, and any number of CalDAV connections with their own
-/// username and app password (for example a shared mailbox's calendar).
+/// one Google, Microsoft or JMAP connection, which signs in as the account
+/// does, and any number of CalDAV connections with their own username and
+/// app password (for example a shared mailbox's calendar).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CalendarConnectionKind {
@@ -4433,6 +5130,9 @@ pub enum CalendarConnectionKind {
     Generic,
     /// Outlook and Microsoft 365 over Microsoft Graph.
     Microsoft,
+    /// A JMAP account's server, which offers its calendars
+    /// (draft-ietf-jmap-calendars). It comes and goes with that offer.
+    Jmap,
 }
 
 impl CalendarConnectionKind {
@@ -4441,6 +5141,7 @@ impl CalendarConnectionKind {
             Self::Google => "google",
             Self::Generic => "generic",
             Self::Microsoft => "microsoft",
+            Self::Jmap => "jmap",
         }
     }
 
@@ -4449,6 +5150,7 @@ impl CalendarConnectionKind {
             "google" => Some(Self::Google),
             "generic" => Some(Self::Generic),
             "microsoft" => Some(Self::Microsoft),
+            "jmap" => Some(Self::Jmap),
             _ => None,
         }
     }
@@ -4490,6 +5192,10 @@ pub struct CalendarConnection {
     pub last_error: Option<String>,
     /// Display names of the connection's calendars, in sidebar order.
     pub calendars: Vec<String>,
+    /// A CalDAV server syncing the calendars that the account's JMAP server
+    /// offers, which the user can switch to (see
+    /// [`crate::Core::use_jmap_calendars`]).
+    pub switches_to_jmap: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -4536,6 +5242,43 @@ pub struct CreateEventArgs {
     /// else by mail (ICS METHOD:REQUEST).
     #[serde(default)]
     pub attendees: Vec<Address>,
+    /// A link the event keeps (RFC 5545 URL): a web address, or the `mid:`
+    /// address of the message it was made from (see [`crate::mid_url`]).
+    #[serde(default)]
+    pub url: Option<String>,
+}
+
+/// What an event made from a message starts with (#260), for the user to
+/// change before saving it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventFromMessage {
+    /// The message's account, whose calendar the event goes to first.
+    pub account_id: i64,
+    /// Its subject without reply and forward markers or tags.
+    pub title: String,
+    /// Its sender and recipients to invite, without the user's own
+    /// addresses. Never its Bcc, and nobody for mail a mailing list or a
+    /// program sent, which goes to many or comes from no one to invite.
+    pub people: Vec<Address>,
+    /// What its sender wrote, without quotes and the signature, cut short
+    /// at a line once it's long.
+    pub notes: String,
+    /// When it was sent, in ms since the epoch: the day words in it such as
+    /// "tomorrow" count from.
+    pub sent_at: i64,
+    /// Its `mid:` address (RFC 2392), which the event keeps to lead back to
+    /// it. None for a message without a Message-ID.
+    pub link: Option<String>,
+}
+
+/// The stored message a `mid:` link names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkedMessage {
+    pub account_id: i64,
+    pub thread_id: i64,
+    pub message_id: i64,
 }
 
 /// What a message's calendar does with its event.
@@ -4590,6 +5333,11 @@ pub struct InvitationCard {
     pub organized: bool,
     /// The calendar has a newer version of the event than this message.
     pub out_of_date: bool,
+    /// The message would change or cancel an event the calendar has, From
+    /// its organizer, but that From wasn't confirmed (the message has no
+    /// sender verification). The calendar keeps its version until the user
+    /// trusts the message (`Core::trust_invitation`).
+    pub unconfirmed: bool,
     /// The event is cancelled.
     pub cancelled: bool,
     /// For an answer: who answered, and how.
@@ -4599,6 +5347,9 @@ pub struct InvitationCard {
     pub kept_out: bool,
     /// The titles of the user's other events at the same time.
     pub conflicts: Vec<String>,
+    /// How many other events the message's calendar holds, such as the other
+    /// tickets of an order. Adding the event adds them too.
+    pub more_events: usize,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -4769,6 +5520,8 @@ mod tests {
             MailProtocol::OutlookGraph,
             MailProtocol::Pop3,
             MailProtocol::Local,
+            MailProtocol::Exchange,
+            MailProtocol::Graph,
         ] {
             assert_eq!(MailProtocol::parse(protocol.as_str()), Some(protocol));
             assert_eq!(serde_json::to_value(protocol).unwrap(), protocol.as_str());
@@ -4793,7 +5546,7 @@ mod tests {
 
     #[test]
     fn auth_kind_roundtrip_rejects_unknown_values() {
-        for kind in [AuthKind::Password, AuthKind::Oauth2] {
+        for kind in [AuthKind::Password, AuthKind::Oauth2, AuthKind::Device] {
             assert_eq!(AuthKind::parse(kind.as_str()), Some(kind));
         }
         assert_eq!(AuthKind::parse("token"), None);
@@ -4833,13 +5586,19 @@ mod tests {
         assert!(s.auto_advance);
         assert!(s.auto_labels_enabled);
         assert!(s.signature_list.is_empty());
+        assert!(s.remote_image_senders.is_empty());
         // Nothing is preset for AI: no server, no model.
         assert_eq!(s.ai, AiSettings::default());
         assert!(!s.ai.ready());
         assert!(s.show_avatars);
         assert_eq!(s.message_appearance, MessageAppearance::System);
         assert_eq!(s.reduce_motion, ReduceMotion::System);
-        for motion in [ReduceMotion::System, ReduceMotion::On, ReduceMotion::Off] {
+        for motion in [
+            ReduceMotion::System,
+            ReduceMotion::On,
+            ReduceMotion::Off,
+            ReduceMotion::NoAnimations,
+        ] {
             assert_eq!(ReduceMotion::parse(motion.as_str()), Some(motion));
         }
         assert_eq!(s.interface_text_size, InterfaceTextSize::Default);
@@ -4862,6 +5621,12 @@ mod tests {
             Corners::Larger,
         ] {
             assert_eq!(Corners::parse(corners.as_str()), Some(corners));
+        }
+        // Settings saved before looks existed show Flectar Mail's own.
+        assert_eq!(s.look, Look::Flectar);
+        for look in [Look::Flectar, Look::Omarchy] {
+            assert_eq!(Look::parse(look.as_str()), Some(look));
+            assert_eq!(serde_json::to_value(look).unwrap(), look.as_str());
         }
         // Settings saved before the choice existed take the safe default.
         assert_eq!(s.add_invitations, AddInvitations::Known);
@@ -4889,6 +5654,8 @@ mod tests {
         assert_eq!(s.new_mail_account, None);
         // One message is open at a time until Settings says otherwise.
         assert!(!s.keep_messages_open);
+        // A notification opens the main window until Settings says otherwise.
+        assert!(!s.notification_open_in_window);
         // New installs draw their own frame; a saved choice stays.
         assert_eq!(s.window_frame, "integrated");
         let saved: Settings = serde_json::from_str(
@@ -5022,6 +5789,18 @@ mod tests {
     }
 
     #[test]
+    fn leaving_spam_and_trash_out_of_account_unread_counts_round_trips() {
+        let mut settings: Settings =
+            serde_json::from_str(r#"{"theme":"system","undoSendSeconds":10}"#).unwrap();
+        assert!(!settings.exclude_spam_trash_from_account_unread);
+        settings.exclude_spam_trash_from_account_unread = true;
+        let serialized = serde_json::to_value(&settings).unwrap();
+        assert_eq!(serialized["excludeSpamTrashFromAccountUnread"], true);
+        let parsed: Settings = serde_json::from_value(serialized).unwrap();
+        assert!(parsed.exclude_spam_trash_from_account_unread);
+    }
+
+    #[test]
     fn workspace_list_pane_width_is_bounded() {
         assert_eq!(
             normalized_workspace_list_pane_width(120),
@@ -5035,25 +5814,81 @@ mod tests {
     }
 
     #[test]
-    fn a_start_in_the_tray_follows_the_choice_or_else_closing_to_the_tray() {
-        // Settings saved before the choice existed follow closing to the tray.
-        let mut settings = Settings {
-            close_to_tray: true,
-            ..Settings::default()
-        };
-        assert_eq!(settings.start_minimized, None);
-        assert!(settings.starts_minimized());
-        settings.close_to_tray = false;
-        assert!(!settings.starts_minimized());
+    fn background_choices_round_trip_independently() {
+        assert_eq!(
+            Settings::default().background,
+            BackgroundSettings::default()
+        );
+        for show_tray_icon in [false, true] {
+            for keep_running_on_close in [false, true] {
+                for start_in_background in [false, true] {
+                    let background = BackgroundSettings {
+                        show_tray_icon,
+                        keep_running_on_close,
+                        start_in_background,
+                    };
+                    let value = serde_json::to_value(Settings {
+                        background,
+                        ..Settings::default()
+                    })
+                    .unwrap();
+                    assert_eq!(value["showTrayIcon"], show_tray_icon);
+                    assert_eq!(value["keepRunningOnClose"], keep_running_on_close);
+                    assert_eq!(value["startInBackground"], start_in_background);
+                    for old in ["closeToTray", "startMinimized", "hideTrayIcon"] {
+                        assert!(value.get(old).is_none());
+                    }
+                    let saved: Settings = serde_json::from_value(value).unwrap();
+                    assert_eq!(saved.background, background);
+                }
+            }
+        }
+    }
 
-        // A saved choice wins either way, and is kept when saved.
-        settings.start_minimized = Some(true);
-        assert!(settings.starts_minimized());
-        settings.close_to_tray = true;
-        settings.start_minimized = Some(false);
-        let saved: Settings =
-            serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
-        assert_eq!(saved.start_minimized, Some(false));
-        assert!(!saved.starts_minimized());
+    #[test]
+    fn older_settings_keep_the_icon_and_sign_in_behavior_the_user_saw() {
+        let read = |older: serde_json::Value| {
+            let mut value = serde_json::to_value(Settings::default()).unwrap();
+            let fields = value.as_object_mut().unwrap();
+            fields.remove("keepRunningOnClose");
+            fields.remove("startInBackground");
+            fields.extend(older.as_object().unwrap().clone());
+            let saved: Settings = serde_json::from_value(value).unwrap();
+            let choices = saved.background;
+            (
+                choices.show_tray_icon,
+                choices.keep_running_on_close,
+                choices.start_in_background,
+            )
+        };
+        use serde_json::json;
+        assert_eq!(read(json!({})), (false, false, false));
+        assert_eq!(read(json!({"showTrayIcon": true})), (true, false, false));
+        assert_eq!(read(json!({"closeToTray": true})), (true, true, true));
+        assert_eq!(
+            read(json!({"closeToTray": true, "startMinimized": false})),
+            (true, true, false)
+        );
+        assert_eq!(read(json!({"startMinimized": true})), (true, false, true));
+        assert_eq!(
+            read(json!({"closeToTray": true, "hideTrayIcon": true})),
+            (false, true, true)
+        );
+    }
+
+    /// Settings saved before agents could save attachments keep them off.
+    #[test]
+    fn saving_attachments_is_off_until_the_user_turns_it_on() {
+        assert!(!AgentAccess::default().can_save_attachments);
+        let saved: AgentAccess =
+            serde_json::from_str(r#"{"enabled":true,"canWriteDrafts":true}"#).unwrap();
+        assert!(saved.enabled && saved.can_write_drafts);
+        assert!(!saved.can_save_attachments);
+        let on = AgentAccess {
+            can_save_attachments: true,
+            ..AgentAccess::default()
+        };
+        let text = serde_json::to_string(&on).unwrap();
+        assert!(text.contains(r#""canSaveAttachments":true"#), "{text}");
     }
 }

@@ -13,6 +13,7 @@ use std::{cell::Cell, ops::ControlFlow, rc::Rc, time::Duration};
 
 slint::slint! {
     #[edition = "1.19"]
+    #[library_path(look) = "ui/looks/flectar"]
     import { AppTheme } from "../ui/design-system.slint";
     export { MotionSettings } from "../ui/design-system.slint";
     export { MailAttachment, MailAttachments } from "../ui/models.slint";
@@ -39,7 +40,7 @@ slint::slint! {
             has_selected: true;
             emails: [{ id: 1, sender: "Sender", subject: "Files", selected: true }];
             list_entries: [
-                { show_row: true, email_index: 0, email: { id: 1, sender: "Sender", subject: "Files", selected: true } },
+                { email_index: 0, email: { id: 1, sender: "Sender", subject: "Files", selected: true } },
             ];
             accent: AppTheme.accent;
             accent-soft: AppTheme.accent-soft;

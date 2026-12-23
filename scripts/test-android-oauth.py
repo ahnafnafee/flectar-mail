@@ -40,9 +40,13 @@ class AndroidOAuthTests(unittest.TestCase):
     def test_optional_providers_and_production_requirements(self):
         for values in ({}, {GOOGLE: "", MICROSOFT: " "}, {GOOGLE: VALID[GOOGLE]}, {MICROSOFT: VALID[MICROSOFT]}):
             oauth.verify(values)
+        for values in ({}, {GOOGLE: "", MICROSOFT: " "}, {GOOGLE: VALID[GOOGLE]}):
             with self.assertRaises(ValueError):
-                oauth.verify(values, require_all=True)
-        oauth.verify(VALID, require_all=True)
+                oauth.verify(values, production=True)
+        # Google finds an Android app's Cloud project from its signing
+        # certificate, so a stable build may leave Google's ID out.
+        oauth.verify({MICROSOFT: VALID[MICROSOFT]}, production=True)
+        oauth.verify(VALID, production=True)
         oauth.verify({GOOGLE: VALID[GOOGLE], MICROSOFT: " " + VALID[MICROSOFT].upper() + " "})
 
     def test_rejects_placeholders_and_malformed_ids_without_echoing_values(self):
@@ -69,7 +73,8 @@ class AndroidOAuthTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "scripts").mkdir()
-            for name in (script, "verify-android-oauth.py", "verify-android-keystore.sh", "android-version-code.py",
+            for name in (script, "build-android-libraries.sh", "verify-android-oauth.py",
+                         "verify-android-keystore.sh", "android-version-code.py",
                          "android-certificate-identities.py"):
                 shutil.copyfile(SCRIPTS / name, root / "scripts" / name)
             # Exercise the real CI signing guard with a fake public certificate,
@@ -180,6 +185,16 @@ class AndroidOAuthTests(unittest.TestCase):
             result, recorded = self.run_build("build-android-release.sh", {**values, MICROSOFT: invalid})
             self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
             self.assertIsNone(recorded)
+        result, recorded = self.run_build("build-android-release.sh",
+                                          {**values, GOOGLE: "test.apps.googleusercontent.com"})
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIsNone(recorded)
+
+    def test_production_needs_no_google_id(self):
+        values = {MICROSOFT: VALID[MICROSOFT], REDIRECT: "msauth://com.flectar.mail/fixture-signature"}
+        result, recorded = self.run_build("build-android-release.sh", values)
+        self.assertEqual(result.returncode, 73, result.stdout + result.stderr)
+        self.assertEqual(recorded, {GOOGLE: None, **values})
 
     def test_play_builds_check_the_redirect_against_the_app_certificate(self):
         # The upload key signs the bundle, but Google Play installs carry the

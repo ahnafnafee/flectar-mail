@@ -38,6 +38,7 @@ pub(super) fn fixture_mailboxes(messages: &[MailMessage]) -> Vec<MailboxEntry> {
             detail: "Account folders".to_owned(),
             avatar: avatar_initials(account),
             is_account: true,
+            spam_trash_overlap: 0,
             // A collapsed account adds up its folders' badges.
             count: 0,
         });
@@ -65,6 +66,7 @@ pub(super) fn fixture_mailboxes(messages: &[MailMessage]) -> Vec<MailboxEntry> {
                 detail: String::new(),
                 avatar: String::new(),
                 is_account: false,
+                spam_trash_overlap: 0,
                 count: u32::try_from(
                     account_messages()
                         .filter(|message| scope_matches(message, scope))
@@ -126,6 +128,7 @@ pub(super) fn clear_reader_projection(host: &ReaderRef) {
     send_later.set_open_send_time(Default::default());
     send_later.set_open_send_error(Default::default());
     send_later.set_open_send_uncertain(false);
+    send_later.set_open_send_waiting(false);
     let reminder = host.reminder();
     reminder.set_open_remind_time(Default::default());
     reminder.set_open_due(false);
@@ -141,6 +144,7 @@ pub(super) fn clear_reader_projection(host: &ReaderRef) {
     let reader = host.email();
     reader.set_available(false);
     reader.set_body_pending(false);
+    reader.set_body_failure("".into());
     reader.set_reader_mode(false);
     reader.set_find_open(false);
     reader.set_find_status("".into());
@@ -152,10 +156,26 @@ pub(super) fn clear_reader_projection(host: &ReaderRef) {
     reader.set_images(ModelRc::default());
     reader.set_selection_start(Default::default());
     reader.set_selection_end(Default::default());
+    reader.set_selection_rects(ModelRc::default());
     ui.set_email_tiles(ModelRc::default());
     ui.set_email_links(ModelRc::default());
     ui.set_selected_text("".into());
     ui.set_has_selection(false);
+}
+
+/// Ask again for a body that couldn't be downloaded. The reader shows it
+/// loading until the core's update loads the message again (#1116).
+pub(super) fn retry_body(
+    host: &ReaderRef,
+    core: Option<CoreMailSource>,
+    runtime: &tokio::runtime::Handle,
+    message_id: i32,
+) {
+    let Some(core) = core else {
+        return;
+    };
+    host.email().set_body_failure("".into());
+    runtime.spawn(async move { core.retry_body(i64::from(message_id)).await });
 }
 
 /// A name and address as one mailbox for the clipboard, as a header writes it
@@ -179,6 +199,21 @@ pub(super) fn mailbox_text(name: &str, address: &str) -> String {
     }
 }
 
+/// In the Scheduled view: when the open draft goes out, or why it hasn't.
+pub(super) fn project_send_later(host: &ReaderRef, email: &MailMessage) {
+    let send_later = host.send_later();
+    send_later.set_open_send_time(
+        email
+            .send_at
+            .map(|at| mail_view_model::upcoming_time(at, &Local::now()))
+            .unwrap_or_default()
+            .into(),
+    );
+    send_later.set_open_send_error(email.send_error.clone().unwrap_or_default().into());
+    send_later.set_open_send_uncertain(email.send_uncertain);
+    send_later.set_open_send_waiting(email.send_waiting);
+}
+
 /// Who a message is from and to, each with their address, and when it was
 /// sent, as the reader's details list them.
 pub(super) fn message_details(email: &MailMessage) -> MessageDetails {
@@ -195,7 +230,7 @@ pub(super) fn message_details(email: &MailMessage) -> MessageDetails {
         ModelRc::new(VecModel::from(
             people
                 .iter()
-                .map(|person| line(person.name.as_deref(), &person.email))
+                .map(|person| line(person.name.as_deref(), person.email.trim()))
                 .collect::<Vec<_>>(),
         ))
     };
@@ -208,11 +243,25 @@ pub(super) fn message_details(email: &MailMessage) -> MessageDetails {
             )
         })
         .unwrap_or_default();
+    let reply_to = email.reply_to_line.as_ref();
     MessageDetails {
         from: line(Some(&email.sender), &email.address),
         to: lines(&email.to_people),
         cc: lines(&email.cc_people),
         date: date.into(),
+        reply_to: lines(&email.reply_to_people),
+        reply_to_addresses: reply_to
+            .map(|reply_to| {
+                reply_to
+                    .addresses
+                    .iter()
+                    .map(|address| address.email.trim())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .unwrap_or_default()
+            .into(),
+        reply_to_warning: reply_to.is_some_and(|reply_to| reply_to.warning),
     }
 }
 
@@ -234,17 +283,7 @@ pub(super) fn apply_email(
     ui.set_selected_is_draft(
         email.folder == "Drafts" || email.send_at.is_some() || email.label == "DRAFT",
     );
-    // In the Scheduled view: when the draft goes out, or why it did not.
-    let send_later = host.send_later();
-    send_later.set_open_send_time(
-        email
-            .send_at
-            .map(|at| mail_view_model::upcoming_time(at, &Local::now()))
-            .unwrap_or_default()
-            .into(),
-    );
-    send_later.set_open_send_error(email.send_error.clone().unwrap_or_default().into());
-    send_later.set_open_send_uncertain(email.send_uncertain);
+    project_send_later(host, &email);
     ui.set_selected_initials(email.initials.clone().into());
     ui.set_selected_avatar_tone(crate::avatar_tone::avatar_tone(&email.address));
     ui.set_selected_starred(email.starred);
@@ -253,6 +292,7 @@ pub(super) fn apply_email(
     host.unsubscribe().set_available(email.can_unsubscribe);
     let block = host.block_sender();
     block.set_available(email.can_block);
+    block.set_offered(email.sender_blocked || !email.in_shared_mailbox);
     block.set_blocked(email.sender_blocked);
     crate::invitation::project(host, &email);
     crate::read_receipts::project(host, &email);
@@ -260,8 +300,10 @@ pub(super) fn apply_email(
     crate::ai_features::project(host, &email);
     let reader = host.email();
     reader.set_body_pending(email.body_pending);
+    reader.set_body_failure(email.body_failure.as_str().into());
     reader.set_authored_text(email.text.clone().unwrap_or_default().into());
     let same_message = reader.get_message_id() == email.id;
+    crate::remote_images::project(host, &email, same_message && !allow_remote_images);
     let mut scroll = if same_message {
         ui.get_email_scroll_y()
     } else {
@@ -314,9 +356,15 @@ pub(super) fn apply_email(
     if same_message && email_renderer.borrow().loaded_key == Some(key) {
         return Ok(());
     }
-    let blocked = renderer::has_remote_images(html) && !allow_remote_images;
-    if same_message && ui.get_remote_images_blocked() != blocked {
-        scroll = (scroll + if blocked { -60.0 } else { 60.0 }).min(0.0);
+    let blocked = cfg!(feature = "remote-content")
+        && !allow_remote_images
+        && renderer::has_remote_images(html);
+    if same_message && scroll < 0.0 && ui.get_remote_images_blocked() != blocked {
+        // The pane measures the banner even while it's hidden, so this is
+        // the room it takes or gives back above the text being read. At the
+        // top the sender stays in view, and the text makes the room.
+        let banner = ui.get_email_banner_height();
+        scroll = (scroll + if blocked { -banner } else { banner }).min(0.0);
     }
     // The source is the message's own, translated or not.
     ui.set_selected_source(email.html.as_deref().unwrap_or(&fallback_html).into());
@@ -419,8 +467,9 @@ pub(super) fn slint_email_link(link: renderer::EmailLink) -> EmailLink {
         y: link.y,
         width: link.width,
         height: link.height,
-        url: link.url.into(),
+        url: crate::link_cleaning::shown(&link.url).as_ref().into(),
         name: link.name.into(),
+        text: link.text.into(),
     }
 }
 
@@ -480,6 +529,15 @@ pub(super) fn retain_email_tiles(host: &ReaderRef, tiles: Vec<renderer::Rendered
     }
 }
 
+/// Give back the tiles of a reader whose window is out of sight. The model is
+/// emptied in place: a hidden or minimized window lays nothing out, and until
+/// its next layout Slint keeps the rows of a model that was only replaced.
+/// Their images would hold on to the pixels, and in GPU mode to the graphics
+/// device they were painted with.
+pub(super) fn release_email_tiles(host: &ReaderRef) {
+    retain_email_tiles(host, Vec::new());
+}
+
 pub(super) fn open_email_link(opener: &ExternalUrlOpener, url: &str) -> Result<(), String> {
     if !url.contains(':') {
         return Err("only absolute links can be opened".into());
@@ -491,14 +549,18 @@ pub(super) fn open_email_link(opener: &ExternalUrlOpener, url: &str) -> Result<(
 
 /// `url` without the blanks around it, if it is a kind of link the app has
 /// the system open: a web page, an address to write to or a number to call.
+/// Not a web address that hides its site (see [`renderer::hides_its_site`]),
+/// or one that can't be read to tell.
 pub(crate) fn external_link(url: &str) -> Option<&str> {
     let url = url.trim();
     let (scheme, _) = url.split_once(':')?;
-    matches!(
-        scheme.to_ascii_lowercase().as_str(),
-        "http" | "https" | "mailto" | "tel"
-    )
-    .then_some(url)
+    match scheme.to_ascii_lowercase().as_str() {
+        "http" | "https" => url::Url::parse(url)
+            .is_ok_and(|parsed| !renderer::hides_its_site(&parsed))
+            .then_some(url),
+        "mailto" | "tel" => Some(url),
+        _ => None,
+    }
 }
 
 pub(super) fn sync_reader_metadata(host: &ReaderRef, renderer: &Rc<RefCell<GpuEmailRenderer>>) {
@@ -524,6 +586,11 @@ pub(super) fn sync_reader_metadata(host: &ReaderRef, renderer: &Rc<RefCell<GpuEm
     let (start, end) = renderer.selection_carets();
     reader.set_selection_start(start);
     reader.set_selection_end(end);
+    if renderer.overlay_selection() {
+        reader.set_selection_rects(ModelRc::new(VecModel::from(renderer.selection_rects())));
+    } else {
+        reader.set_selection_rects(ModelRc::default());
+    }
     if reader.get_revision() == renderer.metadata_revision as i32 {
         return;
     }
@@ -542,7 +609,76 @@ pub(super) fn sync_reader_metadata(host: &ReaderRef, renderer: &Rc<RefCell<GpuEm
 
 #[cfg(test)]
 mod tests {
-    use super::mailbox_text;
+    use super::{GpuEmailRenderer, MailMessage, apply_email, mailbox_text, release_email_tiles};
+    use crate::{AppWindow, EmailTile, ReaderRef, ReaderUi};
+    use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+    use slint::{ComponentHandle, Model, ModelRc, VecModel};
+    use std::{cell::RefCell, rc::Rc};
+
+    struct Headless(Rc<MinimalSoftwareWindow>);
+    impl slint::platform::Platform for Headless {
+        fn create_window_adapter(
+            &self,
+        ) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
+            Ok(self.0.clone())
+        }
+    }
+
+    #[test]
+    fn a_reader_out_of_sight_gives_its_tiles_back_at_once() {
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(window))).unwrap();
+        let app = AppWindow::new().unwrap();
+        let tile = EmailTile {
+            image: slint::Image::from_rgba8(slint::SharedPixelBuffer::new(1, 1)),
+            y: 0.0,
+            height: 1.0,
+        };
+        let ui = app.global::<ReaderUi>();
+        ui.set_email_tiles(ModelRc::new(VecModel::from(vec![tile])));
+        // What the reader's rows hold until the window is laid out again.
+        let shown = ui.get_email_tiles();
+
+        release_email_tiles(&ReaderRef::main(&app));
+
+        assert_eq!(shown.row_count(), 0);
+        assert_eq!(ui.get_email_tiles().row_count(), 0);
+    }
+
+    #[test]
+    fn a_body_that_arrives_leaves_the_sender_in_view() {
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(window))).unwrap();
+        let app = AppWindow::new().unwrap();
+        let ui = app.global::<ReaderUi>();
+        ui.set_email_banner_height(64.0);
+        let renderer = Rc::new(RefCell::new(GpuEmailRenderer::default()));
+        let show = |email: &MailMessage, images: bool| {
+            apply_email(
+                &ReaderRef::main(&app),
+                email.clone(),
+                &renderer,
+                false,
+                images,
+            )
+            .unwrap();
+            (ui.get_remote_images_blocked(), ui.get_email_scroll_y())
+        };
+        let mut email = MailMessage {
+            id: 1,
+            preview: "Hello".into(),
+            body_pending: true,
+            ..Default::default()
+        };
+        assert_eq!(show(&email, false), (false, 0.0));
+        email.body_pending = false;
+        email.html = Some("<p>Hello</p><img src='https://images.invalid/a.png'>".into());
+        assert_eq!(show(&email, false), (true, 0.0));
+        // Further down, the text being read keeps its place.
+        ui.set_email_scroll_y(-200.0);
+        assert_eq!(show(&email, true), (false, -136.0));
+        assert_eq!(show(&email, false), (true, -200.0));
+    }
 
     #[test]
     fn copied_mailboxes_quote_names_that_are_not_plain_words() {

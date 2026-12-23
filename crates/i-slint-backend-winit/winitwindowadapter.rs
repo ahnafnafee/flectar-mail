@@ -467,6 +467,14 @@ fn icon_to_winit(
     winit::window::Icon::from_rgba(pixels.as_bytes().to_vec(), pixels.width(), pixels.height()).ok()
 }
 
+/// The size an SVG window icon is drawn at. X11 window switchers show the icon at up to 256
+/// pixels, so it is drawn at least that large, the size of a full-size raster icon. Its pixels
+/// are only kept until winit has them. A raster icon keeps its own size.
+fn window_icon_size(scale_factor: f32) -> euclid::Size2D<Coord, PhysicalPx> {
+    (i_slint_core::lengths::LogicalSize::new(64., 64.) * ScaleFactor::new(scale_factor))
+        .max(euclid::size2(256., 256.))
+}
+
 /// Images without a cache key, such as ones made from a pixel buffer, compare by identity (#13609).
 fn is_same_icon(previous: &Image, next: &Image) -> bool {
     let (previous, next): (&ImageInner, &ImageInner) = (previous.into(), next.into());
@@ -676,6 +684,8 @@ pub struct WinitWindowAdapter {
     /// reaches the NSWindow when the value actually changes.
     #[cfg(target_os = "macos")]
     transparent: Cell<bool>,
+    #[cfg(target_os = "macos")]
+    input_method: crate::macos_ime::InputMethod,
 
     pub(crate) renderer: Box<dyn WinitCompatibleRenderer>,
     /// We cache the size because winit_window.inner_size() can return different value between calls (eg, on X11)
@@ -683,10 +693,9 @@ pub struct WinitWindowAdapter {
     size: Cell<PhysicalSize>,
     /// We requested a size to be set, but we didn't get the resize event from winit yet
     pending_requested_size: Cell<Option<winit::dpi::Size>>,
-    /// A physical size requested before the window exists. Winit resolves it against the
-    /// scale factor it knows at creation, which on Wayland is 1 until the window is mapped,
-    /// so the size is applied again when the scale factor changes. A newer request or a
-    /// resize to another size drops it.
+    /// On Wayland, a physical size requested before the window exists. Winit resolves it
+    /// against a scale factor of 1 until the window is mapped, so the size is applied again
+    /// when the scale factor changes. A newer request or a resize to another size drops it.
     physical_size_before_scale_factor: Cell<Option<winit::dpi::PhysicalSize<u32>>>,
 
     /// Whether the size has been set explicitly via `set_size`.
@@ -777,6 +786,8 @@ impl WinitWindowAdapter {
             fullscreen: Cell::default(),
             #[cfg(target_os = "macos")]
             transparent: Cell::default(),
+            #[cfg(target_os = "macos")]
+            input_method: Default::default(),
             winit_window_or_none: RefCell::new(WinitWindowOrNone::None(window_attributes.into())),
             window_existence_wakers: RefCell::new(Vec::default()),
             size: Cell::default(),
@@ -819,6 +830,37 @@ impl WinitWindowAdapter {
 
     pub(crate) fn renderer(&self) -> &dyn WinitCompatibleRenderer {
         self.renderer.as_ref()
+    }
+
+    /// The byte range, from the focused text input's cursor, that winit's
+    /// `Ime::DeleteSurrounding` removes around the selection, together with the selection.
+    fn delete_surrounding_range(
+        &self,
+        before_bytes: usize,
+        after_bytes: usize,
+    ) -> Option<core::ops::Range<i32>> {
+        let focus_item = WindowInner::from_pub(self.window()).focus_item.borrow().upgrade()?;
+        let text_input = focus_item.downcast::<corelib::items::TextInput>()?;
+        let text_input = text_input.as_pin_ref();
+        let text = text_input.text();
+        let cursor = text_input.cursor_position(&text) as i32;
+        let (start, end) = text_input.selection_anchor_and_cursor();
+        let start = start.saturating_sub(before_bytes);
+        let end = end.saturating_add(after_bytes).min(text.len());
+        (text.is_char_boundary(start) && text.is_char_boundary(end))
+            .then(|| start as i32 - cursor..end as i32 - cursor)
+    }
+
+    /// Whether the windowing system shows an icon that a window gives it. macOS, Wayland, the
+    /// mobile systems and the web take the icon from the application, and winit drops one set
+    /// there.
+    fn shows_window_icon(&self) -> bool {
+        !cfg!(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "android",
+            target_family = "wasm"
+        )) && !self.shared_backend_data.is_wayland
     }
 
     /// The preferred logical size of the component, or None if it has no positive preferred size.
@@ -887,11 +929,11 @@ impl WinitWindowAdapter {
             }
         }
 
-        if let Some(window_item) = WindowInner::from_pub(self.window()).window_item()
+        if self.shows_window_icon()
+            && let Some(window_item) = WindowInner::from_pub(self.window()).window_item()
             && let Some(icon) = icon_to_winit(
                 window_item.as_pin_ref().icon(),
-                i_slint_core::lengths::LogicalSize::new(64., 64.)
-                    * ScaleFactor::new(self.window().scale_factor()),
+                window_icon_size(self.window().scale_factor()),
             )
         {
             window_attributes.window_icon = Some(icon);
@@ -1333,7 +1375,11 @@ impl WinitWindowAdapter {
             }
             WinitWindowOrNone::None(attributes) => {
                 attributes.borrow_mut().inner_size = Some(size);
-                if let winit::dpi::Size::Physical(physical) = size {
+                // Other platforms know the scale factor at creation. Applying the size again on a
+                // later change would undo winit keeping the logical size (#15092).
+                if let winit::dpi::Size::Physical(physical) = size
+                    && self.shared_backend_data.is_wayland
+                {
                     self.physical_size_before_scale_factor.set(Some(physical));
                 }
                 // The scale factor is not known yet: the resize event after creation corrects
@@ -1627,16 +1673,11 @@ impl WinitWindowAdapter {
             if let WinitWindowOrNone::HasWindow { muda_adapter, .. } =
                 &*self.winit_window_or_none.borrow()
             {
-                if muda_adapter.borrow().is_none()
-                    && self.muda_enable_default_menu_bar
-                    && self.menubar().is_none()
-                {
-                    *muda_adapter.borrow_mut() =
-                        Some(crate::muda::MudaAdapter::setup_default_menu_bar()?);
-                }
-
                 if let Some(muda_adapter) = muda_adapter.borrow().as_ref() {
                     muda_adapter.window_activation_changed(is_active);
+                } else if is_active && self.muda_enable_default_menu_bar && self.menubar().is_none()
+                {
+                    self.shared_backend_data.default_menu_bar.activate()?;
                 }
             }
         }
@@ -1859,6 +1900,9 @@ impl WinitWindowAdapter {
                 };
                 WindowInner::from_pub(self.window()).release_modifiers_not_held(held);
             }
+            // Drop input queued before focus moved to a password field.
+            #[cfg(target_os = "macos")]
+            WinitWindowEvent::Ime(_) if !self.input_method.allowed() => {}
             WinitWindowEvent::Ime(winit::event::Ime::Preedit(string, preedit_selection)) => {
                 let event = InternalKeyEvent {
                     event_type: KeyEventType::UpdateComposition,
@@ -1877,6 +1921,21 @@ impl WinitWindowAdapter {
                     ..Default::default()
                 };
                 self.dispatch_internal_event(event);
+            }
+            WinitWindowEvent::Ime(winit::event::Ime::DeleteSurrounding {
+                before_bytes,
+                after_bytes,
+            }) => {
+                // An empty commit with a replacement range deletes the range. It takes the
+                // selection too, which the preedit or commit that follows replaces anyway.
+                if let Some(range) = self.delete_surrounding_range(*before_bytes, *after_bytes) {
+                    let event = InternalKeyEvent {
+                        event_type: KeyEventType::CommitComposition,
+                        replacement_range: Some(range),
+                        ..Default::default()
+                    };
+                    self.dispatch_internal_event(event);
+                }
             }
             WinitWindowEvent::CursorMoved { position, .. } => {
                 self.current_resize_direction.set(handle_cursor_move_for_resize(
@@ -1984,6 +2043,14 @@ impl WinitWindowAdapter {
                     )?;
                     if let Some(physical) = self.physical_size_before_scale_factor.take() {
                         inner_size_writer.clone().request_inner_size(physical).ok();
+                    } else if cfg!(target_os = "windows")
+                        && (winit_window.is_maximized() || winit_window.fullscreen().is_some())
+                    {
+                        // On Windows, winit keeps the size in pixels of a maximized or full
+                        // screen window, so no resize event follows. Announce that size again,
+                        // or the window item keeps its logical size from the old scale factor,
+                        // which no longer matches the surface.
+                        self.resize_event(winit_window.surface_size())?;
                     }
                     // TODO: otherwise send a resize event or try to keep the logical size the same.
                 }
@@ -2382,14 +2449,15 @@ impl WindowAdapter for WinitWindowAdapter {
         // Use our scale factor instead of winit's logical size to take a scale factor override into account.
         let sf = self.window().scale_factor();
 
-        // Update the icon only if it changes, to avoid flashing.
-        let icon_image = window_item.icon();
-        if !is_same_icon(&self.window_icon.borrow(), &icon_image) {
-            *self.window_icon.borrow_mut() = icon_image.clone();
-            winit_window_or_none.set_window_icon(icon_to_winit(
-                icon_image,
-                i_slint_core::lengths::LogicalSize::new(64., 64.) * ScaleFactor::new(sf),
-            ));
+        // Update the icon only if it changes, to avoid flashing. Where no icon is shown, the
+        // property is not read, so its image is never decoded.
+        if self.shows_window_icon() {
+            let icon_image = window_item.icon();
+            if !is_same_icon(&self.window_icon.borrow(), &icon_image) {
+                *self.window_icon.borrow_mut() = icon_image.clone();
+                winit_window_or_none
+                    .set_window_icon(icon_to_winit(icon_image, window_icon_size(sf)));
+            }
         }
         winit_window_or_none.set_title(&properties.title());
         winit_window_or_none.set_decorations(!window_item.no_frame());
@@ -2625,6 +2693,8 @@ impl WindowAdapterInternal for WinitWindowAdapter {
     fn input_method_request(&self, request: corelib::window::InputMethodRequest) {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(winit_window) = self.winit_window_or_none.borrow().as_window() {
+            #[cfg(target_os = "macos")]
+            let request = self.input_method.filter(request);
             let props = match &request {
                 corelib::window::InputMethodRequest::Enable(props) => {
                     winit_window.set_ime_allowed(true);
@@ -2648,6 +2718,16 @@ impl WindowAdapterInternal for WinitWindowAdapter {
                 position_for_winit(position_to_winit(&props.cursor_rect_origin.into())),
                 size_for_winit(window_size_to_winit(&props.cursor_rect_size.into())),
             );
+            #[cfg(target_os = "macos")]
+            {
+                use winit::platform::macos::WindowExtMacOS;
+                let (text, cursor, anchor) = surrounding_text_excerpt(
+                    &props.text,
+                    props.cursor_position,
+                    props.anchor_position.unwrap_or(props.cursor_position),
+                );
+                winit_window.set_ime_surrounding_text(text, cursor, anchor);
+            }
         }
 
         #[cfg(target_arch = "wasm32")]
@@ -2932,4 +3012,22 @@ fn canvas_has_explicit_size_set(canvas: &web_sys::HtmlCanvasElement) -> bool {
 
     computed_style.get_property_value("width").ok().as_deref() != Some("auto")
         || computed_style.get_property_value("height").ok().as_deref() != Some("auto")
+}
+
+/// An excerpt of at most 4000 bytes of `text` around the cursor, as winit 0.31 takes, with the
+/// cursor and anchor offsets in it. An anchor outside the excerpt moves to its edge.
+#[cfg(target_os = "macos")]
+fn surrounding_text_excerpt(text: &str, cursor: usize, anchor: usize) -> (String, usize, usize) {
+    const MAX_BYTES: usize = 4000;
+    let floor = |mut offset: usize| {
+        while !text.is_char_boundary(offset) {
+            offset -= 1;
+        }
+        offset
+    };
+    let cursor = floor(cursor.min(text.len()));
+    let start = floor(cursor.saturating_sub(MAX_BYTES / 2).min(text.len().saturating_sub(MAX_BYTES)));
+    let end = floor((start + MAX_BYTES).min(text.len()));
+    let anchor = floor(anchor.clamp(start, end));
+    (text[start..end].to_owned(), cursor - start, anchor - start)
 }

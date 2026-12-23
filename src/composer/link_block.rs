@@ -1,5 +1,5 @@
-//! The block of links a message carries after what's written, in HTML and plain text, and
-//! what a draft keeps in it to reopen as the files.
+//! The block of links a message carries after what's written and above the signature, in
+//! HTML and plain text, and what a draft keeps in it to reopen as the files.
 
 use flectar_mail_core::links::SharedLink;
 
@@ -98,7 +98,7 @@ pub(super) fn block_text(
 
 /// A link's size, until when it works, and whether it asks for a password.
 fn details(link: &SharedLink, words: &BlockWords, until: &impl Fn(&str) -> String) -> String {
-    let mut details = vec![crate::compose_controller::format_file_size(link.size)];
+    let mut details = vec![crate::number_format::bytes(link.size)];
     if let Some(date) = &link.expires_on {
         details.push(until(date));
     }
@@ -106,6 +106,41 @@ fn details(link: &SharedLink, words: &BlockWords, until: &impl Fn(&str) -> Strin
         details.push(words.password.clone());
     }
     details.join(", ")
+}
+
+/// Where the block goes in the message's `text`: where the signature starts, as mail apps take
+/// everything below a signature's `-- ` line for the signature. That's the `managed` block the
+/// composer put in, while the text holds it unedited, or else the first `-- ` line, with the
+/// blank lines above it. With neither, the block goes after everything written.
+pub(super) fn block_offset(text: &str, managed: Option<&str>) -> usize {
+    if let Some(at) = managed
+        .filter(|block| !block.is_empty() && text.matches(block).count() == 1)
+        .and_then(|block| text.find(block))
+    {
+        return at;
+    }
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        if line.trim_end_matches(['\r', '\n']) == "-- " {
+            return text[..at].trim_end_matches(['\r', '\n']).len();
+        }
+        at += line.len();
+    }
+    text.len()
+}
+
+/// The plain text of a message with the block of links, `block`, between what's written
+/// `above` it and the signature `below` it, each a blank line apart.
+pub(super) fn with_block_text(above: &str, block: &str, below: &str) -> String {
+    [
+        above.trim_end(),
+        block.trim_end(),
+        below.trim_start_matches(['\r', '\n']),
+    ]
+    .into_iter()
+    .filter(|part| !part.is_empty())
+    .collect::<Vec<_>>()
+    .join("\n\n")
 }
 
 /// `html` without the block of links a draft keeps, and the links it held.
@@ -195,17 +230,17 @@ mod tests {
         assert!(sent.contains(
             "<a href=\"https://cloud.example.com/s/Q3 &lt;report&gt;.zip?a=1&amp;b=2\">Q3 &lt;report&gt;.zip</a>"
         ));
-        assert!(sent.contains("(1.5 GB, available until [2026-12-14], password protected)"));
-        assert!(sent.contains("(1.5 GB)"));
+        assert!(sent.contains("(1.5\u{a0}GB, available until [2026-12-14], password protected)"));
+        assert!(sent.contains("(1.5\u{a0}GB)"));
         // A sent message keeps no mark and no details, and never the password.
         assert!(!sent.contains("data-flectar"));
         assert!(!sent.contains("secret"));
         assert_eq!(take_block(&sent).1.len(), 0);
         assert_eq!(
             block_text(&[&report, &video], &words(), until),
-            "2 files shared by link:\n  * Q3 <report>.zip (1.5 GB, available until [2026-12-14], \
+            "2 files shared by link:\n  * Q3 <report>.zip (1.5\u{a0}GB, available until [2026-12-14], \
              password protected): https://cloud.example.com/s/Q3 <report>.zip?a=1&b=2\n  * \
-             video.mp4 (1.5 GB): https://cloud.example.com/s/video.mp4?a=1&b=2\n"
+             video.mp4 (1.5\u{a0}GB): https://cloud.example.com/s/video.mp4?a=1&b=2\n"
         );
 
         // A draft's block reopens as the files, without the password, and leaves what's
@@ -226,6 +261,35 @@ mod tests {
         assert_eq!(
             take_block("<p>Hi</p>"),
             ("<p>Hi</p>".to_owned(), Vec::new())
+        );
+    }
+
+    #[test]
+    fn the_block_goes_above_the_signature() {
+        let block = "\n\n-- \nAlex";
+        // The signature the composer put in, with its line or without one.
+        assert_eq!(block_offset("Hi\n\n-- \nAlex", Some(block)), 2);
+        assert_eq!(block_offset("Hi\n\nAlex", Some("\n\nAlex")), 2);
+        // An edited one, by its line and the blank lines above it.
+        assert_eq!(block_offset("Hi\r\n\r\n-- \r\nA. Rivera", Some(block)), 2);
+        assert_eq!(block_offset("-- \nAlex", None), 0);
+        // Without a signature, or with a quoted line only, after everything written.
+        assert_eq!(block_offset("Hi\n\nA. Rivera", Some("\n\nAlex")), 13);
+        assert_eq!(block_offset("Hi\n> -- \n> Sam", None), 14);
+
+        let links = "2 files shared by link:\n  * plan.pdf (1 MB): https://example.org/plan\n";
+        assert_eq!(
+            with_block_text("Hi\n", links, "\n\n-- \nAlex"),
+            "Hi\n\n2 files shared by link:\n  * plan.pdf (1 MB): https://example.org/plan\n\n\
+             -- \nAlex"
+        );
+        assert_eq!(
+            with_block_text("", links, "\n\n-- \nAlex"),
+            "2 files shared by link:\n  * plan.pdf (1 MB): https://example.org/plan\n\n-- \nAlex"
+        );
+        assert_eq!(
+            with_block_text("Hi", links, ""),
+            "Hi\n\n2 files shared by link:\n  * plan.pdf (1 MB): https://example.org/plan"
         );
     }
 }

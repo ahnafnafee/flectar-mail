@@ -12,6 +12,7 @@ use std::{
 
 slint::slint! {
     #[edition = "1.19"]
+    #[library_path(look) = "ui/looks/flectar"]
     import { Palette } from "std-widgets.slint";
     import { AppTheme } from "../ui/design-system.slint";
     export { MotionSettings } from "../ui/design-system.slint";
@@ -54,9 +55,9 @@ slint::slint! {
                 { id: 3, sender: "Third sender", subject: "Preview outside the checked selection", selected: true },
             ];
             list_entries: [
-                { show_row: true, email_index: 0, email: { id: 1, sender: "First sender", subject: "First checked message", checked: root.checked } },
-                { show_row: true, email_index: 1, email: { id: 2, sender: "Second sender", subject: "Second checked message", checked: root.checked } },
-                { show_row: true, email_index: 2, email: { id: 3, sender: "Third sender", subject: "Preview outside the checked selection", selected: true } },
+                { email_index: 0, email: { id: 1, sender: "First sender", subject: "First checked message", checked: root.checked } },
+                { email_index: 1, email: { id: 2, sender: "Second sender", subject: "Second checked message", checked: root.checked } },
+                { email_index: 2, email: { id: 3, sender: "Third sender", subject: "Preview outside the checked selection", selected: true } },
             ];
             accent: AppTheme.accent;
             accent-soft: AppTheme.accent-soft;

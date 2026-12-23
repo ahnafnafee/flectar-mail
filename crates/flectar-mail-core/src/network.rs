@@ -84,6 +84,7 @@ impl Core {
         proxy: ProxySettings,
         password: ProxyPassword,
     ) -> Result<()> {
+        self.credentials.ask_again();
         let proxy = checked_settings(proxy)?;
         self.store_proxy_password(APP, &proxy.manual, password)
             .await?;
@@ -135,6 +136,7 @@ impl Core {
         proxy: AccountProxy,
         password: ProxyPassword,
     ) -> Result<()> {
+        self.credentials.ask_again();
         let proxy = match proxy {
             AccountProxy::Own(manual) => AccountProxy::Own(checked_manual(manual)?),
             other => other,
@@ -222,6 +224,26 @@ impl Core {
     /// Stop using a removed account's proxy.
     pub(crate) fn forget_account_proxy(account_id: i64) {
         proxy::set_account(account_id, None);
+    }
+
+    /// Put the new account `to` on the proxy it was saved with, `from`'s, and
+    /// keep `from`'s password for it under `to` as well, as a shared mailbox
+    /// takes its Outlook account's. A password that can't be read or kept is
+    /// left out, so the proxy asks for one.
+    pub(crate) async fn copy_account_proxy(&self, from: i64, to: i64, choice: &AccountProxy) {
+        if let AccountProxy::Own(manual) = choice {
+            let kept = match self.proxy_password_for(from, manual).await {
+                Some(password) => {
+                    self.store_proxy_password(to, manual, ProxyPassword::Set(password))
+                        .await
+                }
+                None => Ok(()),
+            };
+            if let Err(error) = kept {
+                tracing::warn!(to, %error, "could not keep the proxy password");
+            }
+        }
+        self.apply_account_proxy(to, choice).await;
     }
 
     async fn apply_app_proxy(&self, settings: &ProxySettings) {
@@ -333,10 +355,8 @@ impl Core {
         for &account_id in accounts {
             self.restart_actor(account_id).await;
         }
-        for (account_id, handle) in self.cal_handles.read().await.iter() {
-            if accounts.contains(account_id) {
-                handle.nudge();
-            }
+        for &account_id in accounts {
+            self.cal_tasks.nudge(Some(account_id)).await;
         }
         for (account_id, handle) in self.card_handles.read().await.iter() {
             if accounts.contains(account_id) {
@@ -361,14 +381,20 @@ fn incoming_server(config: &AccountConfig) -> Option<(&'static str, String, u16)
             config.incoming_host.clone(),
             config.incoming_port,
         )),
-        MailProtocol::Jmap => {
-            let url = url::Url::parse(&config.jmap_url).ok()?;
+        MailProtocol::Jmap | MailProtocol::Exchange => {
+            let url = if config.mail_protocol == MailProtocol::Jmap {
+                &config.jmap_url
+            } else {
+                &config.ews_url
+            };
+            let url = url::Url::parse(url).ok()?;
             Some((
                 "https",
                 url.host_str()?.to_owned(),
                 url.port_or_known_default()?,
             ))
         }
+        MailProtocol::Graph => Some(("https", "graph.microsoft.com".into(), 443)),
         MailProtocol::Gmail => Some(("https", "gmail.googleapis.com".into(), 443)),
         MailProtocol::OutlookGraph => Some(("https", "graph.microsoft.com".into(), 443)),
         MailProtocol::Local => None,

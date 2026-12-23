@@ -13,14 +13,15 @@
 // FLECTAR_TEXT_FIT_SNAPSHOTS to a directory to save a render of each state.
 
 use flectar_mail::{
-    AccountImport, AccountMailPreferences, AccountRow, AppIcon, AppTheme, AppWindow,
-    CalendarAgendaRow, CalendarBar, CalendarConnectionRow, CalendarDay, CalendarEventRow,
-    CalendarSourceRow, CalendarTimedBlock, CalendarWeekDay, ComposerUi, ContactAccountRow,
-    ContactRow, ContactSidebarRow, ContactSidebarRowKind, ContactSyncState, ContactValueRow,
-    EmailRow, ImportAccountRow, ImportFailureRow, ImportFindingRow, ImportProfileRow,
-    LocalizedMessage, MailAttachment, MailAttachments, MailLabelRow, MailListEntry, MailProfileRow,
-    MailboxRole, MailboxRow, MotionSettings, ProfileMemberRow, ReaderUi, SidebarRow,
-    SidebarRowKind, SidebarViewChoice, SidebarViewsUi, SidebarVisibility, StorageUsageRow,
+    AccountImport, AccountMailPreferences, AccountRow, AgentAccess, AppIcon, AppTheme, AppWindow,
+    CalendarAgendaRow, CalendarBar, CalendarConnectionRow, CalendarDay, CalendarEditorTimes,
+    CalendarEventRow, CalendarSourceRow, CalendarTimedBlock, CalendarWeekDay, ComposerUi,
+    ContactAccountRow, ContactRow, ContactSidebarRow, ContactSidebarRowKind, ContactSyncState,
+    ContactValueRow, EmailRow, ImportAccountRow, ImportFailureRow, ImportFindingRow,
+    ImportProfileRow, LocalizedMessage, MailAttachment, MailAttachments, MailLabelRow,
+    MailListEntry, MailProfileRow, MailboxRole, MailboxRow, MessageDetails, MotionSettings,
+    ProfileMemberRow, ProfileMenu, ReaderUi, SidebarRow, SidebarRowKind, SidebarViewChoice,
+    SidebarViewsUi, SidebarVisibility, StorageUsageRow, SyncDeviceRow, SyncUi, TabsUi,
     ThreadMessageRow,
 };
 use i_slint_core::accessibility::{
@@ -110,6 +111,7 @@ fn calendar(
         calendar_count,
         enabled,
         error: error.into(),
+        switches_to_jmap: false,
     }
 }
 
@@ -263,7 +265,6 @@ fn mail_entries(grouped: bool) -> Vec<MailListEntry> {
         group_kind: kind.into(),
         group_count: 2,
         expanded: true,
-        show_row: true,
         ..Default::default()
     };
     let mut entries = Vec::new();
@@ -272,7 +273,6 @@ fn mail_entries(grouped: bool) -> Vec<MailListEntry> {
             entries.push(header(if index == 0 { "today" } else { "last-week" }));
         }
         entries.push(MailListEntry {
-            show_row: true,
             email_index: index as i32,
             email,
             ..Default::default()
@@ -377,11 +377,26 @@ fn work_profile() -> MailProfileRow {
     }
 }
 
+/// Lists the profiles in the profile switcher's menu, as the app does when
+/// the profiles or the one in view change.
+fn show_profile_menu(app: &AppWindow) {
+    let active = app.get_active_mail_profile().id;
+    let menu = app.global::<ProfileMenu>();
+    let entries = app
+        .get_mail_profiles()
+        .iter()
+        .map(|profile| menu.invoke_entry(profile, active.clone()))
+        .collect();
+    menu.set_entries(model(entries));
+}
+
 fn apply_fixture(app: &AppWindow) {
     app.global::<MotionSettings>().set_enabled(false);
     // Linux shows the app icon card with its longest description and note.
     app.global::<AppIcon>().set_available(true);
     app.global::<AppIcon>().set_platform("linux".into());
+    // Phones don't have the page of AI agents.
+    app.global::<AgentAccess>().set_available(true);
     // Settings' Sidebar card, each mailbox with one of its longer choices.
     app.global::<SidebarViewsUi>().set_views(model(
         [
@@ -407,6 +422,7 @@ fn apply_fixture(app: &AppWindow) {
     app.set_startup_hydrated(true);
     app.set_connected_accounts(model(accounts()));
     app.set_mail_profiles(model(vec![work_profile()]));
+    show_profile_menu(app);
     // The profile editor's checklist; the app fills it as the editor opens.
     app.set_profile_members(model(
         accounts()
@@ -445,6 +461,18 @@ fn apply_fixture(app: &AppWindow) {
         "Hi Alex,\n\nHere are the notes from today, including the open questions about the launch.\n\nJamie"
             .into(),
     );
+    // Every row the message's details can have.
+    reader.set_selected_details(MessageDetails {
+        from: "Alex Morgan <alex.morgan@example.com>".into(),
+        to: model(vec![
+            "Jamie Rivera <jamie.rivera@example.com>".into(),
+            "Priya Shah <priya.shah@example.org>".into(),
+        ]),
+        cc: model(vec!["Sam Okafor <sam.okafor@example.net>".into()]),
+        date: "Monday, October 19, 2026 at 9:41 AM".into(),
+        reply_to: model(vec!["Support Team <support@example.org>".into()]),
+        ..Default::default()
+    });
     reader.set_thread_messages(model(vec![
         ThreadMessageRow {
             index: 0,
@@ -752,15 +780,23 @@ fn reset(app: &AppWindow) {
     app.set_active_view("mail".into());
     app.set_mail_sidebar_collapsed(false);
     app.set_active_mail_profile(MailProfileRow::default());
+    show_profile_menu(app);
     app.invoke_close_settings();
     app.set_settings_open_account(-1);
     app.global::<AccountMailPreferences>().set_account_id(-1);
     app.set_contact_source("Personal · jamie.rivera@example.com".into());
     app.set_contact_sync(ContactSyncState::Pending);
     app.set_settings_tab("General".into());
+    app.set_settings_general_tab(0);
     app.global::<ComposerUi>().set_open(false);
     app.set_calendar_editor_open(false);
     app.global::<ReaderUi>().set_rendering_info_open(false);
+    app.global::<SyncUi>().set_state("off".into());
+    app.global::<SyncUi>().set_billing("".into());
+    app.global::<SyncUi>().set_held_sign_ins(false);
+    // The phone goes back to the message list.
+    app.global::<TabsUi>().set_shown_conversation(false);
+    app.global::<TabsUi>().set_shown(0);
     app.set_oauth_setup_open(false);
     app.set_custom_oauth_open(false);
     app.set_account_form_open(false);
@@ -862,18 +898,22 @@ fn load_catalog(language: &str) -> BTreeMap<String, String> {
     };
     let mut catalog = BTreeMap::new();
     let (mut id, mut text, mut field) = (String::new(), String::new(), "");
-    // Slint skips fuzzy entries, so the app shows their source text.
-    let (mut fuzzy, mut next_fuzzy) = (false, false);
+    // Slint skips fuzzy entries, so the app shows their source text. Entries
+    // with a context stay out too: the labels looked up here have none, and
+    // the same words may be translated differently in a context.
+    let (mut skip, mut next_skip) = (false, false);
     for line in std::fs::read_to_string(path).unwrap().lines() {
         if let Some(rest) = line.strip_prefix("msgid ") {
-            if !id.is_empty() && !text.is_empty() && !fuzzy {
+            if !id.is_empty() && !text.is_empty() && !skip {
                 catalog.insert(std::mem::take(&mut id), std::mem::take(&mut text));
             }
             (id, text, field) = (unquote(rest), String::new(), "id");
-            fuzzy = std::mem::take(&mut next_fuzzy);
+            skip = std::mem::take(&mut next_skip);
         } else if let Some(flags) = line.strip_prefix("#,") {
-            next_fuzzy = flags.split(',').any(|flag| flag.trim() == "fuzzy");
+            next_skip |= flags.split(',').any(|flag| flag.trim() == "fuzzy");
             field = "";
+        } else if line.starts_with("msgctxt ") {
+            (next_skip, field) = (true, "");
         } else if let Some(rest) = line.strip_prefix("msgstr ") {
             (text, field) = (unquote(rest), "text");
         } else if line.starts_with('"') {
@@ -886,7 +926,7 @@ fn load_catalog(language: &str) -> BTreeMap<String, String> {
             field = "";
         }
     }
-    if !id.is_empty() && !text.is_empty() && !fuzzy {
+    if !id.is_empty() && !text.is_empty() && !skip {
         catalog.insert(id, text);
     }
     catalog
@@ -991,6 +1031,14 @@ fn states() -> Vec<State> {
                 .collect(),
             ))
         }),
+        state("message details", |app| {
+            // The phone shows the message on a page of its own.
+            app.global::<TabsUi>().set_shown_conversation(true);
+            app.global::<TabsUi>().set_shown(1);
+            slint::platform::update_timers_and_animations();
+            let label = translate("Message from {}").replace("{}", &translate("You"));
+            press_labelled(app, &format!("{label}, Thanks, I added two questions."));
+        }),
         State {
             desktop_only: true,
             ..state("mail labels", |app| press(app, "Manage labels"))
@@ -1011,6 +1059,7 @@ fn states() -> Vec<State> {
             desktop_only: true,
             ..state("profile menu with a profile", |app| {
                 app.set_active_mail_profile(work_profile());
+                show_profile_menu(app);
                 press(app, "Profile");
             })
         },
@@ -1053,7 +1102,9 @@ fn states() -> Vec<State> {
         state("calendar event editor", |app| {
             app.set_active_view("calendar".into());
             app.set_calendar_event_title("Quarterly planning review".into());
-            app.set_calendar_event_date("2026-10-19".into());
+            let times = app.global::<CalendarEditorTimes>();
+            times.set_start_date("2026-10-19".into());
+            times.set_end_date("2026-10-19".into());
             app.set_calendar_editor_open(true);
         }),
         State {
@@ -1149,6 +1200,37 @@ fn states() -> Vec<State> {
             app.set_caldav_username("alex.morgan@example.com".into());
         }),
     ];
+    // "settings Sync" shows the page while sync is off. While it's on, a
+    // subscription has its own card, or the plans to choose from.
+    for (name, billing) in [("subscribed", "active"), ("on trial", "trial")] {
+        states.push(state(&format!("settings Sync {name}"), move |app| {
+            let sync = app.global::<SyncUi>();
+            sync.set_devices(model(vec![
+                SyncDeviceRow {
+                    id: "laptop".into(),
+                    name: "Laptop".into(),
+                    platform: "linux".into(),
+                    this_device: true,
+                },
+                SyncDeviceRow {
+                    id: "phone".into(),
+                    name: "Phone".into(),
+                    platform: "android".into(),
+                    this_device: false,
+                },
+            ]));
+            sync.set_state("idle".into());
+            sync.set_billing(billing.into());
+            sync.set_billing_date("Nov 8, 2027".into());
+            sync.set_billing_renews(true);
+            sync.set_monthly_price("€4".into());
+            sync.set_yearly_price("€40".into());
+            sync.set_yearly_monthly_price("€3.33".into());
+            sync.set_held_sign_ins(true);
+            app.set_settings_tab("Sync".into());
+            app.invoke_open_settings();
+        }));
+    }
     // The first account's card on each tab of its mail settings. The tabs
     // are a row on a desktop and a column on a phone.
     for tab in ["Signatures", "Composing", "OpenPGP", "Automatic replies"] {
@@ -1165,17 +1247,38 @@ fn states() -> Vec<State> {
             press(app, tab);
         }));
     }
+    // The tabs of the General page past the first, which "settings General"
+    // shows.
+    for (index, tab) in [(1, "Reading"), (2, "Composing"), (3, "System")] {
+        states.push(state(&format!("settings General {tab}"), move |app| {
+            app.set_settings_tab("General".into());
+            app.set_settings_general_tab(index);
+            app.invoke_open_settings();
+        }));
+    }
     for tab in [
         "General",
         "Accounts",
+        "Sync",
         "Contacts",
+        "Rules",
+        "Translation",
+        "AI",
         "Notifications",
         "Shortcuts",
         "Data",
+        "Network",
+        "Agents",
         "Services",
         "About",
     ] {
         states.push(state(&format!("settings {tab}"), move |app| {
+            if tab == "Agents" {
+                // With access on, the page shows all its cards.
+                let agents = app.global::<AgentAccess>();
+                agents.set_enabled(true);
+                agents.set_install_label(translate("Add to LM Studio").into());
+            }
             app.set_settings_tab(tab.into());
             app.invoke_open_settings();
         }));

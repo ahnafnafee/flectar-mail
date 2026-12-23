@@ -48,7 +48,7 @@ if [[ "$preview" == true ]]; then
   fi
   python3 "$project_dir/scripts/verify-android-oauth.py"
 else
-  python3 "$project_dir/scripts/verify-android-oauth.py" --require-all
+  python3 "$project_dir/scripts/verify-android-oauth.py" --production
 fi
 if [[ "$preview" == false || -n "${FLECTAR_MICROSOFT_ANDROID_REDIRECT_URI:-}" ]]; then
   if [[ ! "${FLECTAR_MICROSOFT_ANDROID_REDIRECT_URI:-}" =~ ^msauth://com\.flectar\.mail/.+ ]]; then
@@ -108,17 +108,8 @@ export CXX_aarch64_linux_android="$toolchain/aarch64-linux-android26-clang++"
 export AR_aarch64_linux_android="$toolchain/llvm-ar"
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$toolchain/aarch64-linux-android26-clang"
 
-cargo build \
-  --locked \
-  --manifest-path "$project_dir/platform/android/Cargo.toml" \
-  --target aarch64-linux-android \
-  --release \
-  --lib
-
-native_lib="$target_dir/aarch64-linux-android/release/libflectar_mail_android.so"
 jni_dir="$target_dir/android/gradle-jni/arm64-v8a"
-mkdir -p "$jni_dir"
-cp "$native_lib" "$jni_dir/libflectar_mail_android.so"
+bash "$project_dir/scripts/build-android-libraries.sh" "$toolchain" "$jni_dir"
 python3 "$project_dir/scripts/stage-pdfium.py" android-arm64 "$jni_dir" \
   --cache "$target_dir/pdfium-downloads"
 

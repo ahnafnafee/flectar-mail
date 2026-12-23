@@ -1197,7 +1197,7 @@ impl Core {
                     let mirror = store::load_mirror(conn)?;
                     let local =
                         collections::snapshot(conn, &names, &mirror, (device_id, device_body))?;
-                    Ok(!store::untracked(conn, &local)?
+                    Ok(!store::untracked(conn, &local, &mirror)?
                         && (paused || store::outbox_is_empty(conn)?))
                 })
                 .await?;
@@ -1300,6 +1300,11 @@ impl Core {
             }
         }
         if applied.accounts_changed {
+            // A shared mailbox that arrived after its Outlook account signed
+            // in here opens with that sign-in at once.
+            if let Err(error) = self.wake_shared_mailboxes().await {
+                tracing::warn!(%error, "could not start the shared mailboxes from another device");
+            }
             self.bus.emit(CoreEvent::AccountsChanged);
         }
         if applied.settings_changed {
@@ -2062,6 +2067,7 @@ impl Core {
     /// Delete the group and everything the server holds for it, for every
     /// device. Each device keeps its own data.
     pub async fn device_sync_delete_everywhere(&self) -> Result<()> {
+        self.credentials.ask_again();
         let client = self.sync_service().require_client()?;
         client.delete_group().await.map_err(sync_error)?;
         self.drop_sync_state(DeviceSyncState::Off, scheduled::Departure::Alone)

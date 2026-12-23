@@ -4,8 +4,11 @@
 blitz-dom = { path = "../../crates/blitz-dom" }
 blitz-paint = { path = "../../crates/blitz-paint" }
 i-slint-backend-winit = { path = "../../crates/i-slint-backend-winit" }
+# winit 0.30 on macOS keeps the accent menu of a held key closed; see
+# patches/winit/README.md.
+winit = { path = "../../crates/winit" }
 smithay-clipboard = { path = "../../crates/smithay-clipboard" }
-# Slint 1.19's software renderer panics on a rounded clip far out of view; see
+# Slint 1.19's software renderer cuts the edges of scaled pictures; see
 # patches/slint-renderer-software/README.md.
 i-slint-renderer-software = { path = "../../crates/i-slint-renderer-software" }
 # Slint 1.19 stops a fling when the system asks for less motion, so lists
@@ -15,12 +18,13 @@ i-slint-core = { path = "../../crates/i-slint-core" }
 # variable fonts without an italic face, such as the bundled Google Sans Flex,
 # stay upright; see patches/fontique/README.md.
 fontique = { path = "../../crates/fontique" }
-# Remove when Slint releases its Android pointer scroll fix; see
-# patches/slint-android-activity/README.md.
+# Slint finishes the activity on a Back that no element takes, while the app
+# steps back through its screens; see patches/slint-android-activity/README.md.
 i-slint-backend-android-activity = { path = "../../crates/i-slint-backend-android-activity" }
 # jmap-client makes its own HTTP clients, which can't take the app's proxy and
 # TLS settings; see patches/jmap-client/README.md.
 jmap-client = { path = "../../crates/jmap-client" }
+web_atoms = { path = "../../crates/web_atoms" }
 
 [profile.release]
 opt-level = 3
@@ -33,7 +37,7 @@ strip = "symbols"
 name = "flectar-mail-android"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.95"
+rust-version = "1.97"
 license = "AGPL-3.0-only"
 repository = "https://github.com/flectar/mail"
 homepage = "https://flectar.com"
@@ -42,13 +46,19 @@ publish = false
 [lib]
 crate-type = ["cdylib"]
 
+[features]
+# The app in the Material look. The package holds it as a second library
+# beside the app in Flectar Mail's own look
+# (scripts/build-android-libraries.sh).
+look-material = ["flectar-mail/look-material"]
+
 [dependencies]
 flectar-mail = { path = "../..", default-features = false, features = ["remote-content"] }
 async-trait = "0.1"
 base64 = "0.23"
 jni = "0.21"
 serde_json = "1"
-slint = { version = "1.19.0", default-features = false, features = [
+slint = { version = "1.19.1", default-features = false, features = [
     "std",
     "backend-android-activity-06",
     "renderer-skia",

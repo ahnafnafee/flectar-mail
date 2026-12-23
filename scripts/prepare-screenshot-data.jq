@@ -2,7 +2,7 @@ def favicon_path(address):
   ($favicon_dir + "/" + (address | split("@") | last | ascii_downcase) + ".png");
 # Event rows leave out what the demo data doesn't use.
 def event_defaults:
-  .answerable = (.answerable // false) | .removable = (.removable // false) | .recurrence_id = (.recurrence_id // "");
+  .answerable = (.answerable // false) | .removable = (.removable // false) | .recurrence_id = (.recurrence_id // "") | .message_link = (.message_link // "");
 # Settings is a screen of its own, which goes back to the given view.
 (if $settings_tab == "" then $active_view else "settings" end) as $shown_view
 | .theme_mode = $theme
@@ -73,9 +73,13 @@ def event_defaults:
     | .has_profile = true
     | .has_account_color = false
     | .jmap_url = (.jmap_url // "")
+    | .ews_url = (.ews_url // "")
+    | .device_account = (.device_account // false)
+    | .device_sign_in = (.device_sign_in // false)
     | .incoming_security = (.incoming_security // "tls")
     | .smtp_security = (.smtp_security // "tls")
     | .trusted_certificate_pem = (.trusted_certificate_pem // "")
+    | .certificate_exceptions = (.certificate_exceptions // [])
     | .mail_history = (.mail_history // "sixMonths")
     | .keep_on_server = (.keep_on_server // "always")
     | .subscribed_folders_only = (.subscribed_folders_only // false)
@@ -88,19 +92,27 @@ def event_defaults:
     | .smtp_login = (.smtp_login // "automatic")
     | .smtp_username = (.smtp_username // "")
     | .server_keeps_mail_days = (.server_keeps_mail_days // -1)
-    | .calendar_connections = (.calendar_connections // [])
+    | .calendar_connections = ((.calendar_connections // [])
+        | map(.switches_to_jmap = (.switches_to_jmap // false)))
     | .provider_calendar_connected = (.provider_calendar_connected // false)
     | .provider_calendar_error = (.provider_calendar_error // "")
     | .carddav_connected = (.carddav_connected // false)
     | .carddav_google = (.carddav_google // false)
+    | .outlook_contacts = (.outlook_contacts // (.provider == "microsoft" and (.opened_with // "") == "" and (.carddav_connected | not)))
     | .carddav_enabled = (.carddav_enabled // false)
     | .carddav_status = (.carddav_status // "")
     | .carddav_url = (.carddav_url // "")
     | .carddav_username = (.carddav_username // "")
+    | .jmap_contacts = (.jmap_contacts // false)
+    | .jmap_contacts_enabled = (.jmap_contacts_enabled // false)
+    | .jmap_contacts_status = (.jmap_contacts_status // "")
     | .checked_day = (.checked_day // -1)
     | .checked_at = (.checked_at // "")
     | .resume_day = (.resume_day // -1)
     | .resume_at = (.resume_at // "")
+    | .opened_with = (.opened_with // "")
+    | .opens_shared_mailboxes = (.opens_shared_mailboxes // false)
+    | .shared_mailbox_count = (.shared_mailbox_count // 0)
   )
 | .calendar_month_bars |= map(.event |= event_defaults)
 | .calendar_week_bars |= map(.event |= event_defaults)
@@ -124,6 +136,8 @@ def event_defaults:
     | .mailbox.can_rename = (.mailbox.can_rename // false)
     | .mailbox.can_delete = (.mailbox.can_delete // false)
     | .mailbox.status = (.mailbox.status // {checking: false, problem: "none", marked: false, reason: "", checked_day: -1, checked_at: "", resume_day: -1, resume_at: ""})
+    | .mailbox.opens_shared_mailboxes = (.mailbox.opens_shared_mailboxes // false)
+    | .mailbox.refused = (.mailbox.refused // false)
     | .label.account_id = (.label.account_id // -1)
     | .label.account_name = (.label.account_name // "")
     | .label.display_name = (.label.display_name // .label.name // "")
@@ -201,8 +215,6 @@ def event_defaults:
     group_kind: "",
     group_count: 0,
     expanded: false,
-    show_row: true,
-    reveal_row: false,
     email_index: .key,
     email: .value
   }))

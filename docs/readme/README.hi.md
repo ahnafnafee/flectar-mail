@@ -14,6 +14,7 @@
   </div>
   <p>
     <a href="https://flectar.com">वेबसाइट</a> ·
+    <a href="#-flectar-mail-पाएँ">डाउनलोड करें</a> ·
     <a href="https://github.com/flectar/mail/issues">समस्या की रिपोर्ट करें</a> ·
     <a href="../../CONTRIBUTING.md">योगदान दें</a>
   </p>
@@ -25,7 +26,7 @@
     <a href="https://discord.gg/Jk5TUhwdUx"><img src="https://img.shields.io/badge/chat-Discord-5865f2?style=flat&logo=discord&labelColor=white" alt="Discord पर चैट"></a>
   </p>
   <p>
-    <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/language-Rust%201.95%2B-dea584?style=flat" alt="भाषा: Rust 1.95+"></a>
+    <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/language-Rust%201.97%2B-dea584?style=flat" alt="भाषा: Rust 1.97+"></a>
     <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20%7C%20iOS-475569?style=flat" alt="प्लेटफ़ॉर्म: Windows, macOS, Linux, Android, iOS">
   </p>
 </div>
@@ -38,12 +39,105 @@
 
 Flectar Mail आपके ईमेल, कैलेंडर और संपर्कों के लिए एक हल्का, नेटिव ऐप है। इसे तुरंत खुलने, तेज़ी से प्रतिक्रिया देने और आम वेब-आधारित मेल क्लाइंट की तुलना में बहुत कम मेमोरी इस्तेमाल करने के लिए बनाया गया है।
 
+## 🎨 लुक
+
+Flectar Mail का अपना एक लुक है, जो ऊपर की तस्वीर में और इस पेज की बाकी तस्वीरों में दिखता है। Omarchy पर यह सिस्टम की थीम के साथ चल सकता है, जिसके लिए [रूप-रंग सेटिंग](../features.md#appearance) में **लुक** चुनें। 0.1.0-beta.2 से Windows, macOS, iOS और Android के डाउनलोड में उनके अपने सिस्टम का लुक भी शामिल है, यानी Windows 11, Apple के सिस्टम या Android का डिज़ाइन, और हर एक में उसी सिस्टम का फ़ॉन्ट, आइकन और विंडो होती है। वहाँ भी इसे **लुक** से चुना जाता है, और Flectar Mail का अपना लुक डिफ़ॉल्ट बना रहता है। सोर्स कोड से बनाए गए बिल्ड में एक ही लुक होता है, जिसे [बिल्ड विकल्प](../design-system.md#looks) तय करता है।
+
+<table>
+  <thead>
+    <tr>
+      <th width="50%">Windows जैसा लुक</th>
+      <th width="50%">Material जैसा लुक</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td width="50%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/windows-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/windows-light.png">
+          <img src="../../resources/screenshots/looks/windows-light.png" alt="Windows जैसे लुक में Flectar Mail, Windows 11 के Mica पर" width="100%">
+        </picture>
+      </td>
+      <td width="50%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/material-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/material-light.png">
+          <img src="../../resources/screenshots/looks/material-light.png" alt="Material जैसे लुक में Flectar Mail" width="100%">
+        </picture>
+      </td>
+    </tr>
+  </tbody>
+</table>
+
+<table>
+  <thead>
+    <tr>
+      <th width="50%">Apple जैसा लुक</th>
+      <th width="50%">Omarchy</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td width="50%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/apple-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/apple-light.png">
+          <img src="../../resources/screenshots/looks/apple-light.png" alt="macOS पर Apple जैसे लुक में Flectar Mail" width="100%">
+        </picture>
+      </td>
+      <td width="50%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/omarchy-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/omarchy-light.png">
+          <img src="../../resources/screenshots/looks/omarchy-light.png" alt="Omarchy थीम के रंगों में Flectar Mail" width="100%">
+        </picture>
+      </td>
+    </tr>
+  </tbody>
+</table>
+
+<table>
+  <thead>
+    <tr>
+      <th width="33.33%">Flectar Mail का अपना लुक, फ़ोन पर</th>
+      <th width="33.33%">Material जैसा लुक, फ़ोन पर</th>
+      <th width="33.33%">Apple जैसा लुक, फ़ोन पर</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td width="33.33%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/mobile-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/mobile-light.png">
+          <img src="../../resources/screenshots/mobile-light.png" alt="फ़ोन पर अपने लुक में Flectar Mail" width="100%">
+        </picture>
+      </td>
+      <td width="33.33%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/material-mobile-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/material-mobile-light.png">
+          <img src="../../resources/screenshots/looks/material-mobile-light.png" alt="फ़ोन पर Material जैसे लुक में Flectar Mail" width="100%">
+        </picture>
+      </td>
+      <td width="33.33%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/apple-mobile-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/apple-mobile-light.png">
+          <img src="../../resources/screenshots/looks/apple-mobile-light.png" alt="फ़ोन पर Apple जैसे लुक में Flectar Mail" width="100%">
+        </picture>
+      </td>
+    </tr>
+  </tbody>
+</table>
+
 ## ❓ Flectar Mail क्यों?
 
 | लाभ | विवरण |
 | --- | --- |
 | **पहले क्लिक से ही तेज़** | नेटिव इंटरफ़ेस और स्थानीय डेटा को प्राथमिकता देने वाला तरीका आपको ब्राउज़र रनटाइम का इंतज़ार किए बिना इनबॉक्स तक पहुँचाते हैं। |
-| **निष्क्रिय अवस्था में लगभग 20 MB निजी मेमोरी** | कोड और लाइब्रेरी मिलाकर लगभग 105 MB, और उसी मेलबॉक्स के साथ Thunderbird से बारह गुना कम निजी मेमोरी। विवरण के लिए [प्रदर्शन](#-प्रदर्शन) देखें। |
+| **निष्क्रिय अवस्था में लगभग 20 MB निजी मेमोरी** | कोड और लाइब्रेरी मिलाकर लगभग 110 MB, और उसी मेलबॉक्स के साथ Thunderbird से बारह गुना कम निजी मेमोरी। विवरण के लिए [प्रदर्शन](#-प्रदर्शन) देखें। |
 | **सब कुछ एक जगह** | अलग-अलग ऐप जोड़ने की ज़रूरत के बिना ईमेल, कैलेंडर और संपर्कों के बीच जाएँ। |
 | **ऑफ़लाइन काम करने के लिए बना** | आपका मेलबॉक्स और कैलेंडर स्थानीय रूप से सहेजे जाते हैं, इसलिए सिंक किया गया डेटा बिना कनेक्शन के भी काम आता है। |
 | **आपके खातों के साथ काम करता है** | Gmail, Outlook और Microsoft 365 या IMAP, POP3, SMTP, JMAP, CalDAV और CardDAV मानकों पर आधारित सेवाएँ। |
@@ -57,13 +151,13 @@ Flectar Mail आपके ईमेल, कैलेंडर और संप�
 
 | निष्क्रिय अवस्था, एक ही मेलबॉक्स | निजी मेमोरी | कोड और लाइब्रेरी सहित (PSS) | ईमेल किससे रेंडर होता है |
 | --- | ---: | ---: | --- |
-| **Flectar Mail** | **19.6 – 19.8 MiB** | **101.6 – 101.8 MiB** | Blitz |
-| Geary 46 | 126.1 – 126.2 MiB (+540%) | 309.6 – 311.4 MiB (+205%) | WebKitGTK |
-| Evolution 3.56 | 191.0 – 192.2 MiB (+873%) | 395.0 – 395.9 MiB (+289%) | WebKitGTK |
-| Thunderbird 159 | 244.1 – 248.1 MiB (+1,149%) | 424.4 – 427.1 MiB (+318%) | Gecko |
-| Betterbird 153 | 243.9 – 247.8 MiB (+1,148%) | 411.9 – 419.7 MiB (+309%) | Gecko |
-| Mailspring 1.26 | 311.4 – 314.9 MiB (+1,490%) | 551.1 – 551.7 MiB (+442%) | Chromium |
-| Aerion 0.3.6 | 421.9 – 437.3 MiB (+2,081%) | 660.4 – 678.0 MiB (+558%) | WebKitGTK |
+| **Flectar Mail** | **18.2 – 18.3 MiB** | **102.9 – 102.9 MiB** | Blitz |
+| Geary 46 | 126.1 – 126.2 MiB (+592%) | 309.6 – 311.4 MiB (+202%) | WebKitGTK |
+| Evolution 3.56 | 191.0 – 192.2 MiB (+952%) | 395.0 – 395.9 MiB (+284%) | WebKitGTK |
+| Thunderbird 159 | 244.1 – 248.1 MiB (+1,251%) | 424.4 – 427.1 MiB (+314%) | Gecko |
+| Betterbird 153 | 243.9 – 247.8 MiB (+1,249%) | 411.9 – 419.7 MiB (+304%) | Gecko |
+| Mailspring 1.26 | 311.4 – 314.9 MiB (+1,619%) | 551.1 – 551.7 MiB (+436%) | Chromium |
+| Aerion 0.3.6 | 421.9 – 437.3 MiB (+2,258%) | 660.4 – 678.0 MiB (+550%) | WebKitGTK |
 
 माप Linux पर एक IMAP खाते (860 संदेश) के साथ लिया गया: इनबॉक्स खुला था, एक HTML न्यूज़लेटर दिख रहा था, ऐप शुरू हुए 60 सेकंड हो चुके थे और डिफ़ॉल्ट CPU रेंडरर चुना हुआ था। हर सीमा दो मापों पर आधारित है, और प्रतिशत बताता है कि कोई ऐप Flectar Mail से कितनी ज़्यादा मेमोरी इस्तेमाल करता है, जिसकी गणना इन मापों के औसत से की गई है। हर ऐप की शुरू की गई सभी प्रक्रियाएँ गिनी गई हैं। निजी मेमोरी वही है जिसे Windows टास्क मैनेजर **मेमोरी** के रूप में दिखाता है। Windows पर 7 असली खातों और लगभग 69,000 अपठित संदेशों के साथ टास्क मैनेजर ने विंडो खुली रहने पर 37.8 MiB और सिस्टम ट्रे में बंद करने के बाद 4.2 MiB दिखाया। [हम कैसे मापते हैं और आप ख़ुद कैसे जाँच सकते हैं](../performance.md), इसके बारे में पढ़ें।
 
@@ -90,7 +184,7 @@ Flectar Mail आपके ईमेल, कैलेंडर और संप�
 | [कैलेंडर, संपर्क और फ़ाइलें](../features.md#calendar-contacts-and-files) | CalDAV और CardDAV सिंक, JMAP और WebDAV फ़ाइलें, अटैचमेंट खोज, ऑफ़लाइन फ़ाइलें और पूर्वावलोकन। |
 | [हस्ताक्षर और OpenPGP](../features.md#signatures-and-openpgp) | नाम वाले हस्ताक्षर, और डेस्कटॉप पर GnuPG के ज़रिए OpenPGP/MIME हस्ताक्षर व एन्क्रिप्शन। |
 | [स्टोरेज और बैकअप](../features.md#storage-and-backups) | डेटा के प्रकार के अनुसार इस्तेमाल हुई जगह, डेटाबेस स्नैपशॉट, खाता बैकअप और POP3 के लिए सर्वर से मेल हटाने के नियम। |
-| [खातों और मेल का आयात](../features.md#importing-accounts-and-mail) | Thunderbird, K-9 Mail, mbox, `.eml`, maildir, Apple Mail और ZIP आर्काइव। |
+| [खातों और मेल का आयात](../features.md#importing-accounts-and-mail) | Thunderbird, K-9 Mail, mbox, `.eml`, Outlook `.msg`, maildir, Apple Mail और ZIP आर्काइव। |
 | [HTML रेंडरिंग](../features.md#html-rendering) | ईमेल HTML को Rust में Blitz से रेंडर किया जाता है, CPU या GPU पर। |
 
 ### पूर्ण और मिनिमल कार्यक्षेत्र
@@ -303,7 +397,11 @@ Flectar Mail ब्राउज़र या WebView जोड़ने के �
 
 ## 📥 Flectar Mail पाएँ
 
-Flectar Mail अभी विकास में है और स्थिर नहीं है। प्रीव्यू बिल्ड [GitHub Releases](https://github.com/flectar/mail/releases/latest) पर उपलब्ध हैं।
+Flectar Mail अभी विकास में है और स्थिर नहीं है। प्रीव्यू बिल्ड [GitHub Releases](https://github.com/flectar/mail/releases/latest) और [Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail) पर उपलब्ध हैं।
+
+<p>
+  <a href="https://play.google.com/store/apps/details?id=com.flectar.mail"><img src="../../resources/badges/google-play-hi.svg" height="56" alt="इसे Google Play पर पाएं"></a>
+</p>
 
 > [!WARNING]
 > **Google OAuth सत्यापन के लिए हर साल CASA सुरक्षा मूल्यांकन ज़रूरी है।** Flectar एक सामुदायिक ओपन-सोर्स परियोजना है, इसलिए यह मूल्यांकन प्रायोजकों के सहयोग पर निर्भर करता है। जब तक आवश्यक सत्यापन के लिए धन नहीं मिलता और वह पूरा नहीं होता, डिफ़ॉल्ट रूप से कॉन्फ़िगर किए गए Gmail OAuth वाली स्थिर रिलीज़ संभव नहीं होगी। अंतर्निहित Gmail साइन-इन उपलब्ध कराने में मदद के लिए [Flectar को प्रायोजित करें](https://github.com/sponsors/flectar)।
@@ -313,11 +411,13 @@ Flectar Mail अभी विकास में है और स्थिर �
 | Linux x64 और arm64 | AppImage, Debian/Ubuntu के लिए `.deb`, Fedora/openSUSE/RHEL 10 के लिए `.rpm` या Flatpak पैकेज | Secret Service कीरिंग ज़रूरी है। Flatpak मैन्युअल रूप से इंस्टॉल होने वाला प्रीव्यू है और अभी Flathub पर नहीं है। |
 | Windows x64 और arm64 | `.exe` इंस्टॉलर या ZIP | प्रीव्यू हस्ताक्षरित नहीं हैं |
 | macOS 14+ (Apple silicon या Intel) | DMG या ऐप का ZIP | ad hoc हस्ताक्षरित, नोटराइज़ नहीं |
-| Android 8.0+ (arm64) | हस्ताक्षरित APK | प्रीव्यू और स्थिर रिलीज़ की ऐप पहचान एक ही है। |
+| Android 8.0+ (arm64) | [Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail) या हस्ताक्षरित APK | प्रीव्यू, स्थिर रिलीज़ और Google Play की ऐप पहचान एक ही है। |
 | iOS 17+ (iPhone और iPad) | बिना हस्ताक्षर वाली `.ipa` | AltStore, SideStore या Sideloadly और अपनी Apple ID से साइडलोड करें। |
 | HarmonyOS और OpenHarmony | [springmin](https://github.com/springmin) का [सामुदायिक पोर्ट](../../platform/ohos/README.md) | GitHub रिलीज़ में शामिल नहीं है; इसे स्रोत कोड से बनाएँ। |
 
-OAuth ऐप कुंजियों के बिना बने बिल्ड में Gmail और Outlook साइन-इन बंद रहता है। स्वागत स्क्रीन पर **साइन-इन सेटिंग्स** के गियर आइकन से अपना Google या Microsoft ऐप पंजीकरण जोड़ें, या IMAP, POP3 अथवा JMAP खाता कनेक्ट करें।
+0.1.0-beta.2 से, GitHub Releases और Google Play के डाउनलोड Flectar Mail के अपने Microsoft ऐप पंजीकरण से Outlook और Microsoft 365 में साइन इन करते हैं। Microsoft ने अभी तक Flectar को प्रकाशक के रूप में सत्यापित नहीं किया है, इसलिए उसका साइन-इन पेज ऐप को असत्यापित दिखाता है, और कार्यस्थल या शिक्षण संस्थान के खाते के लिए पहले किसी व्यवस्थापक की मंज़ूरी चाहिए हो सकती है, जैसा [इंस्टॉलेशन गाइड](../install.md#signing-in-to-gmail-and-outlook) में बताया गया है।
+
+Gmail के लिए, और Flectar Mail के पंजीकरण के बिना बने बिल्ड में Outlook के लिए, आपकी अपनी ऐप कुंजियाँ चाहिए। स्वागत स्क्रीन पर **साइन-इन सेटिंग्स** के गियर आइकन से अपना Google या Microsoft ऐप पंजीकरण जोड़ें, या IMAP, POP3 अथवा JMAP खाता कनेक्ट करें। Android पर अपने Google प्रोजेक्ट से Gmail साइन-इन के लिए ऐप की ऐसी कॉपी चाहिए जिस पर आपकी अपनी कुंजी से हस्ताक्षर हो, जैसा [इंस्टॉलेशन गाइड](../install.md#using-your-own-google-cloud-project) में बताया गया है।
 
 [इंस्टॉलेशन गाइड](../install.md) में इंस्टॉल करने के कमांड, Linux कीरिंग और डेस्कटॉप पोर्टल, Flatpak और RPM से जुड़ी बातें, डाउनलोड का सत्यापन, Android हस्ताक्षर, iOS पर साइडलोडिंग और `cargo run --bin flectar-mail` के ज़रिए स्रोत कोड से बिल्ड करना शामिल हैं।
 
@@ -328,7 +428,7 @@ OAuth ऐप कुंजियों के बिना बने बिल्
 | 🌍 **अनुवाद करें** | [Weblate](https://translate.flectar.com/) पर ऐप का अनुवाद करें, मौजूदा अनुवाद सुधारें या अनूदित टेक्स्ट की समीक्षा करें; प्रोग्रामिंग या GitHub के अनुभव की ज़रूरत नहीं है। अनुवाद पुल अनुरोध के रूप में इस रिपॉज़िटरी तक पहुँचते हैं और योगदानकर्ताओं को GitHub पर उनके काम का श्रेय मिलता है। README के अनुवाद यहीं रखे जाते हैं; [अनुवाद में योगदान](../../CONTRIBUTING.md#translations) देखें। |
 | ♿ **सुगम्यता** | कीबोर्ड नेविगेशन, हल्की और गहरी थीम तथा लचीले लेआउट; सुगम्यता पर काम जारी है। वर्तमान सुविधाओं, परीक्षण की सीमाओं और बाधा की रिपोर्ट करने के तरीके के लिए [ACCESSIBILITY.md](../../ACCESSIBILITY.md) देखें। |
 | 🔒 **सुरक्षा** | सुरक्षा कमज़ोरियों की रिपोर्ट [SECURITY.md](../../SECURITY.md) में बताए गए तरीके से निजी रूप से करें, और उनका विवरण सार्वजनिक इश्यू में न दें। |
-| 🌐 **ओपन सोर्स** | Flectar Mail एक ही ओपन-सोर्स ऐप है, जिसका कोई अलग कम्युनिटी संस्करण नहीं है, और यह [GNU Affero General Public License v3](../../LICENSE) के अंतर्गत है। व्यावहारिक जानकारी के लिए [लाइसेंस का अवलोकन](../../LICENSING.md) पढ़ें। |
+| 🌐 **ओपन सोर्स** | Flectar Mail एक ही ओपन-सोर्स ऐप है, जिसका कोई अलग कम्युनिटी संस्करण नहीं है, और यह [GNU Affero General Public License v3](../../LICENSE) के अंतर्गत है, जिसमें Apple के App Store और Slint के लिए [अतिरिक्त अनुमतियाँ](../../LICENSING.md#additional-permissions) शामिल हैं। व्यावहारिक जानकारी के लिए [लाइसेंस का अवलोकन](../../LICENSING.md) पढ़ें। |
 | 🛠️ **योगदान दें** | परियोजना को आकार देने में कैसे मदद करें, यह [CONTRIBUTING.md](../../CONTRIBUTING.md) में बताया गया है। |
 | 💬 **बातचीत करें** | [Discord](https://discord.gg/Jk5TUhwdUx) पर सवाल पूछें, अपने विचार साझा करें और डेवलपर टीम तथा समुदाय से जुड़ें। |
 

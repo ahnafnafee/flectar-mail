@@ -12,6 +12,7 @@ use std::{cell::Cell, ops::ControlFlow, rc::Rc, time::Duration};
 
 slint::slint! {
     #[edition = "1.19"]
+    #[library_path(look) = "ui/looks/flectar"]
     import { AppTheme } from "../ui/design-system.slint";
     export { MotionSettings } from "../ui/design-system.slint";
     import { MailView } from "../ui/views/mail-view.slint";
@@ -33,9 +34,9 @@ slint::slint! {
             ];
             list_entries: root.windowed ? [
                 { is_header: true, group_key: "earlier", group_kind: "earlier" },
-                { show_row: true, email_index: 0, email: { id: 300, sender: "Newest sender", subject: "Opened from a notification", selected: true } },
+                { email_index: 0, email: { id: 300, sender: "Newest sender", subject: "Opened from a notification", selected: true } },
             ] : [
-                { show_row: true, email_index: 0, email: { id: 300, sender: "Newest sender", subject: "Opened from a notification", selected: true } },
+                { email_index: 0, email: { id: 300, sender: "Newest sender", subject: "Opened from a notification", selected: true } },
             ];
             accent: AppTheme.accent;
             accent-soft: AppTheme.accent-soft;

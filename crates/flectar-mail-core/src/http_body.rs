@@ -43,7 +43,8 @@ pub(crate) async fn bytes(
         if error.is_timeout() || error.is_connect() {
             CoreError::Offline
         } else {
-            CoreError::Network(format!("{context} read failed: {error}"))
+            // Pagination and upload URLs may contain opaque credentials.
+            CoreError::Network(format!("{context} read failed: {}", error.without_url()))
         }
     })? {
         append_bounded(&mut body, &chunk, max_bytes, context)?;
@@ -51,7 +52,7 @@ pub(crate) async fn bytes(
     Ok(body)
 }
 
-fn append_bounded(
+pub(crate) fn append_bounded(
     body: &mut Vec<u8>,
     chunk: &[u8],
     max_bytes: usize,

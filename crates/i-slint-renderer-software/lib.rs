@@ -2040,11 +2040,10 @@ impl<B: target_pixel_buffer::TargetPixelBuffer> ProcessScene for RenderToBuffer<
         rounded_clips: &[RoundedClip],
     ) {
         if hook_can_draw(rounded_clips, || {
-            // Clipped before the cast to `i16`, which a rectangle far out of view exceeds.
             args.geometry()
                 .round_out()
                 .intersection(&clip.cast())
-                .map_or_else(Default::default, |rect| rect.cast())
+                .map_or_else(Default::default, |r| r.cast())
         }) && self.buffer.draw_rectangle(args, &self.dirty_region.intersection(&clip))
         {
             return;
@@ -2519,9 +2518,8 @@ impl<'a, T: ProcessScene> SceneBuilder<'a, T> {
         if radius.is_zero() {
             return None;
         }
-        // An item scrolled far out of view lies past the range of `i16`. Only the part of it
-        // within a corner's reach of the current clip can change what is drawn, so the rect
-        // is cut to that before it's converted. Nothing in view leaves an empty clip.
+        // The rect can't change what's drawn past a corner's reach of the clip,
+        // and cutting it there keeps it within `i16`.
         let largest =
             radius.top_left.max(radius.top_right).max(radius.bottom_right).max(radius.bottom_left);
         let reach = largest as f32 + border as f32 + 1.;
@@ -2695,14 +2693,13 @@ impl<'a, T: ProcessScene> SceneBuilder<'a, T> {
                 };
 
                 let orig = image_inner.size().cast::<f32>();
-                let svg_target_size = if tiled.is_some() {
-                    euclid::size2(orig.width * source_to_target_x, orig.height * source_to_target_y)
-                        .round()
-                        .cast()
-                } else {
-                    target_rect.size.cast()
-                };
-                if let Some(buffer) = image_inner.render_to_buffer(Some(svg_target_size)) {
+                let svg_target_size = euclid::size2(
+                    orig.width * source_to_target_x,
+                    orig.height * source_to_target_y,
+                )
+                .round()
+                .cast();
+                if let Some(buffer) = svg_cache::render(image_inner, svg_target_size) {
                     let buf_size = buffer.size().cast::<f32>();
 
                     let alpha = if colorize.alpha() > 0 {
@@ -2839,23 +2836,30 @@ impl<'a, T: ProcessScene> SceneBuilder<'a, T> {
                             continue;
                         }
 
-                        let delta32 = Fixed::<i32, 8>::from_fixed(scale_delta);
+                        let delta = TextureStep::from_fixed(scale_delta);
                         let normalize = |x: Fixed<i32, 8>| {
                             if x < Fixed::from_integer(0) { x + Fixed::from_integer(1) } else { x }
                         };
-                        let fract_x = normalize((-glyph.x) - Fixed::from_integer(gl_x.get()));
-                        let off_x = delta32 * off_x as i32 + fract_x;
-                        let fract_y = normalize(glyph.y - Fixed::from_integer(gl_y.get()));
-                        let off_y = delta32 * off_y as i32 + fract_y;
+                        let map_len = glyph.alpha_map.as_slice().len() - 1;
+                        let (map_width, map_height) =
+                            crate::scene::alpha_map_dimensions(map_len, pixel_stride);
+                        let fract_x = TextureStep::from_fixed(normalize(
+                            (-glyph.x) - Fixed::from_integer(gl_x.get() as _),
+                        ));
+                        let off_x = texture_offset(fract_x, delta, off_x as i32, map_width);
+                        let fract_y = TextureStep::from_fixed(normalize(
+                            glyph.y - Fixed::from_integer(gl_y.get() as _),
+                        ));
+                        let off_y = texture_offset(fract_y, delta, off_y as i32, map_height);
                         let extra = SceneTextureExtra {
                             colorize: color,
                             // color already is mixed with global alpha
                             alpha: color.alpha(),
                             rotation: self.rotation.orientation,
-                            dx: scale_delta,
-                            dy: scale_delta,
-                            off_x: Fixed::try_from_fixed(off_x).unwrap(),
-                            off_y: Fixed::try_from_fixed(off_y).unwrap(),
+                            dx: delta.max(Fixed(1)),
+                            dy: delta.max(Fixed(1)),
+                            off_x,
+                            off_y,
                         };
                         let geometry = geometry.transformed(self.rotation);
                         match &glyph.alpha_map {
@@ -4058,5 +4062,92 @@ fn path_partial_render_stays_in_dirty_region() {
             }
         }
         assert_partial_render_is_identical(screen_size, screen, &region, draw);
+    }
+}
+
+/// SVG pictures rendered at a size, kept for the frames that follow. The
+/// renderer otherwise runs resvg again each time it draws a picture, while the
+/// GPU renderers keep a texture per source and size. Renderings stay within
+/// `BUDGET` bytes, and the least recently drawn goes first.
+#[cfg(feature = "std")]
+mod svg_cache {
+    use super::*;
+    use i_slint_core::graphics::ImageCacheKey;
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    /// The bytes of renderings kept: the pixels of a 1280 × 800 window.
+    const BUDGET: usize = 1280 * 800 * 4;
+    /// A larger rendering isn't kept, so one picture can't push out the icons.
+    const LARGEST: usize = BUDGET / 4;
+
+    type Key = (ImageCacheKey, euclid::Size2D<u32, PhysicalPx>);
+
+    struct Entry {
+        buffer: SharedImageBuffer,
+        bytes: usize,
+        last_use: u64,
+    }
+
+    #[derive(Default)]
+    struct Cache {
+        entries: HashMap<Key, Entry>,
+        bytes: usize,
+        uses: u64,
+    }
+
+    std::thread_local!(static CACHE: RefCell<Cache> = RefCell::default());
+
+    pub(super) fn render(
+        image: &ImageInner,
+        size: euclid::Size2D<u32, PhysicalPx>,
+    ) -> Option<SharedImageBuffer> {
+        // A picture made at run time has no source to tell it apart by.
+        let source = ImageCacheKey::new(image).filter(|_| image.is_svg());
+        let Some(source) = source else {
+            return image.render_to_buffer(Some(size));
+        };
+        CACHE.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            cache.uses += 1;
+            let last_use = cache.uses;
+            let key = (source, size);
+            if let Some(entry) = cache.entries.get_mut(&key) {
+                entry.last_use = last_use;
+                return Some(entry.buffer.clone());
+            }
+            let buffer = image.render_to_buffer(Some(size))?;
+            let bytes = buffer.width() as usize * buffer.height() as usize * 4;
+            if bytes <= LARGEST {
+                cache.bytes += bytes;
+                cache.entries.insert(key, Entry { buffer: buffer.clone(), bytes, last_use });
+                while cache.bytes > BUDGET {
+                    let Some(oldest) = cache
+                        .entries
+                        .iter()
+                        .min_by_key(|(_, entry)| entry.last_use)
+                        .map(|(key, _)| key.clone())
+                    else {
+                        break;
+                    };
+                    if let Some(entry) = cache.entries.remove(&oldest) {
+                        cache.bytes -= entry.bytes;
+                    }
+                }
+            }
+            Some(buffer)
+        })
+    }
+}
+
+#[cfg(not(feature = "std"))]
+mod svg_cache {
+    use super::*;
+
+    pub(super) fn render(
+        image: &ImageInner,
+        size: euclid::Size2D<u32, PhysicalPx>,
+    ) -> Option<SharedImageBuffer> {
+        image.render_to_buffer(Some(size))
     }
 }

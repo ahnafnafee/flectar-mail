@@ -492,6 +492,7 @@ pub(super) fn register(
                             ui.set_plain_text_replies(config.settings.plain_text_replies);
                             ui.set_request_read_receipts(config.settings.request_read_receipts);
                             ui.set_reply_below_quote(config.settings.reply_below_quote);
+                            ui.set_signature_separator(config.settings.signature_separator);
                             crate::auto_replies::load_tab(
                                 &app,
                                 &replies_runtime,
@@ -613,6 +614,36 @@ pub(super) fn register(
         );
     });
     let weak = app.as_weak();
+    let state_separator = state.clone();
+    let work = tasks.clone();
+    ui.on_save_signature_separator(move || {
+        let Some(app) = weak.upgrade() else { return };
+        let ui = app.global::<AccountMailPreferences>();
+        if ui.get_account_id() <= 0 {
+            return;
+        }
+        let Some(core) = core(&state_separator) else {
+            return;
+        };
+        let account_id = i64::from(ui.get_account_id());
+        let separator = ui.get_signature_separator();
+        work.spawn(
+            &app,
+            false,
+            async move {
+                core.set_account_signature_separator(account_id, separator)
+                    .await
+                    .map_err(|error| error.to_string())
+            },
+            |app, result| {
+                if let Err(error) = result {
+                    app.global::<AccountMailPreferences>()
+                        .set_status(error.into());
+                }
+            },
+        );
+    });
+    let weak = app.as_weak();
     let state_refresh_identities = state.clone();
     let work = tasks.clone();
     ui.on_refresh_sender_identities(move || {
@@ -625,6 +656,7 @@ pub(super) fn register(
         let Some(core) = core(&state_refresh_identities) else {
             return;
         };
+        core.ask_for_credentials_again();
         work.spawn(
             &app,
             true,

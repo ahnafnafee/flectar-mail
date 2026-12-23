@@ -78,6 +78,9 @@ static LOOKS_SERVED: LazyLock<watch::Sender<u64>> = LazyLock::new(|| watch::Send
 /// The system's alarm may be gone or wrong: the next pass sets it again,
 /// even for the time it was set for.
 static ALARM_LOST: AtomicBool = AtomicBool::new(false);
+/// Whether a dispatcher raises reminders in this process, which the
+/// calendars' sync in a check in the background is for.
+static RAISING: AtomicBool = AtomicBool::new(false);
 
 /// Look at the reminders again now, as after accounts were removed, which
 /// tells no event of its own.
@@ -111,6 +114,10 @@ pub(super) async fn look_now() {
 /// after. The answers to reminders go to the calendars' servers in the sync.
 #[cfg_attr(not(background_checks), allow(dead_code))]
 pub(super) async fn sync_calendars(core: &Core) {
+    // A host that shows no reminders runs no dispatcher to look.
+    if !RAISING.load(Ordering::Acquire) {
+        return;
+    }
     if tokio::time::timeout(SYNC_LIMIT, core.sync_calendars_now())
         .await
         .is_err()
@@ -129,6 +136,7 @@ pub(super) fn spawn(
     host: std::sync::Arc<dyn NotificationHost>,
     window: impl Window + Send + Sync + 'static,
 ) {
+    RAISING.store(true, Ordering::Release);
     let mut events = core.bus.subscribe();
     runtime.spawn(async move {
         let mut told = None;
@@ -335,7 +343,7 @@ async fn present(
 }
 
 /// The notification of `reminder`, raised at `raised_at`: Join where its
-/// event has a meeting link, then Snooze and Dismiss.
+/// event has a meeting link the app opens, then Snooze and Dismiss.
 fn alert(
     reminder: &EventReminder,
     title: String,
@@ -345,7 +353,12 @@ fn alert(
     raised_at: i64,
 ) -> Alert {
     let mut actions = Vec::with_capacity(3);
-    if reminder.join_url.is_some() {
+    if reminder
+        .join_url
+        .as_deref()
+        .and_then(crate::mail_render_projection::external_link)
+        .is_some()
+    {
         actions.push((Act::Join, words.join.clone()));
     }
     actions.push((Act::Snooze, words.snooze.clone()));
@@ -793,6 +806,16 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_meeting_link_that_hides_its_site_offers_no_join() {
+        let host = FakeHost::new(Ok(()));
+        let hidden = reminder(1, Some("https://meet.example@phish.example/j/1"));
+        present(&host, &FakeWindow(true), vec![hidden], true).await;
+        let shown = host.shown();
+        let buttons: Vec<_> = shown[0].actions.iter().map(|(act, _)| *act).collect();
+        assert_eq!(buttons, [Act::Snooze, Act::Dismiss]);
+    }
+
+    #[tokio::test]
     async fn what_the_system_refuses_is_tried_again_or_given_up() {
         let off = FakeHost::new(Err(Failure::Unavailable("turned off".into())));
         let outcomes = present(&off, &FakeWindow(true), vec![reminder(1, None)], true).await;
@@ -933,7 +956,7 @@ mod tests {
         let profile = tempfile::tempdir().unwrap();
         let paths = flectar_mail_core::config::Paths::for_tests(profile.path());
         let calendar_file = paths.calendar_db_file();
-        let core = Core::start(paths).await.unwrap();
+        let core = crate::test_support::start_core(paths).await;
         let minute = 60_000;
         let make = |summary: &str, starts_at: i64| {
             core.create_event(flectar_mail_core::models::CreateEventArgs {
@@ -947,6 +970,7 @@ mod tests {
                 ends_at: starts_at + 30 * minute,
                 all_day: false,
                 attendees: Vec::new(),
+                url: None,
             })
         };
         let soon = now_ms() + 30 * minute;
@@ -1009,9 +1033,10 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_reminder_the_system_dropped_shows_from_the_app() {
         let profile = tempfile::tempdir().unwrap();
-        let core = Core::start(flectar_mail_core::config::Paths::for_tests(profile.path()))
-            .await
-            .unwrap();
+        let core = crate::test_support::start_core(flectar_mail_core::config::Paths::for_tests(
+            profile.path(),
+        ))
+        .await;
         let minute = 60_000;
         let starts_at = now_ms() + 10 * minute;
         let make = |summary: &str| {
@@ -1026,6 +1051,7 @@ mod tests {
                 ends_at: starts_at + 30 * minute,
                 all_day: false,
                 attendees: Vec::new(),
+                url: None,
             })
         };
         let dropped = make("Standup").await.unwrap();
@@ -1087,9 +1113,10 @@ mod tests {
     async fn a_meeting_reminds_and_comes_down_once_dismissed() {
         let profile = tempfile::tempdir().unwrap();
         let core = Arc::new(
-            Core::start(flectar_mail_core::config::Paths::for_tests(profile.path()))
-                .await
-                .unwrap(),
+            crate::test_support::start_core(flectar_mail_core::config::Paths::for_tests(
+                profile.path(),
+            ))
+            .await,
         );
         let minute = 60_000;
         let starts_at = now_ms() + 10 * minute;
@@ -1105,6 +1132,7 @@ mod tests {
                 ends_at: starts_at + 30 * minute,
                 all_day: false,
                 attendees: Vec::new(),
+                url: None,
             })
             .await
             .unwrap();

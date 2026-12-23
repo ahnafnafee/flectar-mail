@@ -8,13 +8,17 @@ import { FloatingActionButton, LineEdit, TextEdit, ToolbarIconButton } from "../
 import { SidebarGroupLabel, SidebarItem, SidebarSectionHeader } from "../components/sidebar-controls.slint";
 import { SidebarStyle } from "../components/sidebar-row.slint";
 import { TypeScale } from "../typography.slint";
-import { AppTheme, LayoutMetrics, MailIconPalette, SettingsIconPalette } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, MailIconPalette, RailMetrics, SettingsIconPalette, SidebarMetrics, TabStripMetrics } from "../design-system.slint";
 import { ContactImport } from "../contact-import.slint";
+import { CompanyDirectory } from "../company-directory.slint";
 import { ScrollFade } from "../components/scroll-fade.slint";
 import { CollapsibleWorkspaceSidebar, WorkspacePaneResizeHandle, WorkspaceSearchToolbar } from "../components/workspace-layout.slint";
 import { WorkspaceListLoadingRow, WorkspaceListTransition } from "../components/workspace-list.slint";
 import { WindowChrome, WindowControlsClearance } from "../window-chrome.slint";
 import { PopupMenu } from "../components/popup-menu.slint";
+import { HideOnScroll, ListScrollbar, SlidingBars } from "../components/hide-on-scroll.slint";
+import { PullRefresh, PullToRefresh } from "../components/pull-to-refresh.slint";
+import { Icons } from "../look.slint";
 
 component FieldLabel inherits Text {
     in property <string> label;
@@ -96,6 +100,17 @@ export component ContactsView inherits Rectangle {
     private property <bool> list-visible: !root.single-surface || !root.detail-page-visible;
     private property <bool> detail-visible: !root.single-surface || root.detail-page-visible;
     private property <bool> list-loading: root.loading-more && root.contacts.length == 0;
+    // A phone's navigation along the bottom of the window covers the bottom
+    // of the list, which keeps room for it below its last row.
+    in property <length> navigation-height: 0px;
+    // How much of the list's bottom the navigation covers now, as it slides.
+    // The new contact button and the edge fade stay above it.
+    in property <length> navigation-cover: 0px;
+    // Reloading the contacts and checking the address books, after a pull.
+    in property <bool> refreshing: false;
+    // The bars above the list have slid away, and the window's navigation
+    // follows them.
+    out property <bool> bars-hidden: bars-scroll.hidden;
 
     in property <color> accent;
     in property <color> accent-soft;
@@ -135,8 +150,43 @@ export component ContactsView inherits Rectangle {
         load-more => { root.load-more(); }
     }
     function reset-pagination() {
-        contact-list.content-y = 0px;
+        root.scroll-to-top();
         pagination.reset();
+    }
+
+    // Phones reload contacts by pulling the list down.
+    private property <bool> pull-refreshes: root.compact && PullRefresh.native;
+    // On phones the bars above the list slide away while the user scrolls it
+    // down and come back as soon as they scroll it up. The list keeps room
+    // for them above its first row and shows from below them, so the rows
+    // don't move.
+    private property <bool> bars-overlay: root.compact;
+    private property <length> bars-height: bars-layout.preferred-height;
+    private property <length> bars-room: root.bars-overlay ? root.bars-height : 0px;
+    bars-scroll := HideOnScroll {
+        // Not while the user types a search.
+        enabled: root.bars-overlay && !search-toolbar.search-focused;
+        bars-height: root.bars-height;
+        content-y: contact-list.content-y;
+        keep-near-top: root.bars-room;
+    }
+    // How much of the list's scroll the bars cover. None on desktops, where
+    // the list starts below them.
+    private property <length> list-top-cover: bars-scroll.bars-cover - root.bars-height + root.bars-room;
+
+    function list-scrolled() {
+        pagination.user-scrolled();
+        bars-scroll.user-scrolled();
+    }
+    // On phones the list seeks its first row itself. Moved there by its
+    // offset alone, it would put that row where its estimate for the rows
+    // above says, which leaves out the room above it.
+    function scroll-to-top() {
+        if root.bars-overlay && root.contacts.length > 0 {
+            contact-list.ensure-row-visible(0, ScrollBehavior.instant);
+        } else {
+            contact-list.content-y = 0px;
+        }
     }
     changed selected-id => { root.delete-confirming = false; }
     changed query => {
@@ -171,9 +221,9 @@ export component ContactsView inherits Rectangle {
 
             if root.active && !root.compact && !root.sidebar-collapsed: VerticalBox {
                 padding-top: LayoutMetrics.sidebar-action-top;
-                padding-right: LayoutMetrics.sidebar-inset;
+                padding-right: SidebarMetrics.action-inset;
                 padding-bottom: 0px;
-                padding-left: LayoutMetrics.sidebar-inset;
+                padding-left: SidebarMetrics.action-inset;
                 spacing: 8px;
 
                 Button {
@@ -181,7 +231,7 @@ export component ContactsView inherits Rectangle {
                     text: @tr("New contact");
                     primary: true;
                     has-icon: true;
-                    icon: @image-url("../icons/lucide/filled/person-add.svg");
+                    icon: Icons.person-add-filled;
                     clicked => {
                         root.detail-page-visible = true;
                         root.new-contact();
@@ -199,9 +249,11 @@ export component ContactsView inherits Rectangle {
                     contact-nav-scroll := ListView {
                         // Keep a direct ListView repeater; Slint does not
                         // virtualize through a wrapper or inherited ListView.
-                        // It reaches into the sidebar's margin, where the scroll bar goes.
-                        x: 0px;
-                        width: parent.width + LayoutMetrics.sidebar-inset;
+                        // The rows start at the sidebar's inset, whatever the
+                        // button's, and reach into its margin, where the scroll
+                        // bar goes.
+                        x: LayoutMetrics.sidebar-inset - SidebarMetrics.action-inset;
+                        width: parent.width + (2 * SidebarMetrics.action-inset - LayoutMetrics.sidebar-inset);
                         content-width: self.visible-width;
                         horizontal-scrollbar-policy: always-off;
 
@@ -220,7 +272,9 @@ export component ContactsView inherits Rectangle {
                                 y: 0px;
                                 width: parent.width;
                                 first: entry.kind == ContactSidebarRowKind.unified-heading;
-                                label: entry.kind == ContactSidebarRowKind.unified-heading ? @tr("ALL ACCOUNTS") : @tr("ACCOUNTS");
+                                label: entry.kind == ContactSidebarRowKind.unified-heading
+                                    ? (SidebarMetrics.group-labels-in-capitals ? @tr("ALL ACCOUNTS") : @tr("All accounts"))
+                                    : (SidebarMetrics.group-labels-in-capitals ? @tr("ACCOUNTS") : @tr("Accounts"));
                                 has-action: entry.kind == ContactSidebarRowKind.accounts-heading;
                                 action-tooltip: @tr("Add account");
                                 action => { root.add-account(); }
@@ -236,7 +290,7 @@ export component ContactsView inherits Rectangle {
                                 has-avatar-image: entry.account.has-avatar;
                                 has-avatar: true;
                                 avatar-tone: entry.account.avatar-tone;
-                                icon: @image-url("../icons/lucide/filled/people.svg");
+                                icon: Icons.people-filled;
                                 sidebar-background: root.sidebar-bg;
                                 body-color: root.body-text;
                                 muted-color: root.muted-text;
@@ -258,9 +312,9 @@ export component ContactsView inherits Rectangle {
                                 scope: entry.kind == ContactSidebarRowKind.all ? "all"
                                     : entry.kind == ContactSidebarRowKind.favorites ? "favorites"
                                     : entry.kind == ContactSidebarRowKind.suggestions ? "suggestions" : "Account:" + entry.account.id;
-                                icon: entry.kind == ContactSidebarRowKind.favorites ? @image-url("../icons/lucide/filled/star.svg")
-                                    : entry.kind == ContactSidebarRowKind.suggestions ? @image-url("../icons/lucide/outline/history.svg")
-                                    : @image-url("../icons/lucide/filled/people.svg");
+                                icon: entry.kind == ContactSidebarRowKind.favorites ? (SidebarMetrics.plain-icons ? Icons.star : Icons.star-filled)
+                                    : entry.kind == ContactSidebarRowKind.suggestions ? Icons.history
+                                    : Icons.people-filled;
                                 selected: entry.kind == ContactSidebarRowKind.all ? root.selected-scope == "All contacts"
                                     : entry.kind == ContactSidebarRowKind.favorites ? root.selected-scope == "Favorites"
                                     : entry.kind == ContactSidebarRowKind.suggestions ? root.selected-scope == "Suggestions" : entry.account.selected;
@@ -283,7 +337,8 @@ export component ContactsView inherits Rectangle {
                         x: contact-nav-scroll.x;
                         y: contact-nav-scroll.y;
                         width: contact-nav-scroll.visible-width;
-                        height: contact-nav-scroll.visible-height;
+                        // No fade to a color where a look's own layer shows in the pane.
+                        height: TabStripMetrics.layered ? 0px : contact-nav-scroll.visible-height;
                         surface-color: root.sidebar-bg;
                         content-y: contact-nav-scroll.content-y;
                         content-height: contact-nav-scroll.content-height;
@@ -293,32 +348,37 @@ export component ContactsView inherits Rectangle {
             }
         }
 
-        Rectangle {
+        list-column := Rectangle {
             visible: root.list-visible;
             min-width: root.single-surface ? 0px : root.effective-list-pane-width;
             preferred-width: root.single-surface ? 0px : root.effective-list-pane-width;
             max-width: !root.list-visible ? 0px : root.single-surface ? root.available-width : root.effective-list-pane-width;
             horizontal-stretch: root.list-visible && root.single-surface ? 1 : 0;
-            background: root.surface;
+            // Under the bars a look's own layer may show (TabStripMetrics.layered).
+            // The list has its ground below them either way.
+            background: TabStripMetrics.layered ? transparent : root.surface;
 
-            VerticalBox {
+            // Ahead of the list, so that they're read first.
+            SlidingBars {
                 x: 0px;
                 y: 0px;
                 width: parent.width;
-                height: parent.height;
-                padding: 0px;
-                spacing: 0px;
+                height: root.bars-height;
+                bars-cover: bars-scroll.bars-cover;
+                bars-opacity: bars-scroll.bars-opacity;
+                background: TabStripMetrics.layered ? transparent : root.surface;
 
+            bars-layout := VerticalLayout {
                 Rectangle {
                     height: root.compact ? LayoutMetrics.compact-header-height : LayoutMetrics.desktop-mail-toolbar-height;
-                    WorkspaceSearchToolbar {
+                    search-toolbar := WorkspaceSearchToolbar {
                         x: root.compact ? LayoutMetrics.compact-inset : LayoutMetrics.content-inset;
                         y: (parent.height - self.height) / 2;
                         width: parent.width - 2 * self.x;
                         show-leading: !root.compact;
                         leading-icon: root.sidebar-collapsed
-                            ? @image-url("../icons/lucide/outline/sidebar-expand.svg")
-                            : @image-url("../icons/lucide/outline/sidebar-collapse.svg");
+                            ? Icons.sidebar-expand
+                            : Icons.sidebar-collapse;
                         leading-tooltip: root.sidebar-collapsed ? @tr("Show contact groups") : @tr("Hide contact groups");
                         leading-accessible-id: "contacts-sidebar-button";
                         text <=> root.query;
@@ -331,34 +391,48 @@ export component ContactsView inherits Rectangle {
                         filter-active: root.filter != "all";
                         filter-tooltip: @tr("Filter contacts");
                         filter-accessible-id: "contacts-filter-button";
+                        clear-accessible-id: "contacts-clear-search-button";
+                        show-refresh: !root.pull-refreshes;
                         refresh-tooltip: @tr("Reload contacts");
                         refresh-accessible-id: "contacts-refresh-button";
                         leading-clicked => { root.sidebar-collapsed = !root.sidebar-collapsed; }
                         edited(value) => { root.search(value); }
                         filter-selected(value) => { root.open-filter(value); }
                         refresh => { root.refresh(); }
+                        keyboard-entered => { bars-scroll.show(); }
 
                         Rectangle {
                             width: LayoutMetrics.desktop-icon-button-size;
                             height: LayoutMetrics.control-height;
 
                             ToolbarIconButton {
-                                icon: @image-url("../icons/lucide/outline/kebab-horizontal.svg");
+                                icon: Icons.kebab-horizontal;
                                 icon-color: AppTheme.secondary;
                                 hover-background: AppTheme.muted-control-bg;
                                 tooltip-text: @tr("More contact actions");
                                 accessible-id: "contacts-more-button";
                                 clicked => { contacts-more-menu.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible); }
+                                changed focus-visible => {
+                                    if self.focus-visible {
+                                        bars-scroll.show();
+                                    }
+                                }
                             }
 
                             contacts-more-menu := PopupMenu {
                                 label: @tr("More contact actions");
-                                entries: [
+                                entries: CompanyDirectory.accounts.length > 0 ? [
+                                    { id: "directory", title: @tr("Company directory…"), icon: Icons.building-filled },
+                                    { id: "import", title: @tr("Import contacts…") },
+                                    { id: "export", title: @tr("Export contacts…") },
+                                ] : [
                                     { id: "import", title: @tr("Import contacts…") },
                                     { id: "export", title: @tr("Export contacts…") },
                                 ];
                                 activated(id, index) => {
-                                    if id == "import" {
+                                    if id == "directory" {
+                                        CompanyDirectory.open-for(0);
+                                    } else if id == "import" {
                                         ContactImport.choose-file();
                                     } else {
                                         ContactImport.export();
@@ -383,8 +457,34 @@ export component ContactsView inherits Rectangle {
                     }
                 }
 
-                Rectangle {
-                    vertical-stretch: 1;
+            }
+            }
+
+            // The list shows from below the bars. On phones its scroll keeps
+            // its place and size while they slide over it, so the rows don't
+            // move.
+            Rectangle {
+                y: bars-scroll.bars-cover;
+                width: parent.width;
+                height: max(0px, parent.height - bars-scroll.bars-cover);
+                clip: true;
+
+                PullToRefresh {
+                    y: root.bars-height - root.bars-room - bars-scroll.bars-cover;
+                    width: parent.width;
+                    height: max(0px, list-column.height - root.bars-height + root.bars-room);
+                    // The spinner comes down from under the bars.
+                    top-inset: root.bars-room;
+                    // The list's ground, or the look's content layer on its
+                    // own layer under the bars (TabStripMetrics.layered).
+                    background: TabStripMetrics.layered ? TabStripMetrics.content : root.surface;
+                    // On phones, pulling the list down from its top reloads
+                    // the contacts and checks the address books.
+                    enabled: root.bars-overlay && !root.list-loading;
+                    at-top: contact-list.content-y >= -1px;
+                    refreshing: root.refreshing;
+                    refresh => { root.refresh(); }
+
                     WorkspaceListTransition {
                         x: 0px;
                         y: 0px;
@@ -400,15 +500,24 @@ export component ContactsView inherits Rectangle {
                         height: parent.height;
                         visible: !root.list-loading;
                         horizontal-scrollbar-policy: always-off;
+                        vertical-scrollbar-policy: root.bars-overlay ? always-off : as-needed;
                         mouse-drag-pan-enabled: root.compact;
-                        scrolled => { pagination.user-scrolled(); }
+                        scrolled => { root.list-scrolled(); }
 
-                            for contact in root.contacts : Rectangle {
+                            // Room for the bars above the first row, and for
+                            // the navigation below the last.
+                            for contact[index] in root.contacts : Rectangle {
+                                height: (index == 0 ? root.bars-room : 0px) + contact-row.height
+                                    + (index == root.contacts.length - 1 ? root.navigation-height : 0px);
+
+                            contact-row := Rectangle {
                                 x: LayoutMetrics.list-row-inset;
+                                y: index == 0 ? root.bars-room : 0px;
                                 width: max(0px, contact-list.visible-width - 2 * LayoutMetrics.list-row-inset);
                                 height: contact-lines.y + contact-lines.height + 9px;
                                 border-radius: LayoutMetrics.small-radius;
-                                background: contact.selected ? root.selected-row : root.surface;
+                                background: contact.selected ? root.selected-row
+                                    : TabStripMetrics.layered ? transparent : root.surface;
 
                                 Avatar {
                                     x: 14px;
@@ -446,7 +555,7 @@ export component ContactsView inherits Rectangle {
                                         y: 3px;
                                         width: 15px;
                                         height: 15px;
-                                        source: @image-url("../icons/lucide/filled/star.svg");
+                                        source: Icons.star-filled;
                                         colorize: root.accent;
                                         image-fit: contain;
                                         accessible-role: none;
@@ -487,15 +596,29 @@ export component ContactsView inherits Rectangle {
                                     mouse-cursor: pointer;
                                 }
                             }
+                            }
                         }
+                    }
+
+                    // The list's scrollbar, from below the bars while they
+                    // show.
+                    ListScrollbar {
+                        visible: root.bars-overlay;
+                        x: contact-list.x + contact-list.width - self.width;
+                        y: contact-list.y + root.list-top-cover;
+                        height: max(0px, contact-list.visible-height - root.list-top-cover - root.navigation-cover);
+                        list-content-height: contact-list.content-height;
+                        list-visible-height: contact-list.visible-height;
+                        content-y <=> contact-list.content-y;
+                        scrolled => { root.list-scrolled(); }
                     }
 
                     if root.list-loading : Rectangle {
                         x: LayoutMetrics.list-row-inset;
-                        y: 0px;
+                        y: root.bars-room;
                         width: max(0px, parent.width - 2 * LayoutMetrics.list-row-inset);
-                        height: parent.height;
-                        background: root.surface;
+                        height: max(0px, parent.height - root.bars-room);
+                        background: TabStripMetrics.layered ? transparent : root.surface;
                         clip: true;
 
                         for index in 8 : WorkspaceListLoadingRow {
@@ -513,8 +636,9 @@ export component ContactsView inherits Rectangle {
 
                     if root.contacts.length == 0 && !root.list-loading : Text {
                         x: 20px;
+                        y: root.bars-room;
                         width: parent.width - 40px;
-                        height: min(parent.height, 130px);
+                        height: min(max(0px, parent.height - root.bars-room), 130px);
                         text: root.query != "" ? @tr("No contacts match this search.")
                             : root.selected-scope == "Suggestions" ? @tr("No suggested people yet. People you email can appear here for faster addressing.")
                             : @tr("No contacts yet. Create one or connect an address book.");
@@ -525,11 +649,16 @@ export component ContactsView inherits Rectangle {
                         vertical-alignment: center;
                     }
 
+                    // From below the bars and above the navigation.
                     ScrollFade {
                         x: contact-list.x;
-                        y: contact-list.y;
+                        y: contact-list.y + root.list-top-cover;
                         width: contact-list.visible-width;
-                        height: contact-list.visible-height;
+                        // To the window's edge under a navigation that floats.
+                        // No fade to a color where a look's own layer shows in the list.
+                        height: TabStripMetrics.layered ? 0px
+                            : RailMetrics.compact-bar-floats ? max(0px, contact-list.visible-height - root.list-top-cover)
+                            : max(0px, contact-list.visible-height - root.list-top-cover - root.navigation-cover);
                         surface-color: root.surface;
                         content-y: contact-list.content-y;
                         content-height: contact-list.content-height;
@@ -541,8 +670,11 @@ export component ContactsView inherits Rectangle {
                         // contact groups are collapsed or unavailable.
                         visible: root.compact || root.sidebar-collapsed;
                         x: parent.width - self.width - 16px;
-                        y: parent.height - self.height - 16px;
-                        icon: @image-url("../icons/lucide/filled/person-add.svg");
+                        // Above the navigation, riding along as it slides, or
+                        // at the end of one that floats.
+                        y: RailMetrics.compact-bar-floats ? parent.height - self.height - 16px
+                            : parent.height - self.height - 16px - root.navigation-cover;
+                        icon: Icons.person-add-filled;
                         tooltip-text: @tr("New contact");
                         accessible-id: "contacts-new-button";
                         z: 100;
@@ -576,7 +708,9 @@ export component ContactsView inherits Rectangle {
             horizontal-stretch: root.detail-visible ? 1 : 0;
             // The raised canvas frames a contact; under the tab strip an empty
             // detail shares the list's surface instead.
-            background: WindowChrome.top-bar && !root.has-selected ? root.surface : root.surface-raised;
+            // A look's own layer shows in the whole of it.
+            background: TabStripMetrics.layered ? transparent
+                : WindowChrome.top-bar && !root.has-selected ? root.surface : root.surface-raised;
 
             if root.has-selected : VerticalBox {
                 width: parent.width;
@@ -589,7 +723,7 @@ export component ContactsView inherits Rectangle {
                     height: root.compact ? LayoutMetrics.compact-header-height : LayoutMetrics.desktop-mail-toolbar-height;
                     // Under the tab strip the toolbar shares the list's
                     // surface, so the band below the tabs is one color.
-                    background: WindowChrome.top-bar ? root.surface : transparent;
+                    background: TabStripMetrics.layered ? transparent : WindowChrome.top-bar ? root.surface : transparent;
                     detail-clearance := WindowControlsClearance { width: parent.width; height: parent.height; }
                     HorizontalBox {
                         padding-top: 0px;
@@ -602,8 +736,8 @@ export component ContactsView inherits Rectangle {
                             visible: root.single-surface;
                             compact: root.compact;
                             icon: root.compact
-                                ? @image-url("../icons/lucide/outline/arrow-left.svg")
-                                : @image-url("../icons/lucide/outline/x.svg");
+                                ? Icons.arrow-left
+                                : Icons.x;
                             icon-color: root.secondary-text;
                             hover-background: root.muted-control-bg;
                             tooltip-text: @tr("Back to contacts");
@@ -625,7 +759,7 @@ export component ContactsView inherits Rectangle {
                         ToolbarIconButton {
                             visible: !root.is-suggested;
                             compact: root.compact;
-                            icon: root.edit-favorite ? @image-url("../icons/lucide/filled/star.svg") : @image-url("../icons/lucide/outline/star.svg");
+                            icon: root.edit-favorite ? Icons.star-filled : Icons.star;
                             icon-color: root.edit-favorite ? root.accent : root.secondary-text;
                             hover-background: root.muted-control-bg;
                             active-background: root.accent-soft;
@@ -655,7 +789,7 @@ export component ContactsView inherits Rectangle {
                             visible: root.selected-id != 0;
                             interactive: !root.read-only && !root.conflict;
                             compact: root.compact;
-                            icon: @image-url("../icons/lucide/outline/trash.svg");
+                            icon: Icons.trash;
                             icon-color: root.secondary-text;
                             hover-background: root.muted-control-bg;
                             tooltip-text: root.is-suggested ? @tr("Remove suggestion") : @tr("Delete contact");
@@ -726,7 +860,7 @@ export component ContactsView inherits Rectangle {
                                 Image {
                                     width: 18px;
                                     height: 18px;
-                                    source: @image-url("../icons/lucide/outline/history.svg");
+                                    source: Icons.history;
                                     colorize: root.accent;
                                     image-fit: contain;
                                     accessible-role: none;
@@ -780,14 +914,14 @@ export component ContactsView inherits Rectangle {
                                 ToolbarIconButton {
                                     interactive: !root.read-only && !root.conflict;
                                     compact: root.compact;
-                                    icon: field.preference == 1 ? @image-url("../icons/lucide/filled/star.svg") : @image-url("../icons/lucide/outline/star.svg");
+                                    icon: field.preference == 1 ? Icons.star-filled : Icons.star;
                                     icon-color: field.preference == 1 ? root.accent : root.secondary-text;
                                     tooltip-text: @tr("Preferred email");
                                     clicked => { root.prefer-value("email",index); }
                                 }
                                 if root.usable-email(field.value) : ToolbarIconButton {
                                     compact: root.compact;
-                                    icon: @image-url("../icons/lucide/outline/paper-airplane.svg");
+                                    icon: Icons.paper-airplane;
                                     icon-color: root.secondary-text;
                                     tooltip-text: @tr("Send email");
                                     clicked => { root.compose-to-contact(field.value); }
@@ -795,7 +929,7 @@ export component ContactsView inherits Rectangle {
                                 ToolbarIconButton {
                                     interactive: !root.read-only && !root.conflict;
                                     compact: root.compact;
-                                    icon: @image-url("../icons/lucide/outline/trash.svg");
+                                    icon: Icons.trash;
                                     icon-color: root.secondary-text;
                                     tooltip-text: @tr("Remove email");
                                     clicked => { root.remove-value("email",index); }
@@ -815,7 +949,7 @@ export component ContactsView inherits Rectangle {
                                 ToolbarIconButton {
                                     interactive: !root.read-only && !root.conflict;
                                     compact: root.compact;
-                                    icon: @image-url("../icons/lucide/outline/trash.svg");
+                                    icon: Icons.trash;
                                     icon-color: root.secondary-text;
                                     tooltip-text: @tr("Remove phone");
                                     clicked => { root.remove-value("phone",index); }
@@ -879,11 +1013,11 @@ export component ContactsView inherits Rectangle {
             if !root.has-selected : DetailEmptyState {
                 width: parent.width;
                 height: parent.height;
-                icon: @image-url("../icons/lucide/outline/people.svg");
+                icon: Icons.people;
                 title: @tr("Select a contact");
                 description: @tr("View and edit contact details here.");
                 action-label: @tr("New contact");
-                action-icon: @image-url("../icons/lucide/filled/person-add.svg");
+                action-icon: Icons.person-add-filled;
                 action => { root.new-contact(); }
             }
         }

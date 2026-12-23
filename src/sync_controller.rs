@@ -135,6 +135,7 @@ impl SyncController {
         ui.on_redeem_code(move |code| redeem.redeem_code(code.to_string()));
         ui.on_sync_now(move || {
             if let Some(core) = actions.core() {
+                core.ask_for_credentials_again();
                 core.device_sync_now();
             }
         });
@@ -341,15 +342,17 @@ impl Actions {
         );
     }
 
-    /// The server address typed on the page, or `Err` after showing that it
-    /// isn't one. `pairing` shows it in the dialog instead.
+    /// The sync server to turn sync on or join with, or `Err` after showing
+    /// why the one [`SERVER_ENV`] names can't be. `pairing` shows it in the
+    /// dialog instead.
     fn server(&self, ui: &SyncUi, pairing: bool) -> Result<Option<String>, ()> {
-        server_address(&ui.get_server()).inspect_err(|()| {
+        chosen_server().map_err(|error| {
             if pairing {
                 self.controller.end_attempt(ui);
-                ui.set_pairing_stage("server".into());
+                ui.set_pairing_error(error.into());
+                ui.set_pairing_stage("failed".into());
             } else {
-                show_failure(ui, "server", "");
+                show_failure(ui, "turn-on", &error);
             }
         })
     }
@@ -739,6 +742,10 @@ impl Actions {
             });
             return;
         }
+        // Turning sync on says why the address isn't one.
+        let Ok(server) = chosen_server() else {
+            return;
+        };
         if self.controller.offer_loaded.replace(true) {
             return;
         }
@@ -746,7 +753,7 @@ impl Actions {
         let controller = Rc::clone(&self.controller);
         documents::run_request(
             &self.runtime,
-            Box::pin(async move { Ok::<_, String>(core.device_sync_offer(None).await) }),
+            Box::pin(async move { Ok::<_, String>(core.device_sync_offer(server).await) }),
             move |result| {
                 let Some(app) = app.upgrade() else {
                     return;
@@ -1096,10 +1103,37 @@ fn spaced_code(code: &str) -> String {
     )
 }
 
-/// The sync server address typed on the page as the client takes it, or
-/// `None` for Flectar's. Without a scheme it is HTTPS; plain HTTP is only
-/// for a server on this device, as a session token must not cross a network
-/// in the clear.
+/// Names another sync server than Flectar's, for development. Only debug
+/// builds read it, as with `FLECTAR_MAIL_TLS_INSECURE`, so nothing in a
+/// release's environment can move sync elsewhere. Settings offers only
+/// Flectar Mail Sync while no other server can run it (#1049); a device that
+/// already syncs keeps the server it uses.
+const SERVER_ENV: &str = "FLECTAR_MAIL_SYNC_URL";
+
+/// The sync server that [`SERVER_ENV`] names as the client takes it, `None`
+/// for Flectar's, or why it isn't a server address.
+fn chosen_server() -> Result<Option<String>, String> {
+    if !cfg!(debug_assertions) {
+        return Ok(None);
+    }
+    named_server(std::env::var(SERVER_ENV))
+}
+
+/// The sync server `value` of [`SERVER_ENV`] names.
+fn named_server(value: Result<String, std::env::VarError>) -> Result<Option<String>, String> {
+    match value {
+        Ok(address) => server_address(&address)
+            .map_err(|()| format!("{SERVER_ENV} is not a sync server address: {address}")),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            Err(format!("{SERVER_ENV} is not a sync server address"))
+        }
+    }
+}
+
+/// A sync server address as the client takes it, or `None` for Flectar's.
+/// Without a scheme it is HTTPS; plain HTTP is only for a server on this
+/// device, as a session token must not cross a network in the clear.
 fn server_address(typed: &str) -> Result<Option<String>, ()> {
     let typed = typed.trim();
     if typed.is_empty() {
@@ -1188,88 +1222,17 @@ fn reload_preferences(
         runtime,
         Box::pin(async move { core.load_settings().await }),
         move |settings| match (app.upgrade(), settings) {
-            (Some(app), Ok(settings)) => show_preferences(&app, &state, &apply_runtime, &settings),
+            (Some(app), Ok(settings)) => apply_settings(
+                &app,
+                &state,
+                &apply_runtime,
+                &settings,
+                SettingsChange::Synced,
+            ),
             (_, Err(error)) => tracing::warn!(%error, "reading synced preferences failed"),
             _ => {}
         },
     );
-}
-
-/// The synced preferences (`device_sync::SYNCED_PREFERENCES` in the core),
-/// applied to the window the way each one's own setting applies it.
-fn show_preferences(
-    app: &AppWindow,
-    state: &Rc<RefCell<InboxState>>,
-    runtime: &tokio::runtime::Handle,
-    settings: &Settings,
-) {
-    startup::apply_theme(app, settings);
-    app.global::<MessageColors>()
-        .set_preference(settings.message_appearance.as_str().into());
-    app.set_monochrome_sidebar_icons(settings.monochrome_sidebar_icons);
-    crate::sidebar_views::apply(app, state, &settings.sidebar_views);
-    crate::corners::apply(app, settings.corners);
-    app.set_show_avatars(settings.show_avatars);
-    app.set_show_tabs(settings.show_tabs);
-    app.set_workspace_layout(
-        match settings.workspace_layout.as_str() {
-            "minimal" => "minimal",
-            _ => "default",
-        }
-        .into(),
-    );
-    if app.get_time_format().as_str() != settings.time_format.as_str() {
-        app.set_time_format(settings.time_format.as_str().into());
-        date_format::reload(app);
-    }
-    if app.get_language_mode().as_str() != normalized_language_preference(&settings.language) {
-        apply_language(app, &settings.language);
-    }
-    app.set_mark_read(settings.mark_read.as_str().into());
-    state.borrow_mut().mark_read = settings.mark_read;
-    startup::apply_reading(app, settings);
-    app.global::<crate::ReadReceipts>()
-        .set_policy(settings.read_receipts.as_str().into());
-    crate::apply_list_rows(app, settings);
-    app.set_compose_font(settings.compose_font.as_str().into());
-    app.set_compose_in_window(settings.compose_in_window);
-    app.set_compose_text_size(settings.compose_text_size.as_str().into());
-    crate::mail_rules::apply_cleanup(
-        app,
-        settings.empty_trash_after_days,
-        settings.empty_junk_after_days,
-    );
-    app.global::<crate::InvitationSettings>()
-        .set_add(settings.add_invitations.as_str().into());
-    app.set_collect_outgoing_contacts(settings.collect_outgoing_contacts);
-    app.set_collect_incoming_contacts(settings.collect_incoming_contacts);
-    app.set_contact_suggest_all_accounts(settings.contact_suggest_all_accounts);
-    app.set_suggest_learned_contacts(settings.suggest_learned_contacts);
-
-    if app.get_group_mail_by_date() != settings.group_mail_by_date {
-        app.set_group_mail_by_date(settings.group_mail_by_date);
-        state.borrow_mut().mail_groups.clear();
-        refresh_rows_only(app, state, runtime);
-    }
-    if apply_mail_grouping(app, state, runtime, settings.mail_grouping()) {
-        // The app icon's count counts in the grouping, as after the setting
-        // changes here.
-        crate::notifications::recount();
-    }
-    app.set_show_account_markers(settings.show_account_badges);
-    app.global::<SyncUi>()
-        .set_sync_sign_ins(settings.sync_sign_ins);
-    settings_controller::apply_account_presentation_settings(app, state, runtime, settings);
-    let spam_preference_changed =
-        app.get_remote_images_in_spam() != settings.load_remote_images_in_spam;
-    app.set_remote_images_in_spam(settings.load_remote_images_in_spam);
-    let remote_images = settings.load_remote_images && cfg!(feature = "remote-content");
-    if app.get_remote_images_enabled() != remote_images {
-        // Through the toggle's own handler: it also starts or stops loading.
-        app.invoke_set_remote_images(remote_images);
-    } else if spam_preference_changed {
-        settings_controller::refresh_remote_image_policy(app, state, runtime);
-    }
 }
 
 /// Another device added or changed accounts: they are listed again. Sync
@@ -1318,6 +1281,25 @@ mod tests {
             recovery_file_name(day),
             "flectar-mail-sync-recovery-code-2026-11-09.txt"
         );
+    }
+
+    #[test]
+    fn only_the_environment_names_another_sync_server() {
+        use std::env::VarError;
+        assert_eq!(named_server(Err(VarError::NotPresent)), Ok(None));
+        assert_eq!(named_server(Ok(" ".into())), Ok(None));
+        assert_eq!(
+            named_server(Ok("http://localhost:8080/".into())),
+            Ok(Some("http://localhost:8080".into()))
+        );
+        assert_eq!(
+            named_server(Ok("http://sync.example.com".into())),
+            Err(
+                "FLECTAR_MAIL_SYNC_URL is not a sync server address: http://sync.example.com"
+                    .into()
+            )
+        );
+        assert!(named_server(Err(VarError::NotUnicode("\u{fffd}".into()))).is_err());
     }
 
     #[test]
