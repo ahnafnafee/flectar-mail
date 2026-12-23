@@ -1644,6 +1644,7 @@ pub(super) fn make_rows<M: std::borrow::Borrow<MailMessage>>(
                     labels,
                 ))),
                 labels: ModelRc::new(VecModel::from(applied_label_rows(labels, &email.labels))),
+                graph_categories: email.graph_categories.join(", ").into(),
                 account_uses_labels: email.account_uses_labels,
                 verification_code: email.verification_code.clone().unwrap_or_default().into(),
                 verification_code_spelled: email

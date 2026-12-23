@@ -11175,6 +11175,88 @@ impl Core {
             .await
     }
 
+    /// Pull existing Outlook/Graph categories for an account
+    /// (`GET /me/cats`), or return the cached definitions.
+    pub async fn list_graph_categories(
+        &self,
+        account_id: i64,
+        refresh: bool,
+    ) -> Result<Vec<crate::graph::categories::GraphCategory>> {
+        if refresh {
+            let provider = self
+                .db
+                .read(move |conn| {
+                    Ok(repo::accounts::get_config(conn, account_id)?.map(|c| c.provider))
+                })
+                .await?
+                .unwrap_or(crate::models::Provider::Microsoft);
+            return crate::graph::categories::sync_categories(&self.db, &self.tokens, account_id, provider)
+                .await;
+        }
+        self.db
+            .read(move |conn| crate::graph::categories::list(conn, account_id))
+            .await
+    }
+
+    pub async fn message_graph_categories(
+        &self,
+        message_id: i64,
+    ) -> Result<Vec<String>> {
+        self.db
+            .read(move |conn| crate::graph::categories::message_categories(conn, message_id))
+            .await
+    }
+
+    /// Set a message's Graph categories (display names) locally
+    /// and push them to Graph with a PATCH on `categories`.
+    pub async fn set_message_graph_categories(
+        &self,
+        account_id: i64,
+        message_id: i64,
+        categories: Vec<String>,
+    ) -> Result<()> {
+        let graph_id: Option<String> = self
+            .db
+            .read(move |conn| {
+                Ok(conn
+                    .query_row("SELECT graph_id FROM messages WHERE id=?1", [message_id], |r| {
+                        r.get(0)
+                    })
+                    .optional()?
+                    .flatten())
+            })
+            .await?;
+        let names = categories.clone();
+        self.db
+            .write(move |conn| crate::graph::categories::set_message_categories(conn, message_id, names))
+            .await?;
+        if let Some(graph_id) = graph_id {
+            let token = self
+                .tokens
+                .access_token_for_scope(
+                    account_id,
+                    crate::models::Provider::Microsoft,
+                    "https://graph.microsoft.com/Mail.ReadWrite",
+                )
+                .await?;
+            let (status, _) = crate::graph::request_raw(
+                crate::net::proxy::Owner::Account(account_id),
+                reqwest::Method::PATCH,
+                &token,
+                &format!("/me/messages/{graph_id}"),
+                Some(&serde_json::json!({ "categories": categories })),
+                None,
+            )
+            .await?;
+            if status >= 400 {
+                return Err(crate::error::CoreError::Network(format!(
+                    "Graph categories PATCH returned {status}"
+                )));
+            }
+        }
+        Ok(())
+    }
+
     /// Contact suggestions for the search screen: every query token must match
     /// (accent-insensitive), ranked by how much the user emails that contact.
     /// Search operators are stripped first so "from:x be" still suggests on "be".

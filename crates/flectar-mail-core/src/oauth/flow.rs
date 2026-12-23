@@ -192,9 +192,18 @@ pub(crate) async fn authorize_mail(
         urlencode(&challenge),
     );
     if provider == Provider::Gmail {
-        // A grant widened for one feature keeps what others were granted: Drive asked for
-        // after Calendar keeps Calendar, and the other way round.
-        auth_url.push_str("&access_type=offline&prompt=consent&include_granted_scopes=true");
+        // access_type=offline is what makes Google return a
+        // refresh_token at all. prompt=consent forces a fresh
+        // refresh_token on every sign-in (invalidating the old
+        // one), which is what made Google accounts "sign out
+        // again and again" when a second sync actor still held
+        // the previous token. Only force consent when widening
+        // the grant (extra_scopes); a plain reauth should reuse
+        // the existing refresh_token.
+        auth_url.push_str("&access_type=offline&include_granted_scopes=true");
+        if !extra_scopes.is_empty() {
+            auth_url.push_str("&prompt=consent");
+        }
     }
     if let Some(hint) = login_hint {
         auth_url.push_str(&format!("&login_hint={}", urlencode(hint)));

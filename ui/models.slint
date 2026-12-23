@@ -247,6 +247,8 @@ export struct EmailRow {
     label_summary: string,
     label_categories: [MailboxRole],
     labels: [MailLabelRow],
+    // Outlook/Graph categories (display names, comma-joined).
+    graph_categories: string,
     // Gmail labels are tags; other accounts file labels like folders.
     account_uses_labels: bool,
     // The one-time code the message asks its reader to enter, if any, and

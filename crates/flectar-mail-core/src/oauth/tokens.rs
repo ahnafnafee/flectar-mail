@@ -580,7 +580,7 @@ impl TokenProvider {
                 self.refresh_scoped(account_id, provider, &permission.scopes().join(" "))
                     .await?
             }
-            _ => self.refresh(account_id, provider, config).await?,
+            _ => self.refresh_guarded(account_id, provider, config).await?,
         };
         self.cache
             .lock()
@@ -663,14 +663,41 @@ impl TokenProvider {
 
         // Do NOT overwrite Slot::AccessToken (that is the mail token, a
         // different audience). Only persist the rotated refresh token.
+        // A rotated refresh token invalidates the old one, so drop the
+        // cached access tokens too: the next fetch must use the new one.
         if let Some(rt) = tok.refresh_token {
             oauth.refresh_token = rt;
             self.store_oauth_credentials(account_id, &oauth).await?;
+            self.invalidate(account_id).await;
         }
         Ok(CachedToken {
             access_token: tok.access_token,
             expires_at_ms: token_expiry_ms(tok.expires_in),
         })
+    }
+
+    /// Refresh, retrying once if another refresher rotated the
+    /// refresh token while this one was in flight. Google and
+    /// Microsoft both invalidate the old refresh token when a
+    /// new one is returned, so two concurrent refreshes using
+    /// the same stored token cause the loser to overwrite the
+    /// winner with a dead token and the next refresh to fail
+    /// with `invalid_grant` (needs_reauth).
+    async fn refresh_guarded(
+        &self,
+        account_id: i64,
+        provider: Provider,
+        config: Option<&OAuthProviderConfig>,
+    ) -> Result<CachedToken> {
+        let first = self.refresh(account_id, provider, config).await;
+        match first {
+            Ok(tok) => Ok(tok),
+            Err(e) if matches!(e, CoreError::NeedsReauth) => {
+                // A second try with the freshest stored bundle.
+                self.refresh(account_id, provider, config).await
+            }
+            Err(e) => Err(e),
+        }
     }
 
     async fn refresh(

@@ -154,6 +154,7 @@ impl From<WarmStartMessage> for mail::MailMessage {
             high_importance: message.high_importance,
             is_outgoing: false,
             labels: message.labels,
+            graph_categories: Vec::new(),
             html: None,
             html_part: false,
             text: None,

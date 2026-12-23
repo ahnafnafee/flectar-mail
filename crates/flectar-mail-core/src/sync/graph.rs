@@ -53,7 +53,7 @@ const ATTACHMENT_BYTES: usize = 25 * 1024 * 1024;
 
 const FOLDER_FIELDS: &str =
     "id,displayName,parentFolderId,childFolderCount,unreadItemCount,totalItemCount";
-const MESSAGE_FIELDS: &str = "id,parentFolderId,internetMessageId,subject,from,toRecipients,ccRecipients,bccRecipients,receivedDateTime,sentDateTime,isRead,isDraft,flag,hasAttachments,bodyPreview,importance";
+const MESSAGE_FIELDS: &str = "id,parentFolderId,internetMessageId,subject,from,toRecipients,ccRecipients,bccRecipients,receivedDateTime,sentDateTime,isRead,isDraft,flag,hasAttachments,bodyPreview,importance,categories,catIds";
 const WELL_KNOWN: [(&str, &str, &str); 6] = [
     ("inbox", roles::INBOX, "INBOX"),
     ("drafts", roles::DRAFTS, "Drafts"),
@@ -600,9 +600,18 @@ fn store_page(
                     "UPDATE messages SET folder_id=?2, is_read=COALESCE(?3,is_read),
                          is_starred=COALESCE(?4,is_starred), is_draft=COALESCE(?5,is_draft),
                          has_attachments=CASE WHEN body_state='cached' THEN has_attachments ELSE COALESCE(?6,has_attachments) END,
-                         snippet=CASE WHEN body_state='cached' THEN snippet ELSE COALESCE(?7,snippet) END
+                         snippet=CASE WHEN body_state='cached' THEN snippet ELSE COALESCE(?7,snippet) END,
+                         graph_categories_json=?8
                      WHERE id=?1",
-                    params![id, folder.id, seen, flagged, draft, files, preview],
+                    params![
+                        id, folder.id, seen, flagged, draft, files, preview,
+                        serde_json::to_string(
+                            &resource["categories"]
+                                .as_array()
+                                .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect::<Vec<_>>())
+                                .unwrap_or_default()
+                        )?
+                    ],
                 )?;
                 changes.threads.extend(thread);
             }
@@ -624,8 +633,18 @@ fn store_page(
         let imported = importer.insert(conn, &headers, &delivery)?;
         let id = imported.message_id;
         conn.execute(
-            "UPDATE messages SET graph_id=?2, snippet=?3 WHERE id=?1",
-            params![id, remote, preview.unwrap_or_default()],
+            "UPDATE messages SET graph_id=?2, snippet=?3, graph_categories_json=?4 WHERE id=?1",
+            params![
+                id,
+                remote,
+                preview.unwrap_or_default(),
+                serde_json::to_string(
+                    &resource["categories"]
+                        .as_array()
+                        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect::<Vec<_>>())
+                        .unwrap_or_default()
+                )?
+            ],
         )?;
         repo::search::index_message(conn, id)?;
         importer.learn_contacts(conn, &headers, &imported)?;

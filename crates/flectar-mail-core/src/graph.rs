@@ -24,6 +24,7 @@ fn graph_http_client(owner: Owner) -> Result<reqwest::Client> {
         .map_err(|error| CoreError::Network(format!("graph HTTP client: {error}")))
 }
 
+pub(crate) mod categories;
 pub(crate) mod contacts;
 pub mod directory;
 pub(crate) mod mail;
@@ -101,7 +102,7 @@ pub struct GraphTimes {
 /// `prefer` is a `Prefer` header for the body representation. `401`/`403` map
 /// to `NeedsReauth` so callers can trigger consent. Returns the HTTP status
 /// and raw body so callers can react to e.g. `410 Gone`.
-async fn request_raw(
+pub(crate) async fn request_raw(
     owner: Owner,
     method: reqwest::Method,
     access_token: &str,

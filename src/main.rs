@@ -185,6 +185,7 @@ pub use mailto_links::open_external_links;
 pub use spelling::{SpellingHost, SpellingSession};
 mod sidebar_drag;
 mod sidebar_model;
+mod sidebar_persistence;
 mod sidebar_views;
 #[cfg(desktop)]
 mod single_instance;
@@ -2426,6 +2427,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         false,
         warm_start_cache,
     );
+    // Restore collapsed/expanded sidebar state from last session.
+    sidebar_persistence::apply_saved(
+        &mut initial_state,
+        &sidebar_persistence::path_for(&platform.paths.data_dir),
+    );
     // The first sidebar, and the cached one, show the mailboxes where they
     // were chosen.
     initial_state.sidebar_views = startup_presentation.sidebar_views.clone();
@@ -4653,6 +4659,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let animate = section_toggle_app
             .upgrade()
             .is_some_and(|app| app.global::<MotionSettings>().get_movement());
+        sidebar_persistence::save_current(&section_toggle_state.borrow());
         refresh_sidebar_with_motion(&section_toggle_state, animate);
     });
 
@@ -4660,6 +4667,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let all_accounts_toggle_app = app.as_weak();
     app.on_toggle_all_accounts(move || {
         sidebar_model::toggle_all_accounts(&mut all_accounts_toggle_state.borrow_mut());
+        sidebar_persistence::save_current(&all_accounts_toggle_state.borrow());
         let animate = all_accounts_toggle_app
             .upgrade()
             .is_some_and(|app| app.global::<MotionSettings>().get_movement());

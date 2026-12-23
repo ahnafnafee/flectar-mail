@@ -1562,6 +1562,7 @@ export component MailListPane inherits FocusScope {
                                         + (mail-data.account_profile == "" ? "" : ", " + @tr("Profile: {}", mail-data.account_profile))
                                         + (mail-data.message_count > 1 ? ", " + @tr("{} messages", mail-data.message_count) : "")
                                         + MailboxWords.label-note(mail-data.label_categories, mail-data.label_summary)
+                                        + (mail-data.graph_categories == "" ? "" : ", " + @tr("Categories: {}", mail-data.graph_categories))
                                         + (mail-data.verification_code == "" ? ""
                                             : ", " + @tr("Verification code {}", mail-data.verification_code_spelled))
                                         + (mail-data.has_attachments ? ", " + @tr("Has attachments") : "")

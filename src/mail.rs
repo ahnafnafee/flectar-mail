@@ -118,6 +118,8 @@ pub struct MailMessage {
     pub high_importance: bool,
     pub is_outgoing: bool,
     pub labels: Vec<i64>,
+    /// Outlook/Graph category display names for this message.
+    pub graph_categories: Vec<String>,
     pub html: Option<String>,
     pub text: Option<String>,
     /// The message has HTML of its own, beside or instead of its text. Mail
@@ -5228,6 +5230,7 @@ fn summary_to_message(
         high_importance: thread.high_importance,
         is_outgoing: false,
         labels: thread.labels,
+        graph_categories: Vec::new(),
         html: None,
         html_part: false,
         text: None,
@@ -5366,6 +5369,7 @@ fn message_summary_to_message(
         high_importance: message.high_importance,
         is_outgoing: message.is_outgoing,
         labels: message.labels,
+        graph_categories: Vec::new(),
         html: None,
         html_part: false,
         text: None,
@@ -5497,6 +5501,7 @@ fn detail_to_message(row: &MailMessage, message: &MessageDetail, body_loaded: bo
         high_importance: row.high_importance,
         is_outgoing: message.is_outgoing,
         labels: row.labels.clone(),
+        graph_categories: row.graph_categories.clone(),
         html,
         html_part,
         text: if body_loaded {
