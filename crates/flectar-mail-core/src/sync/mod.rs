@@ -78,8 +78,8 @@ pub(crate) async fn is_local_only_draft(ctx: &SyncCtx, message_id: i64) -> Resul
                     Ok(gm_msgid.is_none() && gmail_draft_id.is_none() && !creating()?)
                 }
                 MailProtocol::Jmap => Ok(jmap_id.is_none() && !creating()?),
-                // An IMAP account never uploads a draft, and its send leaves
-                // the draft where it is.
+                // An IMAP draft is local until its filing in Drafts has a
+                // UID; a filing still under way removes its copy itself.
                 MailProtocol::Imap => {
                     if uid.is_some() {
                         return Ok(false);

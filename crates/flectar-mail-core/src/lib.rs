@@ -10054,10 +10054,11 @@ impl Core {
                 let security = repo::accounts::get_config(&tx, args.account_id)?.ok_or_else(|| CoreError::NotFound("account".into()))?.settings.security;
                 // Protected drafts stay local until explicit Send. Even incomplete
                 // recipient lists must never cause a plaintext server upload.
+                // IMAP files each save in the server's Drafts mailbox
+                // (queue::save_draft_on_imap), so other mail apps see it.
                 let uploads_drafts = match mail_protocol {
-                    MailProtocol::Gmail | MailProtocol::Jmap => true,
-                    MailProtocol::Imap
-                    | MailProtocol::Pop3
+                    MailProtocol::Gmail | MailProtocol::Jmap | MailProtocol::Imap => true,
+                    MailProtocol::Pop3
                     | MailProtocol::Local
                     | MailProtocol::Exchange | MailProtocol::Graph | MailProtocol::OutlookGraph => false,
                 };
@@ -10353,6 +10354,15 @@ impl Core {
                     }
                 }
 
+                if row.8 == MailProtocol::Imap {
+                    // A filing still under way finds the draft gone and
+                    // removes its copy itself.
+                    conn.execute(
+                        "UPDATE pending_actions SET state='cancelled',finished_at=?2
+                         WHERE message_id=?1 AND kind='save_draft' AND state='pending'",
+                        rusqlite::params![draft_id, now_ms()],
+                    )?;
+                }
                 let mut original =
                     repo::messages::get_row(conn, draft_id)?.and_then(|row| row.raw_path);
                 let mut nudge_account = None;
@@ -20365,9 +20375,9 @@ mod move_action_validation_tests {
         );
     }
 
-    /// An IMAP account never uploads a draft, and its send leaves the draft
-    /// where it is: a draft made here stays this device's own while its send
-    /// waits, so a move queued before the send ends here too.
+    /// An IMAP draft not yet filed in Drafts has no UID: it stays this
+    /// device's own while its send waits, so a move queued before the send
+    /// ends here too.
     #[tokio::test]
     async fn an_imap_draft_stays_local_while_its_send_waits() {
         let tmp = tempfile::tempdir().unwrap();

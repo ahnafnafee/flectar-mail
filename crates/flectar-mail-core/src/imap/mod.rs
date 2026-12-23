@@ -2424,6 +2424,8 @@ pub struct AppendOptions {
     pub flagged: bool,
     /// `$MDNSent`: a read receipt the message asks for is answered.
     pub mdn_sent: bool,
+    /// `\Draft`: the message is a draft, as one filed in Drafts.
+    pub draft: bool,
     /// The message's internal date, instead of the time it is appended.
     pub internal_date: Option<chrono::DateTime<chrono::Utc>>,
 }
@@ -2442,6 +2444,9 @@ pub async fn append_message(
     }
     if options.flagged {
         flags.push("\\Flagged");
+    }
+    if options.draft {
+        flags.push("\\Draft");
     }
     if options.mdn_sent {
         flags.push(MDN_SENT);

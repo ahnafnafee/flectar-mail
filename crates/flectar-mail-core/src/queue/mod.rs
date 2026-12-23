@@ -650,6 +650,8 @@ async fn execute_on_imap(
         "remove_label" => keyword_action(ctx, session, action, false).await,
         "read_receipt" => read_receipt_on_imap(ctx, config, session, action).await,
         "append_sent" => append_sent_action(ctx, config, session, action).await,
+        "save_draft" => save_draft_on_imap(ctx, config, session, action).await,
+        "remove_draft_copy" => remove_draft_copy(ctx, config, session, action).await,
         "remove_transferred" => remove_transferred(ctx, config, session, action).await,
         // Local-only kinds recorded for undo history.
         // Tabs are this device's alone.
@@ -1068,6 +1070,156 @@ async fn remove_transferred(
         }
     }
     crate::sync::finish_permanent_delete(ctx, Some(message_id)).await
+}
+
+/// File a draft in the account's Drafts mailbox, in place of the copy saved
+/// before, so other mail apps see it. The local row then names the new UID,
+/// which sync recognizes as this draft.
+async fn save_draft_on_imap(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    session: &mut Session,
+    action: &repo::actions::PendingAction,
+) -> Result<()> {
+    let Some(draft_id) = action.payload["draftId"].as_i64().or(action.message_id) else {
+        return Ok(());
+    };
+    let account_id = config.id;
+    let found = ctx
+        .db
+        .read(move |conn| {
+            let Some(row) = repo::messages::get_row(conn, draft_id)? else {
+                return Ok(None);
+            };
+            let is_draft: bool = conn.query_row(
+                "SELECT is_draft FROM messages WHERE id = ?1",
+                rusqlite::params![draft_id],
+                |r| r.get(0),
+            )?;
+            let drafts = repo::folders::by_role(conn, account_id, roles::DRAFTS)?;
+            Ok(drafts.filter(|drafts| is_draft && row.folder_id == Some(drafts.id)).map(|d| (row, d)))
+        })
+        .await?;
+    // Sent, discarded or moved out of Drafts since: nothing to file.
+    let Some((row, drafts)) = found else {
+        return Ok(());
+    };
+    if row.account_id != account_id {
+        return Err(CoreError::Other("draft filing account mismatch".into()));
+    }
+    let outgoing = build_outgoing(&ctx.db, &ctx.paths, account_id, draft_id).await?;
+    let selected = imap::select(session, &drafts.path).await?;
+    let same_mailbox = drafts.uidvalidity.is_some() && drafts.uidvalidity == selected.uid_validity;
+    let old_uid = row
+        .uid
+        .filter(|_| same_mailbox)
+        .and_then(|uid| u32::try_from(uid).ok())
+        .filter(|uid| *uid > 0);
+    let options = imap::AppendOptions {
+        seen: true,
+        draft: true,
+        ..Default::default()
+    };
+    let receipt = imap::append_message(session, &drafts.path, &outgoing.raw, options).await?;
+    let new_uid = match receipt {
+        Some(receipt) if Some(i64::from(receipt.uid_validity)) == selected.uid_validity => Some(receipt.uid),
+        // Without UIDPLUS, the copy is found by its Message-ID.
+        _ => {
+            imap::select(session, &drafts.path).await?;
+            imap::uid_search_header(session, "Message-ID", &outgoing.message_id)
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|uid| Some(*uid) != old_uid)
+                .max()
+        }
+    };
+    let new_uid_i64 = new_uid.map(i64::from);
+    let drafts_id = drafts.id;
+    let kept = ctx
+        .db
+        .write(move |conn| {
+            use rusqlite::OptionalExtension;
+            let tx = conn.transaction()?;
+            let still: Option<(bool, Option<i64>)> = tx
+                .query_row(
+                    "SELECT is_draft, folder_id FROM messages WHERE id = ?1",
+                    rusqlite::params![draft_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let kept = still == Some((true, Some(drafts_id)));
+            if kept {
+                if let Some(uid) = new_uid_i64 {
+                    // A sync that met the new copy first filed it as a message
+                    // of its own: it is this draft.
+                    let twins = {
+                        let mut statement = tx.prepare(
+                            "SELECT id FROM messages WHERE account_id = ?1 AND folder_id = ?2
+                               AND uid = ?3 AND id != ?4",
+                        )?;
+                        statement
+                            .query_map(rusqlite::params![account_id, drafts_id, uid, draft_id], |r| {
+                                r.get::<_, i64>(0)
+                            })?
+                            .collect::<rusqlite::Result<Vec<_>>>()?
+                    };
+                    for twin in twins {
+                        repo::messages::delete(&tx, twin)?;
+                    }
+                }
+                if new_uid_i64.is_some() {
+                    repo::messages::set_uid_and_folder(&tx, draft_id, drafts_id, new_uid_i64)?;
+                }
+            }
+            tx.commit()?;
+            Ok(kept)
+        })
+        .await?;
+    if !kept {
+        // Sent or discarded while it uploaded: the new copy goes again.
+        if let Some(uid) = new_uid {
+            imap::uid_delete_permanently(session, uid).await?;
+        }
+        return Ok(());
+    }
+    if let Some(old) = old_uid.filter(|old| new_uid.is_some_and(|new| new != *old))
+        && let Err(error) = imap::uid_delete_permanently(session, old).await
+    {
+        tracing::warn!(account_id, uid = old, %error, "previous draft copy stayed on the server");
+    }
+    Ok(())
+}
+
+/// Take a sent draft's copy out of the server's Drafts mailbox.
+async fn remove_draft_copy(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    session: &mut Session,
+    action: &repo::actions::PendingAction,
+) -> Result<()> {
+    let (Some(folder_id), Some(uid)) = (
+        action.payload["folderId"].as_i64(),
+        action.payload["uid"].as_u64().and_then(|uid| u32::try_from(uid).ok()),
+    ) else {
+        return Ok(());
+    };
+    let Some(folder) = ctx
+        .db
+        .read(move |conn| repo::folders::get(conn, folder_id))
+        .await?
+    else {
+        return Ok(());
+    };
+    if folder.account_id != config.id || folder.role.as_deref() != Some(roles::DRAFTS) {
+        return Ok(());
+    }
+    let selected = imap::select(session, &folder.path).await?;
+    let expected = action.payload["uidValidity"].as_i64();
+    if expected.is_some() && expected != selected.uid_validity {
+        return Ok(());
+    }
+    imap::uid_delete_permanently(session, uid).await
 }
 
 async fn append_sent_action(
@@ -1864,6 +2016,19 @@ async fn send_action(
                 | MailProtocol::OutlookGraph => false,
             };
 
+            // An IMAP draft filed in Drafts leaves it once it is sent.
+            let draft_copy = if current.mail_protocol == MailProtocol::Imap {
+                let drafts = repo::folders::by_role(&tx, account_id, roles::DRAFTS)?;
+                let row = repo::messages::get_row(&tx, draft_id)?;
+                match (drafts, row) {
+                    (Some(drafts), Some(row)) if row.folder_id == Some(drafts.id) => {
+                        row.uid.map(|uid| (drafts.id, uid, drafts.uidvalidity))
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            };
             tx.execute(
                 "UPDATE messages SET is_draft = 0, graph_draft_key = NULL, is_outgoing = 1, is_read = 1,
                         message_id = ?2, raw_path = ?3,
@@ -1921,7 +2086,21 @@ async fn send_action(
             // SMTP acceptance is the user-visible completion boundary. Remote
             // Sent filing is its own durable, retryable IMAP action and may
             // safely finish after the composer closes.
-            if should_append_sent {
+            if let Some((folder_id, uid, uid_validity)) = draft_copy {
+                repo::actions::enqueue(
+                    &tx,
+                    account_id,
+                    "remove_draft_copy",
+                    None,
+                    None,
+                    &serde_json::json!({
+                        "folderId": folder_id,
+                        "uid": uid,
+                        "uidValidity": uid_validity,
+                    }),
+                    None,
+                )?;
+            }            if should_append_sent {
                 repo::actions::enqueue(
                     &tx,
                     account_id,
