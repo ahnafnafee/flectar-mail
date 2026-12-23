@@ -453,12 +453,22 @@ rspolib = "0.1.2"
 slint-build = "1.19.1"
 winresource = "0.1"
 
+# Thin LTO over 16 codegen units runs in parallel; fat LTO with one unit spent
+# most of a release build optimizing the generated Slint UI on one thread.
 [profile.release]
 opt-level = 3
-lto = "fat"
-codegen-units = 1
+lto = "thin"
+codegen-units = 16
 panic = "unwind"
 strip = "symbols"
+
+# Build scripts and proc macros default to opt-level 0, so slint-build would
+# compile the ~3.8 MB of .slint sources unoptimized on every build and check.
+[profile.release.build-override]
+opt-level = 3
+
+[profile.dev.build-override]
+opt-level = 3
 
 # Debug info as Cargo's build performance guide recommends. Full DWARF for
 # this renderer and protocol dependency graph takes many GiB and makes every

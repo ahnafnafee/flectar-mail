@@ -2,10 +2,10 @@
 # one disposable build tree. Cargo resolves this relative path to <repo>/target.
 [build]
 target-dir = "target"
-# Compiling Slint's generated library and test harness together can exhaust
-# memory on a 16 GiB development host, including editor background checks.
-# Larger builders can opt into more parallelism with Cargo's -j option.
-jobs = 1
+# Slint's generated library (a ~120 MB app.rs, ~20 GiB in rustc) needs memory
+# headroom beside other jobs. 12 suits a 64 GiB host; a 16 GiB host should
+# pass -j 1 or set CARGO_BUILD_JOBS=1.
+jobs = 12
 
 # Bundled SQLite otherwise allocates 20 cache pages in one block on a
 # connection's first read. Releasing the cache frees the block, but the
@@ -23,7 +23,9 @@ LIBSQLITE3_FLAGS = "-DSQLITE_DEFAULT_PCACHE_INITSZ=0 -USQLITE_ENABLE_STAT4"
 
 # Slint's desktop guide recommends matching Linux's larger main-thread stack on
 # Windows. This prevents stack overflows in debug builds with deep UI trees.
+# rust-lld links much faster than link.exe and takes the same MSVC flags.
 [target.x86_64-pc-windows-msvc]
+linker = "rust-lld"
 rustflags = ["-C", "link-arg=/STACK:8000000"]
 
 [target.aarch64-pc-windows-msvc]
