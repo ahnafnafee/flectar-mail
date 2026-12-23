@@ -3931,6 +3931,7 @@ export component SettingsDialog inherits Rectangle {
 
                                 // The header, and the server's words about a failure.
                                 private property <length> collapsed-height: account.sync_error != "" ? sync-error.y + sync-error.height + 12px : account-header.height;
+                                private property <length> reauth-end: reauth-row.visible ? reauth-row.y + reauth-row.height : drop-target.tabs-end;
                                 private property <length> name-end: name-row.y + name-row.height - self.select-end;
                                 private property <length> history-end: history-row.y + history-row.height - self.select-end;
                                 private property <length> download-end: self.has-download ? download-row.y + download-row.height - self.select-end : self.history-end;
@@ -4162,9 +4163,32 @@ export component SettingsDialog inherits Rectangle {
                                             // a phone, 16px on a desktop; switch rows by 16px. Each
                                             // row is placed so its texts start at `content-x` and its
                                             // control ends 16px from the card's edge.
+                                            reauth-row := HorizontalLayout {
+                                                visible: account.status == "needs_reauth";
+                                                x: drop-target.content-x - (root.compact ? 8px : 16px);
+                                                y: drop-target.tabs-end + (root.compact ? 18px : 22px);
+                                                width: parent.width - self.x - 8px;
+                                                height: 44px;
+                                                spacing: 12px;
+                                                cross-axis-alignment: center;
+                                                Text {
+                                                    horizontal-stretch: 1;
+                                                    text: @tr("Sign-in required. Sign in again to keep getting mail.");
+                                                    color: root.body-text;
+                                                    font-size: TypeScale.body;
+                                                    wrap: word-wrap;
+                                                    vertical-alignment: center;
+                                                }
+                                                Button {
+                                                    text: @tr("Sign in again");
+                                                    primary: true;
+                                                    height: LayoutMetrics.medium-control-height;
+                                                    clicked => { root.edit-account(account); }
+                                                }
+                                            }
                                             name-row := SettingsTextRow {
                                                 x: drop-target.content-x - (root.compact ? 8px : 16px);
-                                                y: drop-target.tabs-end + (root.compact ? 18px : 22px) - drop-target.select-top;
+                                                y: drop-target.reauth-end + (root.compact ? 18px : 22px) - drop-target.select-top;
                                                 width: parent.width - self.x - 8px;
                                                 compact: root.compact;
                                                 compact-description-height: 51px;

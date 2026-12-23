@@ -805,6 +805,7 @@ pub(super) fn render_current(
     show_open_folder_refusal(app, &state.borrow());
     app.set_mail_spans_accounts(state.borrow().view_spans_accounts());
     app.set_trash_view(is_trash_scope(scope));
+    app.set_spam_view(is_spam_scope(scope));
     app.global::<SnoozeUi>().set_view(scope == Scope::Snoozed);
     app.set_mail_oldest_first(state.borrow().list_order == ListOrder::OldestFirst);
     app.set_selected_scope(scope.into());
@@ -2048,6 +2049,7 @@ pub(super) fn refresh_list_metadata(app: &AppWindow, state: &Rc<RefCell<InboxSta
     show_open_folder_refusal(app, &state.borrow());
     app.set_mail_spans_accounts(state.borrow().view_spans_accounts());
     app.set_trash_view(is_trash_scope(scope));
+    app.set_spam_view(is_spam_scope(scope));
     app.global::<SnoozeUi>().set_view(scope == Scope::Snoozed);
     app.set_mail_oldest_first(state.borrow().list_order == ListOrder::OldestFirst);
     app.set_selected_scope(scope.into());
@@ -2509,7 +2511,7 @@ pub(super) fn allows_automatic_remote_images(
             || !(message.body_pending || message.in_spam || is_spam_scope(scope)))
 }
 
-fn is_spam_scope(scope: Scope) -> bool {
+pub(super) fn is_spam_scope(scope: Scope) -> bool {
     matches!(
         scope,
         Scope::Unified(StandardMailbox::Spam)

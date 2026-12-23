@@ -16,6 +16,11 @@ impl MailMessage {
 
 impl InboxState {
     pub(super) fn allow_remote_images(&self, message: &MailMessage, once: bool) -> bool {
+        if self.remote_images_manual_only {
+            // Images load only when the reader's "Load images" button was
+            // pressed for this message; no global or sender rule applies.
+            return cfg!(feature = "remote-content") && once;
+        }
         cfg!(feature = "remote-content")
             && (self.remote_images_enabled
                 || once

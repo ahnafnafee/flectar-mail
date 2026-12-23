@@ -869,6 +869,7 @@ export component MailReadingPane inherits FocusScope {
     private property <bool> waiting-line: root.compact && root.waiting-text != "";
     private property <length> waiting-line-height: root.waiting-line ? 30px : 0px;
     in property <bool> trash_view: false;
+    in property <bool> spam_view: false;
     callback request_empty_trash();
     in property <string> selected_sender_verification: "";
     in property <bool> remote-images-blocked: false;
@@ -910,7 +911,7 @@ export component MailReadingPane inherits FocusScope {
         { id: "spam", title: @tr("Move to spam"), icon: Icons.alert, shortcut: Shortcuts.menu-text(Shortcuts.spam), group: 5, hidden: root.menu-draft || root.menu-local },
         { id: "block", title: BlockSender.blocked ? @tr("Unblock sender") : @tr("Block sender…"), icon: Icons.ban, group: 5, hidden: root.menu-draft || root.menu-local || !BlockSender.offered, disabled: !BlockSender.available },
         { id: "rule", title: @tr("Create rule…"), icon: Icons.list-filter-plus, group: 5, hidden: root.menu-draft || root.menu-local },
-        { id: root.trash_view ? "delete_permanently" : "trash", title: root.trash_view ? @tr("Delete permanently…") : @tr("Move to trash"), icon: Icons.trash, shortcut: Shortcuts.menu-text(Shortcuts.trash), group: 6, destructive: true },
+        { id: (root.trash_view || root.spam_view) ? "delete_permanently" : "trash", title: (root.trash_view || root.spam_view) ? @tr("Delete permanently…") : @tr("Move to trash"), icon: Icons.trash, shortcut: Shortcuts.menu-text(Shortcuts.trash), group: 6, destructive: true },
     ];
     // The reader toolbar drops actions that the More menu also offers when
     // integrated window controls or a narrow pane leave too little room.
@@ -1223,7 +1224,7 @@ export component MailReadingPane inherits FocusScope {
     for shortcut in Shortcuts.trash : KeyBinding {
         keys: shortcut.keys;
         enabled: root.message-keys && root.message-key(shortcut);
-        activated => { root.message_action(root.trash_view ? "delete_permanently" : "trash"); }
+        activated => { root.message_action((root.trash_view || root.spam_view) ? "delete_permanently" : "trash"); }
     }
     for shortcut in Shortcuts.move-to : KeyBinding {
         keys: shortcut.keys;
@@ -1795,8 +1796,8 @@ export component MailReadingPane inherits FocusScope {
                                 icon-color: root.secondary-text;
                                 idle-background: root.control-bg;
                                 hover-background: root.muted-control-bg;
-                                tooltip-text: root.trash_view ? @tr("Delete permanently") : @tr("Move to trash");
-                                clicked => { root.message_action(root.trash_view ? "delete_permanently" : "trash"); }
+                                tooltip-text: (root.trash_view || root.spam_view) ? @tr("Delete permanently") : @tr("Move to trash");
+                                clicked => { root.message_action((root.trash_view || root.spam_view) ? "delete_permanently" : "trash"); }
                             }
                             label-action := Rectangle {
                                 visible: !root.selected_is_draft;
@@ -3516,10 +3517,10 @@ export component MailReadingPane inherits FocusScope {
                     DetailEmptyState {
                         width: parent.width;
                         height: parent.height;
-                        icon: root.trash_view ? Icons.trash : Icons.mail-open;
+                        icon: (root.trash_view || root.spam_view) ? Icons.trash : Icons.mail-open;
                         title: @tr("No message selected");
                         description: @tr("Choose an email to read it here.");
-                        action-label: root.trash_view ? @tr("Empty Trash…") : "";
+                        action-label: (root.trash_view || root.spam_view) ? @tr("Empty Trash…") : "";
                         action-icon: Icons.trash;
                         action-destructive: true;
                         action => { root.request_empty_trash(); }

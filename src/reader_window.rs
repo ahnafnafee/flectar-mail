@@ -610,6 +610,9 @@ fn render(windows: &Windows, reader: &WindowReader) {
     reader
         .window
         .set_trash_view(crate::mail_view_model::is_trash_scope(reader.scope));
+    reader
+        .window
+        .set_spam_view(crate::mail_view_model::is_spam_scope(reader.scope));
     let reminder = host.reminder();
     reminder.set_open_remind_time(
         shown
