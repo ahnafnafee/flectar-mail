@@ -9,7 +9,7 @@ CREATE TABLE accounts_new (
   provider TEXT CHECK (provider IN ('generic', 'gmail', 'microsoft')),
   auth_kind TEXT CHECK (auth_kind IN ('password', 'oauth2')),
   mail_protocol TEXT NOT NULL
-    CHECK (mail_protocol IN ('gmail', 'imap', 'jmap', 'pop3', 'local', 'exchange')),
+    CHECK (mail_protocol IN ('gmail', 'imap', 'jmap', 'pop3', 'local', 'exchange', 'graph', 'outlookGraph')),
   username TEXT,
   jmap_url TEXT NOT NULL DEFAULT '',
   jmap_account_id TEXT,
@@ -34,7 +34,7 @@ CREATE TABLE accounts_new (
     CHECK (jmap_max_delayed_send >= 0),
   name TEXT CHECK (name IS NULL OR length(name) > 0),
   CHECK ((provider = 'gmail') = (mail_protocol = 'gmail')),
-  CHECK (provider <> 'microsoft' OR mail_protocol = 'imap'),
+  CHECK (provider <> 'microsoft' OR mail_protocol IN ('imap', 'graph', 'outlookGraph')),
   CHECK (mail_protocol NOT IN ('jmap', 'pop3', 'exchange') OR provider = 'generic'),
   CHECK ((mail_protocol = 'exchange') = (ews_url <> '')),
   CHECK ((mail_protocol = 'local') = (email IS NULL)),
