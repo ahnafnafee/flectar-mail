@@ -576,6 +576,7 @@ fn favorite_rows(
         &state.profile_avatar_images,
         &state.labels,
         &HashSet::new(),
+        state.exclude_spam_trash_from_account_unread,
     )
     .into_iter()
     .map(|mailbox| (mailbox.scope.clone(), mailbox))

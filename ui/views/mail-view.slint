@@ -23,6 +23,12 @@ export component MailView inherits FocusScope {
     in-out property <length> sidebar-width: LayoutMetrics.sidebar-width;
     callback sidebar-width-committed(length);
     private property <float> sidebar-visibility: root.mail_sidebar_collapsed ? 0 : 1;
+    private property <length> sidebar-minimum-width: 180px;
+    private property <length> list-pane-minimum-width: 300px;
+    private property <length> sidebar-maximum-width: max(root.sidebar-minimum-width,
+        min(480px, root.available-width - LayoutMetrics.divider-width
+            - (root.single-pane ? root.list-pane-minimum-width : root.list-pane-minimum-width + LayoutMetrics.detail-pane-min-width)));
+    private property <length> effective-sidebar-width: root.sidebar-width.clamp(root.sidebar-minimum-width, root.sidebar-maximum-width);
     private property <length> desktop-sidebar-width: root.sidebar-visibility * root.effective-sidebar-width;
     animate sidebar-visibility { duration: 220ms; easing: spring(0); enabled: MotionSettings.movement; }
     in property <string> layout-mode: "default";

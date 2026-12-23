@@ -70,6 +70,7 @@ mod gpu_start;
 mod han_fallback;
 mod import_controller;
 mod installed_fonts;
+mod interface_text;
 mod invitation;
 mod kept_messages;
 mod keyboard_keys;
@@ -198,6 +199,7 @@ mod tabs;
 #[cfg(test)]
 mod tall_surface_tests;
 mod text_links;
+mod text_size;
 mod theme;
 mod translation;
 mod tray;
@@ -895,6 +897,7 @@ struct InboxState {
     profile_avatar_pixel_sides: (u32, u32),
     profile_avatar_tx: UiSender<ProfileAvatarUpdate>,
     remote_images_enabled: bool,
+    remote_images_override_id: Option<i64>,
     /// Senders and domains whose authenticated messages load remote images
     /// automatically, without asking.
     remote_image_senders: flectar_mail_core::remote_images::RemoteImageRules,
@@ -1503,6 +1506,7 @@ impl InboxState {
             server_search: Default::default(),
             mail_work: None,
             collapsed_folder_ids: HashSet::new(),
+            mail_favorites: Vec::new(),
             collapsed_sidebar_sections: HashSet::from([
                 "categories".into(),
                 "global-labels".into(),
@@ -1568,6 +1572,7 @@ impl InboxState {
             profile_avatar_pixel_sides: (0, 0),
             profile_avatar_tx,
             remote_images_enabled,
+            remote_images_override_id: None,
             remote_image_senders: Default::default(),
             exclude_spam_trash_from_account_unread: false,
             mark_read: flectar_mail_core::models::MarkRead::Immediately,
@@ -8234,7 +8239,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     )
                 }
                 MailProtocol::Exchange => (0, 0, UiMessage::plain("Signing in to Exchange…")),
-                MailProtocol::Gmail | MailProtocol::Graph | MailProtocol::Local => {
+                MailProtocol::Gmail
+                | MailProtocol::Graph
+                | MailProtocol::OutlookGraph
+                | MailProtocol::Local => {
                     unsupported();
                     return;
                 }

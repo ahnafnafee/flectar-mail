@@ -177,6 +177,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
 
     // Account rows hold a name and an address; both keep their 12px design
     // and grow with the platform font.
+    private property <float> row-text-scale: root.tight-rows ? 0.88 : 1;
     private property <length> account-row-height: 7px * root.row-text-scale
         + max(20px * root.row-text-scale, account-name-probe.preferred-height)
         + max(15px * root.row-text-scale, account-detail-probe.preferred-height)

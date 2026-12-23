@@ -792,6 +792,15 @@ pub(super) fn remote_image_senders_changed() {
     }
 }
 
+/// The Spam preference changed while conversation windows were open.
+pub(super) fn refresh_remote_image_policy() {
+    if let Some(windows) = registry() {
+        for reader in all() {
+            render(&windows, &reader);
+        }
+    }
+}
+
 /// Remote images were allowed or blocked in Settings.
 pub(super) fn remote_images_changed(enabled: bool) {
     let Some(windows) = registry() else {

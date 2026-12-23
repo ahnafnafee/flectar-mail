@@ -473,6 +473,9 @@ export component MailListPane inherits FocusScope {
     in property <bool> preview-on-navigation: !root.compact;
     in property <bool> show-avatars: true;
     in property <bool> dense: false;
+    private property <length> bulk-button-size: root.bulk-toolbar-height - 8px;
+    private property <float> row-text-scale: root.tight-rows ? 0.88 : 1;
+    private property <length> dense-row-height: root.tight-rows ? max(36px, root.sender-line + 12px) : 44px;
     // Rows name each message's account only in a view that can hold more
     // than one account's mail.
     in property <bool> spans-accounts: true;
@@ -1869,9 +1872,6 @@ export component MailListPane inherits FocusScope {
                                                             ? max(0px, sender-indicators.x - 8px)
                                                         : (MailListMetrics.time-under-sender && !root.dense && !root.inline-detail) ? parent.width
                                                             : max(0px, sender-time.x - 22px);
-                                                    x: 0px;
-                                                    y: 0px;
-                                                    width: self.room;
                                                     height: root.dense ? root.dense-row-height : root.sender-line;
                                                     text: mail-data.sender;
                                                     color: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked

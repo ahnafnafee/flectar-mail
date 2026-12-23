@@ -4448,6 +4448,8 @@ pub struct Settings {
     pub link_password: bool,
     #[serde(default)]
     pub load_remote_images: bool,
+    #[serde(default)]
+    pub load_remote_images_in_spam: bool,
     /// Exceptions to blocking remote images, shared by all accounts.
     #[serde(default)]
     pub remote_image_senders: crate::remote_images::RemoteImageRules,
@@ -4967,6 +4969,7 @@ impl Default for Settings {
             link_expiry_days: default_link_expiry_days(),
             link_password: false,
             load_remote_images: false,
+            load_remote_images_in_spam: false,
             remote_image_senders: Default::default(),
             mark_read: MarkRead::Immediately,
             message_view: MessageView::Original,

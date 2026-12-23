@@ -273,6 +273,9 @@ windows-core = { version = "0.62", default-features = false, features = ["std"] 
 # A portable copy registers its toast identity; already in the build through
 # the `windows` crate's dependents.
 windows-registry = "0.6"
+# Embedded Microsoft WebView2 host for Outlook Graph OOB sign-in capture.
+# The `windows` crate does not ship WebView2 COM interfaces or WebView2Loader.
+webview2-com = "0.39.1"
 # Slint's winit backend, named here for the feature of it that the
 # Windows-style look turns on, in a build with `look-windows` alone. This is
 # `system_material`; keep it in step with the alias in build.rs. It must stay

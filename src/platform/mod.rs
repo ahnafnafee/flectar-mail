@@ -78,6 +78,8 @@ mod android_fonts;
 mod system_proxy;
 // Whether the connection is metered (#253).
 pub(crate) mod metered;
+/// Embedded WebView2 host for Outlook Graph OOB sign-in capture (Windows).
+pub(crate) mod webview2_oob;
 pub(crate) use system_proxy::install as install_system_proxy;
 
 /// Fonts a host without Fontconfig hands to the email (Blitz/Parley) renderer

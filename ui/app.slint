@@ -1353,6 +1353,7 @@ export component AppWindow inherits Window {
     // The interface text size (src/text_size.rs). At zero the window uses the
     // system's text size and follows it as it changes, which every rem size
     // and standard widget scales with.
+    out property <string> interface-font-family: InterfaceText.font-family;
     in-out property <length> interface-text-size: 0px;
     default-font-size: root.interface-text-size;
     // The text size that rem sizes resolve to, the system's at zero.

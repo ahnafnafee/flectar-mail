@@ -9,7 +9,8 @@ use super::*;
 use chrono::Utc;
 use flectar_mail_core::accounts::{backup as account_backup, mailbox_key};
 use flectar_mail_core::models::{
-    MailExport, PortableAccountConfig, Settings, normalized_workspace_list_pane_width,
+    MailExport, PortableAccountConfig, Settings, normalized_mail_sidebar_width,
+    normalized_workspace_list_pane_width,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
