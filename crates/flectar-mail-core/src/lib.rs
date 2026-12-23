@@ -627,7 +627,7 @@ pub(crate) fn validate_portable_account(config: &PortableAccountConfig) -> Resul
     let account_kind = (config.provider, config.auth_kind);
     let supported = match config.mail_protocol {
         MailProtocol::Gmail => account_kind == (Provider::Gmail, AuthKind::Oauth2),
-        MailProtocol::Graph => account_kind == (Provider::Microsoft, AuthKind::Oauth2),
+        MailProtocol::Graph | MailProtocol::OutlookGraph => account_kind == (Provider::Microsoft, AuthKind::Oauth2),
         MailProtocol::Imap => matches!(
             account_kind,
             (Provider::Generic, AuthKind::Password) | (Provider::Microsoft, AuthKind::Oauth2)
@@ -674,7 +674,7 @@ pub(crate) fn validate_portable_account(config: &PortableAccountConfig) -> Resul
     }
     let complete = match config.mail_protocol {
         // Provider presets own the server settings of OAuth accounts.
-        MailProtocol::Gmail | MailProtocol::Graph => true,
+        MailProtocol::Gmail | MailProtocol::Graph | MailProtocol::OutlookGraph => true,
         MailProtocol::Imap if config.provider == Provider::Microsoft => true,
         // An account without an SMTP server only receives mail (#252).
         MailProtocol::Imap | MailProtocol::Pop3 => {
@@ -738,7 +738,7 @@ fn restored_account(mut config: PortableAccountConfig) -> PortableAccountConfig 
 /// on this device.
 fn folder_path_delimiter(protocol: MailProtocol, folder: &repo::folders::Folder) -> String {
     match protocol {
-        MailProtocol::Jmap | MailProtocol::Exchange | MailProtocol::Graph => " / ".to_owned(),
+        MailProtocol::Jmap | MailProtocol::Exchange | MailProtocol::Graph | MailProtocol::OutlookGraph => " / ".to_owned(),
         MailProtocol::Gmail | MailProtocol::Imap => {
             folder.delimiter.clone().unwrap_or_else(|| "/".into())
         }
@@ -2638,7 +2638,8 @@ impl Core {
                     | MailProtocol::Imap
                     | MailProtocol::Jmap
                     | MailProtocol::Exchange
-                    | MailProtocol::Graph => {}
+                    | MailProtocol::Graph
+                    | MailProtocol::OutlookGraph => {}
                     MailProtocol::Pop3 => {
                         return Err(CoreError::Other(
                             "POP3 accounts keep sent mail on this device".into(),
@@ -3221,7 +3222,8 @@ impl Core {
                     | MailProtocol::Jmap
                     | MailProtocol::Local
                     | MailProtocol::Exchange
-                    | MailProtocol::Graph => {
+                    | MailProtocol::Graph
+                    | MailProtocol::OutlookGraph => {
                         return Err(CoreError::Other(
                             "only POP3 accounts remove downloaded mail from their server".into(),
                         ));
@@ -4363,6 +4365,7 @@ impl Core {
                         username: &email,
                         jmap_url: "",
                         jmap_account_id: None,
+                        ews_url: "",
                         incoming_host: servers.incoming_host,
                         incoming_port: servers.incoming_port,
                         smtp_host: servers.smtp_host,
@@ -6085,7 +6088,8 @@ impl Core {
             | MailProtocol::Imap
             | MailProtocol::Jmap
             | MailProtocol::Exchange
-            | MailProtocol::Graph => {
+            | MailProtocol::Graph
+            | MailProtocol::OutlookGraph => {
                 return Err(CoreError::Other(
                     "only POP3 accounts and mail kept on this device are here alone".into(),
                 ));
@@ -10055,7 +10059,7 @@ impl Core {
                     MailProtocol::Imap
                     | MailProtocol::Pop3
                     | MailProtocol::Local
-                    | MailProtocol::Exchange | MailProtocol::Graph => false,
+                    | MailProtocol::Exchange | MailProtocol::Graph | MailProtocol::OutlookGraph => false,
                 };
                 let sync_remote_account = if !security.enabled() && uploads_drafts {
                     tx.execute(
@@ -10436,7 +10440,8 @@ impl Core {
                     | MailProtocol::Pop3
                     | MailProtocol::Local
                     | MailProtocol::Exchange
-                    | MailProtocol::Graph => {
+                    | MailProtocol::Graph
+                    | MailProtocol::OutlookGraph => {
                         // Purely local drafts have no remote copy to preserve.
                         staged_paths = repo::messages::take_draft_attachment_paths(conn, draft_id)?;
                         repo::messages::delete(conn, draft_id)?;
@@ -10772,7 +10777,8 @@ impl Core {
             | MailProtocol::Jmap
             | MailProtocol::Local
             | MailProtocol::Exchange
-            | MailProtocol::Graph => {
+            | MailProtocol::Graph
+            | MailProtocol::OutlookGraph => {
                 return Err(error);
             }
         }

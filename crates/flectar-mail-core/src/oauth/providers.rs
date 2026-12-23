@@ -107,7 +107,6 @@ pub const MICROSOFT: OAuthProviderConfig = OAuthProviderConfig {
     client_secret_env: "",
 };
 
-pub(crate) const MS_MAIL_SEND_SCOPE: &str = "https://graph.microsoft.com/Mail.Send";
 pub(crate) const MS_MAIL_WRITE_SCOPE: &str = "https://graph.microsoft.com/Mail.ReadWrite";
 
 /// A separate mail audience for Graph. Never request Exchange protocol

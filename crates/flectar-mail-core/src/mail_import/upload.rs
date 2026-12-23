@@ -126,7 +126,7 @@ impl crate::Core {
                 uploader: Box::new(sync::gmail::Uploader::new(self.sync_ctx(), config.clone())?),
                 insert: false,
             },
-            MailProtocol::Graph => {
+            MailProtocol::Graph | MailProtocol::OutlookGraph => {
                 return Err(CoreError::Other(
                     "Importing existing messages into a Microsoft Graph mailbox isn't supported."
                         .into(),
@@ -312,7 +312,7 @@ impl crate::Core {
                         )?),
                         insert: true,
                     },
-                    MailProtocol::Graph => {
+                    MailProtocol::Graph | MailProtocol::OutlookGraph => {
                         return Err(CoreError::Other(
                             "Importing existing messages into a Microsoft Graph mailbox isn't supported.".into(),
                         ));

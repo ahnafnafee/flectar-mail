@@ -185,7 +185,7 @@ async fn request_json(
 /// other calendar servers, so calendar sync and its queued changes wait for
 /// the network instead of failing.
 /// URLs may contain delta tokens or pre-authorized upload credentials.
-fn send_error(error: reqwest::Error) -> CoreError {
+pub(crate) fn send_error(error: reqwest::Error) -> CoreError {
     if error.is_connect() || error.is_timeout() {
         CoreError::Offline
     } else {

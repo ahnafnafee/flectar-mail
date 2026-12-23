@@ -341,7 +341,8 @@ pub fn own_folder_ids(protocol: MailProtocol, folders: &[&FolderInfo]) -> HashSe
         | MailProtocol::Pop3
         | MailProtocol::Local
         | MailProtocol::Exchange
-        | MailProtocol::Graph => folders
+        | MailProtocol::Graph
+        | MailProtocol::OutlookGraph => folders
             .iter()
             .filter(|folder| folder.selectable)
             .map(|folder| folder.id)

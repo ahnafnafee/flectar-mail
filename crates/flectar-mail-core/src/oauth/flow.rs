@@ -29,6 +29,20 @@ pub struct OAuthOutcome {
     pub client_secret: Option<String>,
 }
 
+#[derive(Clone, Debug)]
+pub struct PendingOobAuth {
+    pub provider: Provider,
+    pub auth_url: String,
+    pub redirect_uri: String,
+    pub code_verifier: String,
+    pub nonce: String,
+    pub state: String,
+    pub scopes: Vec<String>,
+    pub client_id: String,
+    pub client_secret: Option<String>,
+}
+
+
 pub(crate) fn random_string(len: usize) -> String {
     use rand::Rng;
     let mut rng = rand::rng();
@@ -294,6 +308,243 @@ pub(crate) async fn authorize_mail(
         client_id,
         client_secret,
     })
+}
+
+pub async fn authorize_with_registration_oob(
+    provider: Provider,
+    client_id: &str,
+    client_secret: Option<&str>,
+    extra_scopes: &[&str],
+    login_hint: Option<&str>,
+    open_url: impl FnOnce(String) -> std::result::Result<(), String> + Send,
+) -> Result<PendingOobAuth> {
+    let cfg = providers::for_provider(provider)
+        .ok_or_else(|| CoreError::Auth("provider does not use oauth".into()))?;
+    let client_id = client_id.trim();
+    if client_id.is_empty() {
+        return Err(CoreError::Auth("OAuth client ID is required".into()));
+    }
+    let client_secret = client_secret
+        .map(str::trim)
+        .filter(|secret| !secret.is_empty())
+        .map(str::to_owned);
+
+    // Microsoft Entra v2.0 forbids combining a `/.default` scope for one
+    // resource (e.g. `https://graph.microsoft.com/.default`) with explicit
+    // scopes for another resource (`outlook.office.com`). Keep OIDC + offline
+    // scopes alongside `extra_scopes` in that case.
+    let use_microsoft_default_resource = provider == Provider::Microsoft
+        && extra_scopes
+            .iter()
+            .any(|scope| scope.ends_with("/.default"));
+    let base_scopes: &[&str] = if use_microsoft_default_resource {
+        &["offline_access", "openid", "profile", "email"]
+    } else {
+        cfg.scopes
+    };
+    let mut scopes: Vec<String> = base_scopes.iter().map(|s| (*s).to_owned()).collect();
+    for extra in extra_scopes {
+        if !scopes.iter().any(|existing| existing == extra) {
+            scopes.push((*extra).to_owned());
+        }
+    }
+
+    let verifier = random_string(64);
+    let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .encode(sha2::Sha256::digest(verifier.as_bytes()));
+    let state = random_string(32);
+    let nonce = random_string(32);
+    let redirect_uri = OAUTH_OOB_REDIRECT_URI.to_owned();
+    let scope_param = scopes.join(" ");
+
+    let mut auth_url = format!(
+        "{}?response_type=code&client_id={}&redirect_uri={}&scope={}&state={}&nonce={}&code_challenge={}&code_challenge_method=S256",
+        cfg.auth_url,
+        urlencode(client_id),
+        urlencode(&redirect_uri),
+        urlencode(&scope_param),
+        urlencode(&state),
+        urlencode(&nonce),
+        urlencode(&challenge),
+    );
+    if provider == Provider::Gmail {
+        auth_url.push_str("&access_type=offline&prompt=consent&include_granted_scopes=true");
+    }
+    if let Some(hint) = login_hint {
+        auth_url.push_str(&format!("&login_hint={}", urlencode(hint)));
+    } else if provider == Provider::Microsoft {
+        auth_url.push_str("&prompt=select_account");
+    }
+
+    tracing::info!(
+        ?provider,
+        %redirect_uri,
+        scopes = %scope_param,
+        "oauth: opening browser for oob sign-in"
+    );
+    open_url(auth_url.clone())
+        .map_err(|error| CoreError::Auth(format!("could not open sign-in browser: {error}")))?;
+
+    Ok(PendingOobAuth {
+        provider,
+        auth_url,
+        redirect_uri,
+        code_verifier: verifier,
+        nonce,
+        state,
+        scopes,
+        client_id: client_id.to_owned(),
+        client_secret,
+    })
+}
+
+/// Complete an out-of-band PKCE authorization round started by
+/// [`authorize_with_registration_oob`] by exchanging the pasted authorization
+/// code and verifying the returned `id_token` against the same explicit client
+/// ID and nonce.
+pub async fn finish_oob_code(pending: PendingOobAuth, code: &str) -> Result<OAuthOutcome> {
+    finish_oob_code_with_exchange(pending, code, exchange_code).await
+}
+
+fn extract_oob_code(raw: &str, expected_state: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(CoreError::Auth(
+            "paste the authorization code from the browser".into(),
+        ));
+    }
+    if let Ok(url) = url::Url::parse(trimmed) {
+        let mut code = None;
+        let mut state = None;
+        let mut error = None;
+        let mut error_description = None;
+        for (key, value) in url.query_pairs() {
+            match key.as_ref() {
+                "code" => code = Some(value.into_owned()),
+                "state" => state = Some(value.into_owned()),
+                "error" => error = Some(value.into_owned()),
+                "error_description" => error_description = Some(value.into_owned()),
+                _ => {}
+            }
+        }
+        if let Some(err) = error {
+            let detail = error_description.unwrap_or(err);
+            return Err(CoreError::Auth(format!("sign-in failed: {detail}")));
+        }
+        if let Some(returned_state) = state
+            && returned_state != expected_state
+        {
+            return Err(CoreError::Auth("oauth state mismatch".into()));
+        }
+        if let Some(extracted) = code
+            && !extracted.trim().is_empty()
+        {
+            return Ok(extracted.trim().to_owned());
+        }
+        return Err(CoreError::Auth(
+            "the pasted address did not contain an authorization code".into(),
+        ));
+    }
+    if trimmed.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
+        return Err(CoreError::Auth(
+            "authorization code contains invalid characters".into(),
+        ));
+    }
+    Ok(trimmed.to_owned())
+}
+
+async fn finish_oob_code_with_exchange<F>(
+    pending: PendingOobAuth,
+    code: &str,
+    exchange: impl FnOnce(&'static str, Vec<(String, String)>) -> F,
+) -> Result<OAuthOutcome>
+where
+    F: Future<Output = Result<String>>,
+{
+    let cfg = providers::for_provider(pending.provider)
+        .ok_or_else(|| CoreError::Auth("provider does not use oauth".into()))?;
+    let auth_code = extract_oob_code(code, &pending.state)?;
+
+    let mut form = vec![
+        ("grant_type".to_string(), "authorization_code".to_string()),
+        ("code".to_string(), auth_code),
+        ("redirect_uri".to_string(), pending.redirect_uri),
+        ("client_id".to_string(), pending.client_id.clone()),
+        ("code_verifier".to_string(), pending.code_verifier),
+    ];
+    if let Some(cs) = pending.client_secret.as_ref() {
+        form.push(("client_secret".to_string(), cs.clone()));
+    }
+    if pending.provider == Provider::Microsoft && !pending.scopes.is_empty() {
+        form.push(("scope".to_string(), pending.scopes.join(" ")));
+    }
+
+    let body = exchange(cfg.token_url, form).await.inspect_err(|e| {
+        tracing::warn!(provider = ?pending.provider, error = %e, "oauth: oob token endpoint unreachable")
+    })?;
+    let tok: ExchangeResponse = serde_json::from_str(&body).map_err(|_| {
+        let detail = crate::http_body::single_line_excerpt(&body, 512);
+        tracing::warn!(provider = ?pending.provider, response = %detail, "oauth: oob token exchange rejected");
+        CoreError::Auth(format!("token exchange failed: {detail}"))
+    })?;
+    super::tokens::validate_token_fields(
+        &tok.access_token,
+        tok.expires_in,
+        tok.refresh_token.as_deref(),
+    )?;
+    tracing::info!(
+        provider = ?pending.provider,
+        has_refresh_token = tok.refresh_token.is_some(),
+        expires_in = ?tok.expires_in,
+        "oauth: oob token exchange succeeded"
+    );
+
+    let id_token = tok.id_token.as_deref().ok_or_else(|| {
+        CoreError::Auth(format!(
+            "{} did not return an identity token",
+            pending.provider.as_str()
+        ))
+    })?;
+    let verified =
+        super::id_token::verify(pending.provider, id_token, &pending.client_id, &pending.nonce)
+            .await?;
+    let microsoft_tenant = verified.tenant;
+    let identity = OAuthIdentity {
+        email: verified.email,
+        display_name: verified.display_name,
+        avatar_url: verified
+            .avatar_url
+            .and_then(|url| valid_google_avatar_url(&url)),
+    };
+
+    if tok.refresh_token.is_none() {
+        let message = match pending.provider {
+            Provider::Gmail => {
+                "Google did not return an offline refresh token; revoke Flectar Mail access and reconnect"
+            }
+            Provider::Microsoft => {
+                "Microsoft did not return an offline refresh token; reconnect and grant access"
+            }
+            Provider::Generic => unreachable!(),
+        };
+        return Err(CoreError::Auth(message.into()));
+    }
+
+    Ok(OAuthOutcome {
+        email: identity.email,
+        display_name: identity.display_name,
+        avatar_url: identity.avatar_url,
+        microsoft_tenant,
+        access_token: tok.access_token,
+        expires_in: tok.expires_in,
+        refresh_token: tok.refresh_token,
+        client_id: pending.client_id,
+        client_secret: pending.client_secret,
+    })
+}
+
+async fn exchange_code(token_url: &str, form: Vec<(String, String)>) -> Result<String> {
+    post_form(Owner::App, token_url, &form).await
 }
 
 fn parse_exchange_response(body: &str) -> Result<ExchangeResponse> {

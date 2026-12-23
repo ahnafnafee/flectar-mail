@@ -627,7 +627,8 @@ impl crate::Core {
             | MailProtocol::Jmap
             | MailProtocol::Gmail
             | MailProtocol::Exchange
-            | MailProtocol::Graph => {
+            | MailProtocol::Graph
+            | MailProtocol::OutlookGraph => {
                 match self
                     .upload_to_folder(
                         &mut run.uploads,

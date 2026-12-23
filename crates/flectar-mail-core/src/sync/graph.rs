@@ -4,7 +4,7 @@
 use super::{
     engine::{
         PauseEnd, PriorityFetchCmd, SERVER_SEARCH_PAGES, ServerHits, SyncCmd, SyncCtx, caught_up,
-        check_interval, emit_sync_status, note_limit, set_state, set_state_error, set_throttled,
+        check_interval, note_limit, set_state, set_state_error, set_throttled,
         wait_for_turn, wait_out_pause,
     },
     ingest::{self, Delivery, Importer},
@@ -62,6 +62,10 @@ const WELL_KNOWN: [(&str, &str, &str); 6] = [
     ("junkemail", roles::SPAM, "Junk Email"),
     ("archive", roles::ARCHIVE, "Archive"),
 ];
+
+async fn emit_sync_status(ctx: &SyncCtx, account_id: i64) {
+    set_state(ctx, account_id, "idle").await
+}
 
 pub(crate) fn unsupported(operation: &str) -> CoreError {
     CoreError::Other(format!(

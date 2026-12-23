@@ -2109,6 +2109,7 @@ pub async fn status_for_account(db: &Db, account_id: i64) -> Result<SyncStatus> 
             | MailProtocol::Pop3
             | MailProtocol::Exchange
             | MailProtocol::Graph
+            | MailProtocol::OutlookGraph
             | MailProtocol::Local => repo::messages::ContentProgress {
                 done: 0,
                 total: 0,

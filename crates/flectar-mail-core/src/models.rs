@@ -108,7 +108,7 @@ impl MailProtocol {
     pub const fn has_multi_mailbox_messages(self) -> bool {
         match self {
             Self::Gmail | Self::Jmap => true,
-            Self::Imap | Self::Pop3 | Self::Local | Self::Exchange | Self::Graph => false,
+            Self::Imap | Self::Pop3 | Self::Local | Self::Exchange | Self::Graph | Self::OutlookGraph => false,
         }
     }
 }
@@ -1419,7 +1419,8 @@ impl AccountConfig {
             MailProtocol::Gmail
             | MailProtocol::Jmap
             | MailProtocol::Exchange
-            | MailProtocol::Graph => true,
+            | MailProtocol::Graph
+            | MailProtocol::OutlookGraph => true,
             MailProtocol::Local => false,
         }
     }

@@ -1860,7 +1860,8 @@ async fn send_action(
                 MailProtocol::Gmail
                 | MailProtocol::Jmap
                 | MailProtocol::Exchange
-                | MailProtocol::Graph => false,
+                | MailProtocol::Graph
+                | MailProtocol::OutlookGraph => false,
             };
 
             tx.execute(

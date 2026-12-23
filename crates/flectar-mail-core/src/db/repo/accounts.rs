@@ -280,7 +280,8 @@ pub fn insert_with_sync_state(
         | MailProtocol::Imap
         | MailProtocol::Pop3
         | MailProtocol::Exchange
-        | MailProtocol::Graph => true,
+        | MailProtocol::Graph
+        | MailProtocol::OutlookGraph => true,
         MailProtocol::Jmap => false,
         MailProtocol::Local => {
             return Err(crate::error::CoreError::Other(
@@ -334,7 +335,8 @@ pub fn insert_with_sync_state(
         | MailProtocol::Imap
         | MailProtocol::Jmap
         | MailProtocol::Exchange
-        | MailProtocol::Graph => {}
+        | MailProtocol::Graph
+        | MailProtocol::OutlookGraph => {}
         MailProtocol::Local => unreachable!("refused above"),
     }
     Ok(account_id)
