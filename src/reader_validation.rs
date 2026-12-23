@@ -1419,6 +1419,24 @@ fn messages_growing_as_images_load_paint_with_the_software_renderer() {
 }
 
 #[test]
+fn inbox_remote_images_load_when_the_global_switch_is_on() {
+    let mut message = blocks_message();
+    message.in_spam = false;
+    message.html_part = true;
+    message.html = Some(r#"<img src="https://media.example.invalid/pixel.png">"#.into());
+    let view = SoftwareReader::new(vec![message]);
+    let ui = view.app.global::<ReaderUi>();
+
+    view.state.borrow_mut().remote_images_enabled = true;
+    view.render();
+    assert!(!ui.get_remote_images_blocked());
+
+    view.state.borrow_mut().remote_images_enabled = false;
+    view.render();
+    assert!(ui.get_remote_images_blocked());
+}
+
+#[test]
 fn spam_remote_images_follow_the_reader_preference() {
     let mut spam = blocks_message();
     spam.in_spam = true;
