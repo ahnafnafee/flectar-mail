@@ -2679,13 +2679,27 @@ impl CoreMailSource {
     }
 
     pub async fn set_theme_preset(&self, preset: &str) -> Result<(), String> {
-        let preset = match preset {
-            "teal" | "green" | "purple" | "custom" => preset,
-            _ => "default",
-        }
-        .to_owned();
+        let preset = flectar_mail_core::models::normalize_theme_preset(preset).to_owned();
         self.update_settings(move |settings| settings.theme_preset = preset)
             .await
+    }
+
+    /// The contrast, accent and surface tint laid over every palette.
+    pub async fn set_theme_adjustments(
+        &self,
+        contrast: &str,
+        accent: String,
+        tint: &str,
+    ) -> Result<(), String> {
+        use flectar_mail_core::models::{normalize_theme_contrast, normalize_theme_tint};
+        let contrast = normalize_theme_contrast(contrast).to_owned();
+        let tint = normalize_theme_tint(tint).to_owned();
+        self.update_settings(move |settings| {
+            settings.theme_contrast = contrast;
+            settings.theme_accent = accent;
+            settings.theme_surface_tint = tint;
+        })
+        .await
     }
 
     /// Stores the directory desktop save dialogs open in. The path is not

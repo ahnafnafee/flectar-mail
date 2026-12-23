@@ -782,7 +782,8 @@ export component SettingsDialog inherits Rectangle {
     private property <string> profile-editor-error: "";
     callback save_theme(string);
     callback save_theme_preset(string);
-    callback save_custom_theme(color, color, color, color, color, color, color, color, color, color) -> bool;
+    callback save_custom_theme() -> bool;
+    callback save_theme_adjustments();
     callback save_avatar_visibility(bool);
     callback save_show_tabs(bool);
     callback save_spelling_enabled(bool);
@@ -2144,31 +2145,8 @@ export component SettingsDialog inherits Rectangle {
                                     theme-mode <=> root.theme_mode;
                                     save-theme-mode(mode) => { root.save_theme(mode); }
                                     save-preset(preset) => { root.save_theme_preset(preset); }
-                                    save-custom-theme(
-                                        light-primary,
-                                        light-page,
-                                        light-surface,
-                                        light-text,
-                                        light-border,
-                                        dark-primary,
-                                        dark-page,
-                                        dark-surface,
-                                        dark-text,
-                                        dark-border,
-                                    ) => {
-                                        return root.save_custom_theme(
-                                            light-primary,
-                                            light-page,
-                                            light-surface,
-                                            light-text,
-                                            light-border,
-                                            dark-primary,
-                                            dark-page,
-                                            dark-surface,
-                                            dark-text,
-                                            dark-border,
-                                        );
-                                    }
+                                    save-custom-theme() => { return root.save_custom_theme(); }
+                                    save-adjustments() => { root.save_theme_adjustments(); }
                                 }
 
                                 if AppIcon.available && root.general-card-shown(2) : AppIconPicker { compact: root.compact; }

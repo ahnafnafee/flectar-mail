@@ -39,12 +39,27 @@ fn stored_color(value: &str, fallback: &str) -> Color {
         .unwrap_or_default()
 }
 
+/// An optional color: transparent, which the UI derives, unless one is saved.
+fn optional_color(value: &str) -> Color {
+    parse_hex_color(value).unwrap_or(Color::from_argb_u8(0, 0, 0, 0))
+}
+
+fn optional_hex(color: Color) -> String {
+    if color.alpha() == 0 {
+        String::new()
+    } else {
+        color_to_hex(color)
+    }
+}
+
 /// The light and dark colors as they appear on screen. Each mode holds
-/// the primary, page background, surface, text and border, in that order.
+/// the primary, page background, surface, text and border, then the
+/// optional accent, sidebar, secondary text and danger, transparent while
+/// derived.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct CustomPalette {
-    pub(crate) light: [Color; 5],
-    pub(crate) dark: [Color; 5],
+    pub(crate) light: [Color; 9],
+    pub(crate) dark: [Color; 9],
 }
 
 impl CustomPalette {
@@ -56,6 +71,10 @@ impl CustomPalette {
                 stored_color(&custom.light_surface, "#FFFFFF"),
                 stored_color(&custom.light_text, "#202120"),
                 stored_color(&custom.light_border, "#D9D9D6"),
+                optional_color(&custom.light_accent),
+                optional_color(&custom.light_sidebar),
+                optional_color(&custom.light_muted),
+                optional_color(&custom.light_danger),
             ],
             dark: [
                 stored_color(&custom.dark_primary, "#0969DA"),
@@ -63,6 +82,10 @@ impl CustomPalette {
                 stored_color(&custom.dark_surface, "#18191A"),
                 stored_color(&custom.dark_text, "#F3F3F2"),
                 stored_color(&custom.dark_border, "#3A3B3C"),
+                optional_color(&custom.dark_accent),
+                optional_color(&custom.dark_sidebar),
+                optional_color(&custom.dark_muted),
+                optional_color(&custom.dark_danger),
             ],
         }
     }
@@ -75,6 +98,10 @@ impl CustomPalette {
                 draft.get_light_surface(),
                 draft.get_light_text(),
                 draft.get_light_border(),
+                draft.get_light_accent(),
+                draft.get_light_sidebar(),
+                draft.get_light_muted(),
+                draft.get_light_danger(),
             ],
             dark: [
                 draft.get_dark_primary(),
@@ -82,11 +109,14 @@ impl CustomPalette {
                 draft.get_dark_surface(),
                 draft.get_dark_text(),
                 draft.get_dark_border(),
+                draft.get_dark_accent(),
+                draft.get_dark_sidebar(),
+                draft.get_dark_muted(),
+                draft.get_dark_danger(),
             ],
         }
     }
 
-    #[cfg(desktop)]
     pub(crate) fn shown(theme: &AppTheme<'_>) -> Self {
         Self {
             light: [
@@ -95,6 +125,10 @@ impl CustomPalette {
                 theme.get_custom_light_surface(),
                 theme.get_custom_light_text(),
                 theme.get_custom_light_border(),
+                theme.get_custom_light_accent(),
+                theme.get_custom_light_sidebar(),
+                theme.get_custom_light_muted(),
+                theme.get_custom_light_danger(),
             ],
             dark: [
                 theme.get_custom_dark_primary(),
@@ -102,24 +136,115 @@ impl CustomPalette {
                 theme.get_custom_dark_surface(),
                 theme.get_custom_dark_text(),
                 theme.get_custom_dark_border(),
+                theme.get_custom_dark_accent(),
+                theme.get_custom_dark_sidebar(),
+                theme.get_custom_dark_muted(),
+                theme.get_custom_dark_danger(),
             ],
         }
     }
 
     pub(crate) fn apply(self, theme: &AppTheme<'_>) {
-        let [primary, page, surface, text, border] = self.light;
+        let [primary, page, surface, text, border, accent, sidebar, muted, danger] = self.light;
         theme.set_custom_light_primary(primary);
         theme.set_custom_light_page_bg(page);
         theme.set_custom_light_surface(surface);
         theme.set_custom_light_text(text);
         theme.set_custom_light_border(border);
-        let [primary, page, surface, text, border] = self.dark;
+        theme.set_custom_light_accent(accent);
+        theme.set_custom_light_sidebar(sidebar);
+        theme.set_custom_light_muted(muted);
+        theme.set_custom_light_danger(danger);
+        let [primary, page, surface, text, border, accent, sidebar, muted, danger] = self.dark;
         theme.set_custom_dark_primary(primary);
         theme.set_custom_dark_page_bg(page);
         theme.set_custom_dark_surface(surface);
         theme.set_custom_dark_text(text);
         theme.set_custom_dark_border(border);
+        theme.set_custom_dark_accent(accent);
+        theme.set_custom_dark_sidebar(sidebar);
+        theme.set_custom_dark_muted(muted);
+        theme.set_custom_dark_danger(danger);
     }
+
+    /// The palette as Settings stores it.
+    pub(crate) fn to_custom_theme(self) -> CustomTheme {
+        let [p, pg, s, t, b, a, sb, m, d] = self.light;
+        let [dp, dpg, ds, dt, db, da, dsb, dm, dd] = self.dark;
+        CustomTheme {
+            light_primary: color_to_hex(p),
+            light_page_background: color_to_hex(pg),
+            light_surface: color_to_hex(s),
+            light_text: color_to_hex(t),
+            light_border: color_to_hex(b),
+            light_accent: optional_hex(a),
+            light_sidebar: optional_hex(sb),
+            light_muted: optional_hex(m),
+            light_danger: optional_hex(d),
+            dark_primary: color_to_hex(dp),
+            dark_page_background: color_to_hex(dpg),
+            dark_surface: color_to_hex(ds),
+            dark_text: color_to_hex(dt),
+            dark_border: color_to_hex(db),
+            dark_accent: optional_hex(da),
+            dark_sidebar: optional_hex(dsb),
+            dark_muted: optional_hex(dm),
+            dark_danger: optional_hex(dd),
+        }
+    }
+}
+
+/// The contrast, accent and surface tint laid over every palette.
+#[derive(Clone, PartialEq)]
+pub(crate) struct ThemeAdjustments {
+    pub(crate) contrast: String,
+    pub(crate) accent: Color,
+    pub(crate) tint: String,
+}
+
+impl ThemeAdjustments {
+    pub(crate) fn saved(settings: &flectar_mail_core::models::Settings) -> Self {
+        use flectar_mail_core::models::{normalize_theme_contrast, normalize_theme_tint};
+        Self {
+            contrast: normalize_theme_contrast(&settings.theme_contrast).to_owned(),
+            accent: optional_color(&settings.theme_accent),
+            tint: normalize_theme_tint(&settings.theme_surface_tint).to_owned(),
+        }
+    }
+
+    pub(crate) fn shown(theme: &AppTheme<'_>) -> Self {
+        Self {
+            contrast: theme.get_contrast().into(),
+            accent: theme.get_accent_override(),
+            tint: theme.get_surface_tint().into(),
+        }
+    }
+
+    pub(crate) fn apply(&self, theme: &AppTheme<'_>) {
+        theme.set_contrast(self.contrast.as_str().into());
+        theme.set_accent_override(self.accent);
+        theme.set_surface_tint(self.tint.as_str().into());
+    }
+
+    /// The accent as Settings stores it: empty for the palette's own.
+    pub(crate) fn accent_hex(&self) -> String {
+        optional_hex(self.accent)
+    }
+}
+
+/// The system's accent color, the seed of the Material You palette.
+#[cfg(target_os = "windows")]
+pub(crate) fn system_accent() -> Option<Color> {
+    use windows::UI::ViewManagement::{UIColorType, UISettings};
+    let color = UISettings::new()
+        .and_then(|settings| settings.GetColorValue(UIColorType::Accent))
+        .ok()?;
+    Some(Color::from_rgb_u8(color.R, color.G, color.B))
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn system_accent() -> Option<Color> {
+    None
 }
 
 /// Give a window of its own the main window's look: its theme, colors and
@@ -138,7 +263,9 @@ where
     let from = app.global::<AppTheme>();
     let to = AppTheme::get(window);
     to.set_preset(from.get_preset());
+    to.set_system_accent(from.get_system_accent());
     CustomPalette::shown(&from).apply(&to);
+    ThemeAdjustments::shown(&from).apply(&to);
     AppIcon::get(window).set_variant(app.global::<AppIcon>().get_variant());
     LayoutMetrics::get(window).set_corners(app.global::<LayoutMetrics>().get_corners());
     let (from, to) = (app.global::<MotionSettings>(), MotionSettings::get(window));
@@ -146,7 +273,6 @@ where
     to.set_preference(from.get_preference());
     to.set_system_reduced(from.get_system_reduced());
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

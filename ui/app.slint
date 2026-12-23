@@ -1271,6 +1271,18 @@ struct Appearance {
     dark_surface: color,
     dark_text: color,
     dark_border: color,
+    light_accent: color,
+    light_sidebar: color,
+    light_muted: color,
+    light_danger: color,
+    dark_accent: color,
+    dark_sidebar: color,
+    dark_muted: color,
+    dark_danger: color,
+    contrast: string,
+    accent: color,
+    tint: string,
+    seed: color,
 }
 
 // A message moved into its own window on the desktop. Each window has its
@@ -1430,7 +1442,8 @@ export component AppWindow inherits Window {
     callback open_message_in_browser();
     callback save_theme(string);
     callback save_theme_preset(string);
-    callback save_custom_theme(color, color, color, color, color, color, color, color, color, color) -> bool;
+    callback save_custom_theme() -> bool;
+    callback save_theme_adjustments();
     callback save_avatar_visibility(bool);
     callback save_show_tabs(bool);
     callback save_spelling_enabled(bool);
@@ -2506,6 +2519,11 @@ export component AppWindow inherits Window {
         light_border: AppTheme.custom-light-border, dark_primary: AppTheme.custom-dark-primary,
         dark_page: AppTheme.custom-dark-page-bg, dark_surface: AppTheme.custom-dark-surface,
         dark_text: AppTheme.custom-dark-text, dark_border: AppTheme.custom-dark-border,
+        light_accent: AppTheme.custom-light-accent, light_sidebar: AppTheme.custom-light-sidebar,
+        light_muted: AppTheme.custom-light-muted, light_danger: AppTheme.custom-light-danger,
+        dark_accent: AppTheme.custom-dark-accent, dark_sidebar: AppTheme.custom-dark-sidebar,
+        dark_muted: AppTheme.custom-dark-muted, dark_danger: AppTheme.custom-dark-danger,
+        contrast: AppTheme.contrast, accent: AppTheme.accent-override, tint: AppTheme.surface-tint, seed: AppTheme.system-accent,
     };
     changed appearance => { root.appearance-changed(); }
 
@@ -3254,31 +3272,8 @@ export component AppWindow inherits Window {
             download_directory_available <=> root.download_directory_available;
             choose_download_directory => { root.choose_download_directory(); }
             clear_download_directory => { root.clear_download_directory(); }
-            save_custom_theme(
-                light-primary,
-                light-page,
-                light-surface,
-                light-text,
-                light-border,
-                dark-primary,
-                dark-page,
-                dark-surface,
-                dark-text,
-                dark-border,
-            ) => {
-                return root.save_custom_theme(
-                    light-primary,
-                    light-page,
-                    light-surface,
-                    light-text,
-                    light-border,
-                    dark-primary,
-                    dark-page,
-                    dark-surface,
-                    dark-text,
-                    dark-border,
-                );
-            }
+            save_custom_theme() => { return root.save_custom_theme(); }
+            save_theme_adjustments() => { root.save_theme_adjustments(); }
             save_avatar_visibility(enabled) => { root.save_avatar_visibility(enabled); }
             save_list_rows => { root.save_list_rows(); }
             save_show_tabs(enabled) => { root.save_show_tabs(enabled); }

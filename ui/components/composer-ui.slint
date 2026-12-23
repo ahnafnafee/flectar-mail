@@ -1,6 +1,6 @@
 import { AccountRow, ComposeAttachment, ComposeLink, ComposeContact, ComposeEditorTile, EmailTemplateRow, LocalizedMessage } from "../models.slint";
 import { PopupMenuEntry } from "popup-menu.slint";
-import { AppTheme } from "../design-system.slint";
+import { AppTheme, ThemeUtilities } from "../design-system.slint";
 import { EmailComposer } from "email-composer.slint";
 
 // One message being written: its fields, the editor surface and the actions
@@ -141,7 +141,7 @@ export global ComposerUi {
     out property <color> editor-selection-color: AppTheme.accent;
     // The wavy line under misspelled words, brighter on dark backgrounds.
     out property <color> editor-misspelling-color: AppTheme.dark ? #ff7b63 : AppTheme.destructive;
-    out property <color> editor-selected-text-color: white;
+    out property <color> editor-selected-text-color: ThemeUtilities.contrasting-foreground(AppTheme.accent);
     // Spelling, for the editor menu: whether it can be checked here and is, the languages to
     // choose from, and the misspelled word the menu opened on with its corrections.
     in property <bool> spelling-available: false;

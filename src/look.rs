@@ -195,7 +195,8 @@ fn theme_changed(app: &AppWindow) {
 #[cfg(linux_desktop)]
 fn show_palette(app: &AppWindow, palette: omarchy::Palette, saved: CustomPalette) {
     let color = |[red, green, blue]: omarchy::Rgb| slint::Color::from_rgb_u8(red, green, blue);
-    let colors = [
+    let auto = slint::Color::from_argb_u8(0, 0, 0, 0);
+    let [primary, page, surface, text, border] = [
         palette.primary,
         palette.page,
         palette.surface,
@@ -203,6 +204,7 @@ fn show_palette(app: &AppWindow, palette: omarchy::Palette, saved: CustomPalette
         palette.border,
     ]
     .map(color);
+    let colors = [primary, page, surface, text, border, auto, auto, auto, auto];
     let mut shown = saved;
     if palette.dark {
         shown.dark = colors;

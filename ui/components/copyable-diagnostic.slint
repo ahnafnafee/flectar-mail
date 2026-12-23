@@ -1,6 +1,6 @@
 import { HorizontalBox } from "std-widgets.slint";
 import { IconButton } from "controls.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, ThemeUtilities } from "../design-system.slint";
 import { Icons } from "../look.slint";
 
 // Error and status text stays selectable, while the explicit action makes
@@ -30,7 +30,7 @@ export component CopyableDiagnostic inherits Rectangle {
             single-line: false;
             wrap: word-wrap;
             selection-background-color: AppTheme.accent;
-            selection-foreground-color: white;
+            selection-foreground-color: ThemeUtilities.contrasting-foreground(AppTheme.accent);
             accessible-label: root.text;
         }
 

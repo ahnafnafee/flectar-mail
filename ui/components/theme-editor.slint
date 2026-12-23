@@ -1,5 +1,6 @@
 import { HorizontalBox, VerticalBox } from "std-widgets.slint";
 import { AppTheme, ThemeUtilities, LayoutMetrics, SettingsMetrics, TabStripMetrics } from "../design-system.slint";
+import { ThemeCatalog, ThemeFoundation, ThemePresetInfo } from "../theme-catalog.slint";
 import { TypeScale } from "../typography.slint";
 import { Button } from "button.slint";
 import { LineEdit, RadioButton } from "controls.slint";
@@ -7,16 +8,10 @@ import { FocusVisibleScope } from "focus-visible-scope.slint";
 
 component ThemePresetCard inherits FocusVisibleScope {
     in property <string> name;
-    in property <color> preview-primary;
-    in property <color> preview-page;
-    in property <color> preview-surface;
-    in property <color> preview-text;
+    in property <ThemeFoundation> colors;
     in property <bool> selected: false;
-    in property <length> label-bottom-padding: 10px;
     callback chosen;
 
-    height: 44px + preset-name.height + root.label-bottom-padding;
-    min-width: 112px;
     focus-on-click: true;
     accessible-role: radio-button;
     accessible-label: root.name;
@@ -36,38 +31,71 @@ component ThemePresetCard inherits FocusVisibleScope {
         border-color: root.selected || root.focus-visible ? AppTheme.accent : AppTheme.border;
         background: preset-hit.has-hover ? AppTheme.control-bg : AppTheme.surface;
 
+        // A miniature window: the canvas, a sidebar strip, a pane with a
+        // line of text, the primary and the accent.
         Rectangle {
             x: 9px;
             y: 9px;
             width: parent.width - 18px;
             height: 30px;
             border-radius: LayoutMetrics.corner-base * 0.5;
-            background: root.preview-page;
+            background: root.colors.page;
             border-width: 1px;
-            border-color: root.preview-text.with-alpha(0.16);
+            border-color: root.colors.border;
+            clip: true;
 
             Rectangle {
-                x: 5px;
+                x: 0px;
+                width: 14px;
+                height: parent.height;
+                background: root.colors.sidebar;
+            }
+            Rectangle {
+                x: 18px;
                 y: 5px;
-                width: parent.width - 25px;
+                width: parent.width - 37px;
                 height: 20px;
                 border-radius: LayoutMetrics.corner-base * 0.4;
-                background: root.preview-surface;
+                background: root.colors.surface;
+                Rectangle {
+                    x: 5px;
+                    y: 6px;
+                    width: parent.width * 0.55;
+                    height: 3px;
+                    border-radius: 1.5px;
+                    background: root.colors.text;
+                }
+                Rectangle {
+                    x: 5px;
+                    y: 12px;
+                    width: parent.width * 0.35;
+                    height: 2px;
+                    border-radius: 1px;
+                    background: root.colors.muted;
+                }
             }
             Rectangle {
                 x: parent.width - 15px;
-                y: 9px;
+                y: 6px;
                 width: 9px;
                 height: 9px;
                 border-radius: self.height / 2;
-                background: root.preview-primary;
+                background: root.colors.primary;
+            }
+            Rectangle {
+                x: parent.width - 15px;
+                y: 17px;
+                width: 9px;
+                height: 9px;
+                border-radius: self.height / 2;
+                background: root.colors.accent;
             }
         }
         preset-name := Text {
-            x: 10px;
-            y: 44px;
-            width: parent.width - 20px;
-            height: max(18px, self.preferred-height);
+            x: 6px;
+            y: 42px;
+            width: parent.width - 12px;
+            height: parent.height - 44px;
             text: root.name;
             color: root.selected ? AppTheme.accent : AppTheme.body;
             font-size: TypeScale.caption;
@@ -77,6 +105,141 @@ component ThemePresetCard inherits FocusVisibleScope {
             overflow: elide;
         }
         preset-hit := TouchArea {
+            clicked => { root.pointer-activated(); root.chosen(); }
+            mouse-cursor: pointer;
+        }
+    }
+}
+
+// Palettes in rows of `columns` cards.
+component ThemePresetGrid inherits Rectangle {
+    in property <[ThemePresetInfo]> items;
+    in property <int> columns: 5;
+    in property <string> selected;
+    in property <bool> dark;
+    in property <color> seed;
+    in property <ThemeFoundation> custom-colors;
+    callback chosen(string);
+    private property <length> gap: 8px;
+    private property <length> cell-height: 64px;
+    private property <int> rows: ceil(root.items.length / root.columns);
+    private property <length> cell-width: (root.width - (root.columns - 1) * root.gap) / root.columns;
+
+    height: root.rows * root.cell-height + max(0, root.rows - 1) * root.gap;
+
+    for item[index] in root.items : ThemePresetCard {
+        x: mod(index, root.columns) * (root.cell-width + root.gap);
+        y: floor(index / root.columns) * (root.cell-height + root.gap);
+        width: root.cell-width;
+        height: root.cell-height;
+        name: item.name;
+        colors: item.id == "custom" ? root.custom-colors : ThemeCatalog.foundation(item.id, root.dark, root.seed);
+        selected: root.selected == item.id;
+        chosen => { root.chosen(item.id); }
+    }
+}
+
+component ThemeColorChip inherits FocusVisibleScope {
+    in property <string> name;
+    in property <color> value;
+    in property <bool> selected: false;
+    // The color is derived from the others until one is chosen.
+    in property <bool> auto: false;
+    callback chosen;
+
+    height: 48px;
+    focus-on-click: true;
+    accessible-role: radio-button;
+    accessible-label: root.name + " " + ThemeUtilities.color-to-hex(root.value) + (root.auto ? " " + @tr("Automatic") : "");
+    accessible-checked: root.selected;
+    accessible-action-default => { root.chosen(); }
+    key-pressed(event) => {
+        if event.text == Key.Return || event.text == Key.Space {
+            root.chosen();
+            return accept;
+        }
+        reject
+    }
+
+    Rectangle {
+        border-radius: LayoutMetrics.corner-base * 0.7;
+        border-width: root.selected || root.focus-visible ? 2px : 1px;
+        border-color: root.selected || root.focus-visible ? AppTheme.accent : AppTheme.border-subtle;
+        background: chip-hit.has-hover ? AppTheme.control-bg : AppTheme.surface-raised;
+        HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 8px;
+            spacing: 7px;
+            alignment: stretch;
+            Rectangle {
+                width: 24px;
+                height: 24px;
+                border-radius: LayoutMetrics.small-radius;
+                border-width: 1px;
+                border-color: AppTheme.border;
+                background: root.value;
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                Text {
+                    text: root.name;
+                    color: AppTheme.body;
+                    font-size: TypeScale.caption;
+                    font-weight: root.selected ? 700 : 500;
+                    overflow: elide;
+                }
+                if root.auto : Text {
+                    text: @tr("Auto");
+                    color: AppTheme.faint;
+                    font-size: TypeScale.micro;
+                    overflow: elide;
+                }
+            }
+        }
+        chip-hit := TouchArea {
+            clicked => { root.pointer-activated(); root.chosen(); }
+            mouse-cursor: pointer;
+        }
+    }
+}
+
+// One accent to lay over the palette, as a round swatch.
+component ThemeSwatch inherits FocusVisibleScope {
+    in property <string> name;
+    in property <brush> fill;
+    in property <bool> selected: false;
+    callback chosen;
+
+    width: 30px;
+    height: 30px;
+    focus-on-click: true;
+    accessible-role: radio-button;
+    accessible-label: root.name;
+    accessible-checked: root.selected;
+    accessible-action-default => { root.chosen(); }
+    key-pressed(event) => {
+        if event.text == Key.Return || event.text == Key.Space {
+            root.chosen();
+            return accept;
+        }
+        reject
+    }
+
+    Rectangle {
+        border-radius: self.width / 2;
+        border-width: root.selected || root.focus-visible ? 2px : 1px;
+        border-color: root.selected || root.focus-visible ? AppTheme.title : AppTheme.border;
+        background: transparent;
+        Rectangle {
+            x: 4px;
+            y: 4px;
+            width: parent.width - 8px;
+            height: parent.height - 8px;
+            border-radius: self.width / 2;
+            background: root.fill;
+        }
+        TouchArea {
             clicked => { root.pointer-activated(); root.chosen(); }
             mouse-cursor: pointer;
         }
@@ -125,61 +288,6 @@ component ThemeModeCard inherits FocusVisibleScope {
             horizontal-alignment: center; vertical-alignment: center; overflow: elide;
         }
         mode-hit := TouchArea { clicked => { root.pointer-activated(); root.chosen(); } mouse-cursor: pointer; }
-    }
-}
-
-component ThemeColorChip inherits FocusVisibleScope {
-    in property <string> name;
-    in property <color> value;
-    in property <bool> selected: false;
-    callback chosen;
-
-    height: 48px;
-    min-width: 104px;
-    focus-on-click: true;
-    accessible-role: radio-button;
-    accessible-label: root.name + " " + ThemeUtilities.color-to-hex(root.value);
-    accessible-checked: root.selected;
-    accessible-action-default => { root.chosen(); }
-    key-pressed(event) => {
-        if event.text == Key.Return || event.text == Key.Space {
-            root.chosen();
-            return accept;
-        }
-        reject
-    }
-
-    Rectangle {
-        border-radius: LayoutMetrics.corner-base * 0.7;
-        border-width: root.selected || root.focus-visible ? 2px : 1px;
-        border-color: root.selected || root.focus-visible ? AppTheme.accent : AppTheme.border-subtle;
-        background: chip-hit.has-hover ? AppTheme.control-bg : AppTheme.surface-raised;
-        HorizontalBox {
-            padding-left: 8px;
-            padding-right: 8px;
-            spacing: 7px;
-            Rectangle {
-                width: 24px;
-                height: 24px;
-                border-radius: LayoutMetrics.small-radius;
-                border-width: 1px;
-                border-color: AppTheme.border;
-                background: root.value;
-            }
-            Text {
-                horizontal-stretch: 1;
-                text: root.name;
-                color: AppTheme.body;
-                font-size: TypeScale.caption;
-                font-weight: root.selected ? 700 : 500;
-                vertical-alignment: center;
-                overflow: elide;
-            }
-        }
-        chip-hit := TouchArea {
-            clicked => { root.pointer-activated(); root.chosen(); }
-            mouse-cursor: pointer;
-        }
     }
 }
 
@@ -380,6 +488,11 @@ struct ThemeContrastCheck {
     ratio: float,
 }
 
+struct ThemeSlot {
+    id: string,
+    name: string,
+}
+
 // The custom palette as last saved while the editor previews unsaved
 // changes live. It outlives the editor, which closing Settings or switching
 // to another tab destroys, so the window can still discard the draft.
@@ -390,11 +503,19 @@ export global ThemeDraft {
     in-out property <color> light-surface;
     in-out property <color> light-text;
     in-out property <color> light-border;
+    in-out property <color> light-accent;
+    in-out property <color> light-sidebar;
+    in-out property <color> light-muted;
+    in-out property <color> light-danger;
     in-out property <color> dark-primary;
     in-out property <color> dark-page-bg;
     in-out property <color> dark-surface;
     in-out property <color> dark-text;
     in-out property <color> dark-border;
+    in-out property <color> dark-accent;
+    in-out property <color> dark-sidebar;
+    in-out property <color> dark-muted;
+    in-out property <color> dark-danger;
 
     // Remember the saved palette before the first unsaved change.
     public function begin() {
@@ -404,11 +525,19 @@ export global ThemeDraft {
             root.light-surface = AppTheme.custom-light-surface;
             root.light-text = AppTheme.custom-light-text;
             root.light-border = AppTheme.custom-light-border;
+            root.light-accent = AppTheme.custom-light-accent;
+            root.light-sidebar = AppTheme.custom-light-sidebar;
+            root.light-muted = AppTheme.custom-light-muted;
+            root.light-danger = AppTheme.custom-light-danger;
             root.dark-primary = AppTheme.custom-dark-primary;
             root.dark-page-bg = AppTheme.custom-dark-page-bg;
             root.dark-surface = AppTheme.custom-dark-surface;
             root.dark-text = AppTheme.custom-dark-text;
             root.dark-border = AppTheme.custom-dark-border;
+            root.dark-accent = AppTheme.custom-dark-accent;
+            root.dark-sidebar = AppTheme.custom-dark-sidebar;
+            root.dark-muted = AppTheme.custom-dark-muted;
+            root.dark-danger = AppTheme.custom-dark-danger;
             root.dirty = true;
         }
     }
@@ -421,14 +550,31 @@ export global ThemeDraft {
             AppTheme.custom-light-surface = root.light-surface;
             AppTheme.custom-light-text = root.light-text;
             AppTheme.custom-light-border = root.light-border;
+            AppTheme.custom-light-accent = root.light-accent;
+            AppTheme.custom-light-sidebar = root.light-sidebar;
+            AppTheme.custom-light-muted = root.light-muted;
+            AppTheme.custom-light-danger = root.light-danger;
             AppTheme.custom-dark-primary = root.dark-primary;
             AppTheme.custom-dark-page-bg = root.dark-page-bg;
             AppTheme.custom-dark-surface = root.dark-surface;
             AppTheme.custom-dark-text = root.dark-text;
             AppTheme.custom-dark-border = root.dark-border;
+            AppTheme.custom-dark-accent = root.dark-accent;
+            AppTheme.custom-dark-sidebar = root.dark-sidebar;
+            AppTheme.custom-dark-muted = root.dark-muted;
+            AppTheme.custom-dark-danger = root.dark-danger;
             root.dirty = false;
         }
     }
+}
+
+// A caption over a group of choices.
+component ThemeSectionLabel inherits Text {
+    height: max(18px, self.preferred-height);
+    color: AppTheme.secondary;
+    font-size: TypeScale.caption;
+    font-weight: 700;
+    vertical-alignment: center;
 }
 
 export component ThemeEditor inherits Rectangle {
@@ -436,42 +582,92 @@ export component ThemeEditor inherits Rectangle {
     in-out property <string> theme-mode: "system";
     callback save-theme-mode(string);
     callback save-preset(string);
-    callback save-custom-theme(color, color, color, color, color, color, color, color, color, color) -> bool;
+    // Saves AppTheme's custom colors; Rust reads them (src/theme.rs).
+    callback save-custom-theme() -> bool;
+    // Saves AppTheme's contrast, accent and surface tint.
+    callback save-adjustments();
     callback discard-changes;
 
     private property <string> selected-token: "primary";
     private property <bool> editing-dark: AppTheme.dark;
+    private property <bool> accent-picker-open: false;
+    private property <bool> adjustments-pending: false;
+    private property <int> preset-columns: root.compact ? 3 : 5;
 
-    private property <color> current-primary: root.editing-dark ? AppTheme.custom-dark-primary : AppTheme.custom-light-primary;
-    private property <color> current-page-bg: root.editing-dark ? AppTheme.custom-dark-page-bg : AppTheme.custom-light-page-bg;
-    private property <color> current-surface: root.editing-dark ? AppTheme.custom-dark-surface : AppTheme.custom-light-surface;
-    private property <color> current-text: root.editing-dark ? AppTheme.custom-dark-text : AppTheme.custom-light-text;
-    private property <color> current-border: root.editing-dark ? AppTheme.custom-dark-border : AppTheme.custom-light-border;
-    private property <color> current-value: root.selected-token == "primary" ? root.current-primary
-        : root.selected-token == "page" ? root.current-page-bg
-        : root.selected-token == "surface" ? root.current-surface
-        : root.selected-token == "text" ? root.current-text
-        : root.current-border;
+    private property <ThemeFoundation> custom-light: ThemeCatalog.custom(
+        AppTheme.custom-light-primary, AppTheme.custom-light-page-bg, AppTheme.custom-light-surface,
+        AppTheme.custom-light-text, AppTheme.custom-light-border, AppTheme.custom-light-accent,
+        AppTheme.custom-light-sidebar, AppTheme.custom-light-muted, AppTheme.custom-light-danger, false);
+    private property <ThemeFoundation> custom-dark: ThemeCatalog.custom(
+        AppTheme.custom-dark-primary, AppTheme.custom-dark-page-bg, AppTheme.custom-dark-surface,
+        AppTheme.custom-dark-text, AppTheme.custom-dark-border, AppTheme.custom-dark-accent,
+        AppTheme.custom-dark-sidebar, AppTheme.custom-dark-muted, AppTheme.custom-dark-danger, true);
+    private property <ThemeFoundation> current: root.editing-dark ? root.custom-dark : root.custom-light;
+    // The palette shown now, for the palette accent's swatch.
+    private property <ThemeFoundation> shown-palette: AppTheme.preset == "custom"
+        ? (AppTheme.dark ? root.custom-dark : root.custom-light)
+        : ThemeCatalog.foundation(AppTheme.preset, AppTheme.dark, AppTheme.system-accent);
 
-    private property <float> light-text-page-contrast: ThemeUtilities.contrast(AppTheme.custom-light-text, AppTheme.custom-light-page-bg);
-    private property <float> light-text-surface-contrast: ThemeUtilities.contrast(AppTheme.custom-light-text, AppTheme.custom-light-surface);
-    private property <float> light-action-contrast: ThemeUtilities.contrast(ThemeUtilities.contrasting-foreground(AppTheme.custom-light-primary), AppTheme.custom-light-primary);
-    private property <color> light-faint-text: AppTheme.custom-light-text.mix(AppTheme.custom-light-page-bg, 0.68);
-    private property <float> light-faint-page-contrast: ThemeUtilities.contrast(root.light-faint-text, AppTheme.custom-light-page-bg);
-    private property <float> light-faint-surface-contrast: ThemeUtilities.contrast(root.light-faint-text, AppTheme.custom-light-surface);
-    private property <float> dark-text-page-contrast: ThemeUtilities.contrast(AppTheme.custom-dark-text, AppTheme.custom-dark-page-bg);
-    private property <float> dark-text-surface-contrast: ThemeUtilities.contrast(AppTheme.custom-dark-text, AppTheme.custom-dark-surface);
-    private property <float> dark-action-contrast: ThemeUtilities.contrast(ThemeUtilities.contrasting-foreground(AppTheme.custom-dark-primary), AppTheme.custom-dark-primary);
-    private property <color> dark-faint-text: AppTheme.custom-dark-text.mix(AppTheme.custom-dark-page-bg, 0.68);
-    private property <float> dark-faint-page-contrast: ThemeUtilities.contrast(root.dark-faint-text, AppTheme.custom-dark-page-bg);
-    private property <float> dark-faint-surface-contrast: ThemeUtilities.contrast(root.dark-faint-text, AppTheme.custom-dark-surface);
+    private property <[ThemeSlot]> slots: [
+        { id: "primary", name: @tr("Primary") },
+        { id: "accent", name: @tr("Accent") },
+        { id: "page", name: @tr("Canvas") },
+        { id: "sidebar", name: @tr("Sidebar") },
+        { id: "surface", name: @tr("Surface") },
+        { id: "text", name: @tr("Text") },
+        { id: "muted", name: @tr("Secondary text") },
+        { id: "border", name: @tr("Border") },
+        { id: "danger", name: @tr("Danger") },
+    ];
+
+    pure function slot-value(id: string) -> color {
+        return id == "primary" ? root.current.primary
+            : id == "accent" ? root.current.accent
+            : id == "page" ? root.current.page
+            : id == "sidebar" ? root.current.sidebar
+            : id == "surface" ? root.current.surface
+            : id == "text" ? root.current.text
+            : id == "muted" ? root.current.muted
+            : id == "border" ? root.current.border
+            : root.current.danger;
+    }
+
+    // The optional colors stay derived until one is chosen.
+    pure function slot-auto(id: string) -> bool {
+        return id == "accent" ? (root.editing-dark ? AppTheme.custom-dark-accent : AppTheme.custom-light-accent).alpha == 0
+            : id == "sidebar" ? (root.editing-dark ? AppTheme.custom-dark-sidebar : AppTheme.custom-light-sidebar).alpha == 0
+            : id == "muted" ? (root.editing-dark ? AppTheme.custom-dark-muted : AppTheme.custom-light-muted).alpha == 0
+            : id == "danger" ? (root.editing-dark ? AppTheme.custom-dark-danger : AppTheme.custom-light-danger).alpha == 0
+            : false;
+    }
+
+    private property <color> current-value: root.slot-value(root.selected-token);
+    private property <bool> current-optional: root.selected-token == "accent" || root.selected-token == "sidebar"
+        || root.selected-token == "muted" || root.selected-token == "danger";
+
+    pure function faint(palette: ThemeFoundation) -> color {
+        return palette.muted.mix(palette.page, 0.85);
+    }
+
+    private property <float> light-text-page-contrast: ThemeCatalog.contrast(root.custom-light.text, root.custom-light.page);
+    private property <float> light-text-surface-contrast: ThemeCatalog.contrast(root.custom-light.text, root.custom-light.surface);
+    private property <float> light-action-contrast: ThemeCatalog.contrast(ThemeCatalog.on(root.custom-light.primary), root.custom-light.primary);
+    private property <float> light-faint-page-contrast: ThemeCatalog.contrast(root.faint(root.custom-light), root.custom-light.page);
+    private property <float> light-faint-surface-contrast: ThemeCatalog.contrast(root.faint(root.custom-light), root.custom-light.surface);
+    private property <float> light-link-contrast: ThemeCatalog.contrast(root.custom-light.accent, root.custom-light.surface);
+    private property <float> dark-text-page-contrast: ThemeCatalog.contrast(root.custom-dark.text, root.custom-dark.page);
+    private property <float> dark-text-surface-contrast: ThemeCatalog.contrast(root.custom-dark.text, root.custom-dark.surface);
+    private property <float> dark-action-contrast: ThemeCatalog.contrast(ThemeCatalog.on(root.custom-dark.primary), root.custom-dark.primary);
+    private property <float> dark-faint-page-contrast: ThemeCatalog.contrast(root.faint(root.custom-dark), root.custom-dark.page);
+    private property <float> dark-faint-surface-contrast: ThemeCatalog.contrast(root.faint(root.custom-dark), root.custom-dark.surface);
+    private property <float> dark-link-contrast: ThemeCatalog.contrast(root.custom-dark.accent, root.custom-dark.surface);
     private property <float> minimum-contrast: min(
         min(
-            min(min(root.light-text-page-contrast, root.light-text-surface-contrast), root.light-action-contrast),
+            min(min(root.light-text-page-contrast, root.light-text-surface-contrast), min(root.light-action-contrast, root.light-link-contrast)),
             min(root.light-faint-page-contrast, root.light-faint-surface-contrast),
         ),
         min(
-            min(min(root.dark-text-page-contrast, root.dark-text-surface-contrast), root.dark-action-contrast),
+            min(min(root.dark-text-page-contrast, root.dark-text-surface-contrast), min(root.dark-action-contrast, root.dark-link-contrast)),
             min(root.dark-faint-page-contrast, root.dark-faint-surface-contrast),
         ),
     );
@@ -483,20 +679,17 @@ export component ThemeEditor inherits Rectangle {
         { label: @tr("Light · Secondary text on canvas"), ratio: root.light-faint-page-contrast },
         { label: @tr("Light · Secondary text on surface"), ratio: root.light-faint-surface-contrast },
         { label: @tr("Light · Primary button text"), ratio: root.light-action-contrast },
+        { label: @tr("Light · Links on surface"), ratio: root.light-link-contrast },
         { label: @tr("Dark · Text on canvas"), ratio: root.dark-text-page-contrast },
         { label: @tr("Dark · Text on surface"), ratio: root.dark-text-surface-contrast },
         { label: @tr("Dark · Secondary text on canvas"), ratio: root.dark-faint-page-contrast },
         { label: @tr("Dark · Secondary text on surface"), ratio: root.dark-faint-surface-contrast },
         { label: @tr("Dark · Primary button text"), ratio: root.dark-action-contrast },
+        { label: @tr("Dark · Links on surface"), ratio: root.dark-link-contrast },
     ];
 
     vertical-stretch: 0;
-    height: max(
-        !SettingsMetrics.offers-palette ? 0px
-            : AppTheme.preset == "custom"
-            ? (root.compact ? 970px : 690px)
-            : (root.compact ? 420px : 272px),
-        editor-content.preferred-height);
+    height: max(SettingsMetrics.offers-palette ? 200px : 0px, editor-content.preferred-height);
     border-radius: LayoutMetrics.corner-radius;
     border-width: SettingsMetrics.card-edge-width;
     // A box on the page where the look's cards are boxes, as the cards
@@ -526,65 +719,120 @@ export component ThemeEditor inherits Rectangle {
         root.save-preset(preset);
     }
 
-    function set-current-value(value: color) {
-        if value == root.current-value { return; }
+    function set-accent(value: color) {
+        AppTheme.accent-override = value;
+        root.adjustments-pending = true;
+    }
+
+    function set-contrast(value: string) {
+        AppTheme.contrast = value;
+        root.save-adjustments();
+    }
+
+    function set-tint(value: string) {
+        AppTheme.surface-tint = value;
+        root.save-adjustments();
+    }
+
+    function set-slot(token: string, value: color) {
         root.begin-edit();
-        if root.selected-token == "primary" {
-            if root.editing-dark { AppTheme.custom-dark-primary = value; }
-            else { AppTheme.custom-light-primary = value; }
-        } else if root.selected-token == "page" {
-            if root.editing-dark { AppTheme.custom-dark-page-bg = value; }
-            else { AppTheme.custom-light-page-bg = value; }
-        } else if root.selected-token == "surface" {
-            if root.editing-dark { AppTheme.custom-dark-surface = value; }
-            else { AppTheme.custom-light-surface = value; }
-        } else if root.selected-token == "text" {
-            if root.editing-dark { AppTheme.custom-dark-text = value; }
-            else { AppTheme.custom-light-text = value; }
+        if token == "primary" {
+            if root.editing-dark { AppTheme.custom-dark-primary = value; } else { AppTheme.custom-light-primary = value; }
+        } else if token == "accent" {
+            if root.editing-dark { AppTheme.custom-dark-accent = value; } else { AppTheme.custom-light-accent = value; }
+        } else if token == "page" {
+            if root.editing-dark { AppTheme.custom-dark-page-bg = value; } else { AppTheme.custom-light-page-bg = value; }
+        } else if token == "sidebar" {
+            if root.editing-dark { AppTheme.custom-dark-sidebar = value; } else { AppTheme.custom-light-sidebar = value; }
+        } else if token == "surface" {
+            if root.editing-dark { AppTheme.custom-dark-surface = value; } else { AppTheme.custom-light-surface = value; }
+        } else if token == "text" {
+            if root.editing-dark { AppTheme.custom-dark-text = value; } else { AppTheme.custom-light-text = value; }
+        } else if token == "muted" {
+            if root.editing-dark { AppTheme.custom-dark-muted = value; } else { AppTheme.custom-light-muted = value; }
+        } else if token == "border" {
+            if root.editing-dark { AppTheme.custom-dark-border = value; } else { AppTheme.custom-light-border = value; }
         } else {
-            if root.editing-dark { AppTheme.custom-dark-border = value; }
-            else { AppTheme.custom-light-border = value; }
+            if root.editing-dark { AppTheme.custom-dark-danger = value; } else { AppTheme.custom-light-danger = value; }
         }
+    }
+
+    function set-current-value(value: color) {
+        if value == root.current-value && !root.slot-auto(root.selected-token) { return; }
+        root.set-slot(root.selected-token, value);
     }
 
     function reset-current-palette() {
         root.begin-edit();
         if root.editing-dark {
-            AppTheme.custom-dark-primary = #0969da;
-            AppTheme.custom-dark-page-bg = #111213;
-            AppTheme.custom-dark-surface = #18191a;
-            AppTheme.custom-dark-text = #f3f3f2;
-            AppTheme.custom-dark-border = #3a3b3c;
+            AppTheme.custom-dark-primary = #89b4fa;
+            AppTheme.custom-dark-page-bg = #1e1e1e;
+            AppTheme.custom-dark-surface = #262626;
+            AppTheme.custom-dark-text = #eeeeee;
+            AppTheme.custom-dark-border = #393939;
+            AppTheme.custom-dark-accent = transparent;
+            AppTheme.custom-dark-sidebar = transparent;
+            AppTheme.custom-dark-muted = transparent;
+            AppTheme.custom-dark-danger = transparent;
         } else {
             AppTheme.custom-light-primary = #0969da;
             AppTheme.custom-light-page-bg = #f2f2f0;
             AppTheme.custom-light-surface = #ffffff;
             AppTheme.custom-light-text = #202120;
             AppTheme.custom-light-border = #d9d9d6;
+            AppTheme.custom-light-accent = transparent;
+            AppTheme.custom-light-sidebar = transparent;
+            AppTheme.custom-light-muted = transparent;
+            AppTheme.custom-light-danger = transparent;
         }
     }
 
     function persist() {
         if ThemeDraft.dirty {
-            let saved = root.save-custom-theme(
-                AppTheme.custom-light-primary,
-                AppTheme.custom-light-page-bg,
-                AppTheme.custom-light-surface,
-                AppTheme.custom-light-text,
-                AppTheme.custom-light-border,
-                AppTheme.custom-dark-primary,
-                AppTheme.custom-dark-page-bg,
-                AppTheme.custom-dark-surface,
-                AppTheme.custom-dark-text,
-                AppTheme.custom-dark-border,
-            );
-            if saved {
+            if root.save-custom-theme() {
                 ThemeDraft.dirty = false;
             }
         }
     }
 
+    // Start a custom palette from the chosen one, in both schemes.
+    function customize-preset() {
+        let light = ThemeCatalog.foundation(AppTheme.preset, false, AppTheme.system-accent);
+        let dark = ThemeCatalog.foundation(AppTheme.preset, true, AppTheme.system-accent);
+        root.begin-edit();
+        AppTheme.custom-light-primary = light.primary;
+        AppTheme.custom-light-accent = light.accent;
+        AppTheme.custom-light-page-bg = light.page;
+        AppTheme.custom-light-sidebar = light.sidebar;
+        AppTheme.custom-light-surface = light.surface;
+        AppTheme.custom-light-text = light.text;
+        AppTheme.custom-light-muted = light.muted;
+        AppTheme.custom-light-border = light.border;
+        AppTheme.custom-light-danger = light.danger;
+        AppTheme.custom-dark-primary = dark.primary;
+        AppTheme.custom-dark-accent = dark.accent;
+        AppTheme.custom-dark-page-bg = dark.page;
+        AppTheme.custom-dark-sidebar = dark.sidebar;
+        AppTheme.custom-dark-surface = dark.surface;
+        AppTheme.custom-dark-text = dark.text;
+        AppTheme.custom-dark-muted = dark.muted;
+        AppTheme.custom-dark-border = dark.border;
+        AppTheme.custom-dark-danger = dark.danger;
+        root.choose-preset("custom");
+        root.persist();
+    }
+
     discard-changes => { root.revert(); }
+
+    // Dragging in the accent's picker saves once it settles.
+    Timer {
+        interval: 300ms;
+        running: root.adjustments-pending;
+        triggered => {
+            root.adjustments-pending = false;
+            root.save-adjustments();
+        }
+    }
 
     editor-content := VerticalBox {
         padding-top: 16px;
@@ -616,39 +864,129 @@ export component ThemeEditor inherits Rectangle {
         // look's box is what it was; the gaps around them make up the room
         // under the color scheme.
         Rectangle { height: SettingsMetrics.offers-palette ? 1px : 0px; background: AppTheme.border-subtle; }
-        Text { height: SettingsMetrics.offers-palette ? max(18px, self.preferred-height) : 0px; text: SettingsMetrics.offers-palette ? @tr("Palette") : ""; color: AppTheme.secondary; font-size: TypeScale.caption; font-weight: 700; vertical-alignment: center; }
+        ThemeSectionLabel { height: SettingsMetrics.offers-palette ? max(18px, self.preferred-height) : 0px; text: SettingsMetrics.offers-palette ? @tr("Palette") : ""; }
 
-        if SettingsMetrics.offers-palette && !root.compact : HorizontalBox {
-            padding: 0px;
-            spacing: 8px;
-            ThemePresetCard { horizontal-stretch: 1; name: @tr("Default"); preview-primary: #0969da; preview-page: AppTheme.dark ? #111213 : #f2f2f0; preview-surface: AppTheme.dark ? #18191a : white; preview-text: AppTheme.dark ? #f3f3f2 : #202120; selected: AppTheme.preset == "default"; chosen => { root.choose-preset("default"); } }
-            ThemePresetCard { horizontal-stretch: 1; name: @tr("Teal"); preview-primary: #006b7a; preview-page: AppTheme.dark ? #0b1519 : #edf5f7; preview-surface: AppTheme.dark ? #122026 : #fbfefe; preview-text: AppTheme.dark ? #e5f0f2 : #173039; selected: AppTheme.preset == "teal"; chosen => { root.choose-preset("teal"); } }
-            ThemePresetCard { horizontal-stretch: 1; name: @tr("Green"); preview-primary: #2f6f44; preview-page: AppTheme.dark ? #101711 : #f1f5ef; preview-surface: AppTheme.dark ? #182019 : #fcfdfb; preview-text: AppTheme.dark ? #e9f0e6 : #213026; selected: AppTheme.preset == "green"; chosen => { root.choose-preset("green"); } }
-            ThemePresetCard { horizontal-stretch: 1; name: @tr("Purple"); preview-primary: #78418a; preview-page: AppTheme.dark ? #171119 : #f6f1f7; preview-surface: AppTheme.dark ? #201722 : #fdfbfe; preview-text: AppTheme.dark ? #f1e8f3 : #332537; selected: AppTheme.preset == "purple"; chosen => { root.choose-preset("purple"); } }
-            ThemePresetCard { horizontal-stretch: 1; name: @tr("Custom"); preview-primary: root.current-primary; preview-page: root.current-page-bg; preview-surface: root.current-surface; preview-text: root.current-text; selected: AppTheme.preset == "custom"; chosen => { root.choose-preset("custom"); } }
+        if SettingsMetrics.offers-palette : ThemePresetGrid {
+            items: ThemeCatalog.flectar;
+            columns: root.preset-columns;
+            selected: AppTheme.preset;
+            dark: AppTheme.dark;
+            seed: AppTheme.system-accent;
+            custom-colors: AppTheme.dark ? root.custom-dark : root.custom-light;
+            chosen(id) => { root.choose-preset(id); }
         }
-        if SettingsMetrics.offers-palette && root.compact : VerticalBox {
+        if SettingsMetrics.offers-palette : ThemeSectionLabel { text: @tr("Material"); }
+        if SettingsMetrics.offers-palette : ThemePresetGrid {
+            items: ThemeCatalog.material;
+            columns: root.preset-columns;
+            selected: AppTheme.preset;
+            dark: AppTheme.dark;
+            seed: AppTheme.system-accent;
+            chosen(id) => { root.choose-preset(id); }
+        }
+        if SettingsMetrics.offers-palette : ThemeSectionLabel { text: @tr("Accessibility"); }
+        if SettingsMetrics.offers-palette : ThemePresetGrid {
+            items: ThemeCatalog.accessibility;
+            columns: root.preset-columns;
+            selected: AppTheme.preset;
+            dark: AppTheme.dark;
+            seed: AppTheme.system-accent;
+            chosen(id) => { root.choose-preset(id); }
+        }
+        if SettingsMetrics.offers-palette : ThemeSectionLabel { text: @tr("Community"); }
+        if SettingsMetrics.offers-palette : ThemePresetGrid {
+            items: ThemeCatalog.community;
+            columns: root.preset-columns;
+            selected: AppTheme.preset;
+            dark: AppTheme.dark;
+            seed: AppTheme.system-accent;
+            chosen(id) => { root.choose-preset(id); }
+        }
+        if SettingsMetrics.offers-palette && AppTheme.preset != "custom" : HorizontalBox {
+            height: 32px;
             padding: 0px;
-            spacing: 8px;
-            HorizontalBox {
-                padding: 0px;
-                spacing: 8px;
-                ThemePresetCard { horizontal-stretch: 1; min-width: 0px; label-bottom-padding: 6px; name: @tr("Default"); preview-primary: #0969da; preview-page: AppTheme.dark ? #111213 : #f2f2f0; preview-surface: AppTheme.dark ? #18191a : white; preview-text: AppTheme.dark ? #f3f3f2 : #202120; selected: AppTheme.preset == "default"; chosen => { root.choose-preset("default"); } }
-                ThemePresetCard { horizontal-stretch: 1; min-width: 0px; label-bottom-padding: 6px; name: @tr("Teal"); preview-primary: #006b7a; preview-page: AppTheme.dark ? #0b1519 : #edf5f7; preview-surface: AppTheme.dark ? #122026 : #fbfefe; preview-text: AppTheme.dark ? #e5f0f2 : #173039; selected: AppTheme.preset == "teal"; chosen => { root.choose-preset("teal"); } }
+            Text {
+                horizontal-stretch: 1;
+                text: @tr("Start a custom palette from this one to change any color.");
+                color: AppTheme.secondary;
+                font-size: TypeScale.caption;
+                vertical-alignment: center;
+                overflow: elide;
             }
-            HorizontalBox {
-                padding: 0px;
-                spacing: 8px;
-                ThemePresetCard { horizontal-stretch: 1; min-width: 0px; label-bottom-padding: 6px; name: @tr("Green"); preview-primary: #2f6f44; preview-page: AppTheme.dark ? #101711 : #f1f5ef; preview-surface: AppTheme.dark ? #182019 : #fcfdfb; preview-text: AppTheme.dark ? #e9f0e6 : #213026; selected: AppTheme.preset == "green"; chosen => { root.choose-preset("green"); } }
-                ThemePresetCard { horizontal-stretch: 1; min-width: 0px; label-bottom-padding: 6px; name: @tr("Purple"); preview-primary: #78418a; preview-page: AppTheme.dark ? #171119 : #f6f1f7; preview-surface: AppTheme.dark ? #201722 : #fdfbfe; preview-text: AppTheme.dark ? #f1e8f3 : #332537; selected: AppTheme.preset == "purple"; chosen => { root.choose-preset("purple"); } }
+            Button { text: @tr("Customize"); label-overflow: elide; clicked => { root.customize-preset(); } }
+        }
+
+        // Adjustments apply over every palette.
+        if SettingsMetrics.offers-palette : Rectangle { height: 1px; background: AppTheme.border-subtle; }
+        if SettingsMetrics.offers-palette : ThemeSectionLabel { text: @tr("Accent color"); }
+        if SettingsMetrics.offers-palette : swatch-grid := Rectangle {
+            property <int> columns: root.compact ? 6 : 11;
+            property <int> count: ThemeCatalog.accent-swatches.length + 2;
+            property <length> step: 38px;
+            height: ceil(self.count / self.columns) * self.step - 8px;
+
+            ThemeSwatch {
+                x: 0px;
+                y: 0px;
+                name: @tr("Palette accent");
+                fill: root.shown-palette.primary;
+                selected: AppTheme.accent-override.alpha == 0 && !root.accent-picker-open;
+                chosen => {
+                    root.accent-picker-open = false;
+                    root.set-accent(transparent);
+                }
             }
-            HorizontalBox {
-                padding: 0px;
-                spacing: 8px;
-                Rectangle { horizontal-stretch: 1; }
-                ThemePresetCard { horizontal-stretch: 1; min-width: 0px; label-bottom-padding: 6px; name: @tr("Custom"); preview-primary: root.current-primary; preview-page: root.current-page-bg; preview-surface: root.current-surface; preview-text: root.current-text; selected: AppTheme.preset == "custom"; chosen => { root.choose-preset("custom"); } }
-                Rectangle { horizontal-stretch: 1; }
+            for swatch[index] in ThemeCatalog.accent-swatches : ThemeSwatch {
+                x: mod(index + 1, swatch-grid.columns) * swatch-grid.step;
+                y: floor((index + 1) / swatch-grid.columns) * swatch-grid.step;
+                name: ThemeUtilities.color-to-hex(swatch);
+                fill: swatch;
+                selected: AppTheme.accent-override == swatch && !root.accent-picker-open;
+                chosen => {
+                    root.accent-picker-open = false;
+                    root.set-accent(swatch);
+                }
             }
+            ThemeSwatch {
+                x: mod(swatch-grid.count - 1, swatch-grid.columns) * swatch-grid.step;
+                y: floor((swatch-grid.count - 1) / swatch-grid.columns) * swatch-grid.step;
+                name: @tr("Custom accent");
+                fill: @linear-gradient(135deg, #ff5f6d 0%, #ffc371 35%, #47cf73 65%, #4f8cff 100%);
+                selected: root.accent-picker-open;
+                chosen => {
+                    root.accent-picker-open = !root.accent-picker-open;
+                    if root.accent-picker-open && AppTheme.accent-override.alpha == 0 {
+                        root.set-accent(AppTheme.primary);
+                    }
+                }
+            }
+        }
+        if SettingsMetrics.offers-palette && root.accent-picker-open : RuntimeColorPicker {
+            height: 222px;
+            value: AppTheme.accent-override.alpha > 0 ? AppTheme.accent-override : AppTheme.primary;
+            edited(value) => { root.set-accent(value); }
+        }
+
+        if SettingsMetrics.offers-palette : ThemeSectionLabel { text: @tr("Contrast"); }
+        if SettingsMetrics.offers-palette : HorizontalBox {
+            height: 26px;
+            padding: 0px;
+            spacing: 16px;
+            RadioButton { height: 26px; text: @tr("Standard"); checked: AppTheme.contrast == "standard"; clicked => { root.set-contrast("standard"); } }
+            RadioButton { height: 26px; text: @tr("Medium"); checked: AppTheme.contrast == "medium"; clicked => { root.set-contrast("medium"); } }
+            RadioButton { height: 26px; text: @tr("High"); checked: AppTheme.contrast == "high"; clicked => { root.set-contrast("high"); } }
+            Rectangle { horizontal-stretch: 1; }
+        }
+
+        if SettingsMetrics.offers-palette : ThemeSectionLabel { text: @tr("Surface tint"); }
+        if SettingsMetrics.offers-palette : HorizontalBox {
+            height: 26px;
+            padding: 0px;
+            spacing: 16px;
+            RadioButton { height: 26px; text: @tr("None"); checked: AppTheme.surface-tint == "none"; clicked => { root.set-tint("none"); } }
+            RadioButton { height: 26px; text: @tr("Subtle"); checked: AppTheme.surface-tint == "subtle"; clicked => { root.set-tint("subtle"); } }
+            RadioButton { height: 26px; text: @tr("Strong"); checked: AppTheme.surface-tint == "strong"; clicked => { root.set-tint("strong"); } }
+            Rectangle { horizontal-stretch: 1; }
         }
 
         if SettingsMetrics.offers-palette && AppTheme.preset == "custom" : Rectangle { height: 1px; background: AppTheme.border-subtle; }
@@ -701,40 +1039,21 @@ export component ThemeEditor inherits Rectangle {
             wrap: word-wrap;
         }
 
-        if SettingsMetrics.offers-palette && AppTheme.preset == "custom" && !root.compact : HorizontalBox {
-            height: 48px;
-            spacing: 8px;
-            ThemeColorChip { horizontal-stretch: 1; name: @tr("Primary"); value: root.current-primary; selected: root.selected-token == "primary"; chosen => { root.selected-token = "primary"; } }
-            ThemeColorChip { horizontal-stretch: 1; name: @tr("Canvas"); value: root.current-page-bg; selected: root.selected-token == "page"; chosen => { root.selected-token = "page"; } }
-            ThemeColorChip { horizontal-stretch: 1; name: @tr("Surface"); value: root.current-surface; selected: root.selected-token == "surface"; chosen => { root.selected-token = "surface"; } }
-            ThemeColorChip { horizontal-stretch: 1; name: @tr("Text"); value: root.current-text; selected: root.selected-token == "text"; chosen => { root.selected-token = "text"; } }
-            ThemeColorChip { horizontal-stretch: 1; name: @tr("Border"); value: root.current-border; selected: root.selected-token == "border"; chosen => { root.selected-token = "border"; } }
-        }
-        if SettingsMetrics.offers-palette && AppTheme.preset == "custom" && root.compact : VerticalBox {
-            height: 160px;
-            padding: 0px;
-            spacing: 8px;
-            HorizontalBox {
-                height: 48px;
-                padding: 0px;
-                spacing: 8px;
-                ThemeColorChip { horizontal-stretch: 1; min-width: 0px; name: @tr("Primary"); value: root.current-primary; selected: root.selected-token == "primary"; chosen => { root.selected-token = "primary"; } }
-                ThemeColorChip { horizontal-stretch: 1; min-width: 0px; name: @tr("Canvas"); value: root.current-page-bg; selected: root.selected-token == "page"; chosen => { root.selected-token = "page"; } }
-            }
-            HorizontalBox {
-                height: 48px;
-                padding: 0px;
-                spacing: 8px;
-                ThemeColorChip { horizontal-stretch: 1; min-width: 0px; name: @tr("Surface"); value: root.current-surface; selected: root.selected-token == "surface"; chosen => { root.selected-token = "surface"; } }
-                ThemeColorChip { horizontal-stretch: 1; min-width: 0px; name: @tr("Text"); value: root.current-text; selected: root.selected-token == "text"; chosen => { root.selected-token = "text"; } }
-            }
-            HorizontalBox {
-                height: 48px;
-                padding: 0px;
-                spacing: 8px;
-                Rectangle { horizontal-stretch: 1; }
-                ThemeColorChip { horizontal-stretch: 1; min-width: 0px; name: @tr("Border"); value: root.current-border; selected: root.selected-token == "border"; chosen => { root.selected-token = "border"; } }
-                Rectangle { horizontal-stretch: 1; }
+        if SettingsMetrics.offers-palette && AppTheme.preset == "custom" : slot-grid := Rectangle {
+            property <int> columns: root.compact ? 2 : 5;
+            property <length> gap: 8px;
+            property <length> cell-width: (self.width - (self.columns - 1) * self.gap) / self.columns;
+            height: ceil(root.slots.length / self.columns) * (48px + self.gap) - self.gap;
+
+            for slot[index] in root.slots : ThemeColorChip {
+                x: mod(index, slot-grid.columns) * (slot-grid.cell-width + slot-grid.gap);
+                y: floor(index / slot-grid.columns) * (48px + slot-grid.gap);
+                width: slot-grid.cell-width;
+                name: slot.name;
+                value: root.slot-value(slot.id);
+                auto: root.slot-auto(slot.id);
+                selected: root.selected-token == slot.id;
+                chosen => { root.selected-token = slot.id; }
             }
         }
 
@@ -742,6 +1061,27 @@ export component ThemeEditor inherits Rectangle {
             height: 222px;
             value: root.current-value;
             edited(value) => { root.set-current-value(value); }
+        }
+
+        if SettingsMetrics.offers-palette && AppTheme.preset == "custom" && root.current-optional : HorizontalBox {
+            height: 32px;
+            padding: 0px;
+            Text {
+                horizontal-stretch: 1;
+                text: root.slot-auto(root.selected-token)
+                    ? @tr("Derived from the other colors. Pick a color to set it yourself.")
+                    : @tr("Set by you.");
+                color: AppTheme.secondary;
+                font-size: TypeScale.caption;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            Button {
+                text: @tr("Use automatic");
+                label-overflow: elide;
+                enabled: !root.slot-auto(root.selected-token);
+                clicked => { root.set-slot(root.selected-token, transparent); }
+            }
         }
 
         if SettingsMetrics.offers-palette && AppTheme.preset == "custom" : contrast-status := Rectangle {

@@ -42,7 +42,7 @@ export component ButtonFace inherits Rectangle {
         : root.primary ? (root.pressed ? AppTheme.primary-pressed : root.hovered ? AppTheme.primary-hover : AppTheme.primary)
         : root.pushed-in ? AppTheme.control-on
         : root.hovered ? AppTheme.control-hover-bottom : AppTheme.control-face-bottom;
-    private property <color> foreground: root.destructive ? white
+    private property <color> foreground: root.destructive ? ThemeUtilities.contrasting-foreground(root.fill-color)
         : root.primary ? ThemeUtilities.contrasting-foreground(root.fill-color)
         : AppTheme.heading;
 

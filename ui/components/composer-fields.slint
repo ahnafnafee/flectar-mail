@@ -4,7 +4,7 @@ import { Avatar } from "avatar.slint";
 import { IconButton, ToolbarIconButton } from "controls.slint";
 import { ModeButton, RecipientRow } from "composer-controls.slint";
 import { TypeScale } from "../typography.slint";
-import { MotionSettings, LayoutMetrics } from "../design-system.slint";
+import { MotionSettings, LayoutMetrics, ThemeUtilities } from "../design-system.slint";
 import { WindowControlsClearance } from "../window-chrome.slint";
 import { Icons } from "../look.slint";
 
@@ -921,7 +921,7 @@ export component ComposerSubject inherits Rectangle {
                 accessible-label: subject-label.text;
                 color: root.title-color;
                 selection-background-color: root.accent-color;
-                selection-foreground-color: white;
+                selection-foreground-color: ThemeUtilities.contrasting-foreground(root.accent-color);
                 font-size: TypeScale.body-large;
                 font-weight: 600;
                 single-line: true;

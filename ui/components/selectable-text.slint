@@ -1,4 +1,4 @@
-import { AppTheme } from "../design-system.slint";
+import { AppTheme, ThemeUtilities } from "../design-system.slint";
 import { PopupMenu } from "popup-menu.slint";
 
 // Text people can select and copy, as in a browser: drag or Shift with the
@@ -108,7 +108,7 @@ export component SelectableText {
             // Selectable text, not an editor: no caret.
             text-cursor-width: 0px;
             selection-background-color: AppTheme.accent;
-            selection-foreground-color: white;
+            selection-foreground-color: ThemeUtilities.contrasting-foreground(AppTheme.accent);
             accessible-label: root.accessible-text;
             // Slint would take this from `enabled`, which compact layouts
             // turn off, and screen readers would call the text unavailable.

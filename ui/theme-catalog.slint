@@ -1,0 +1,198 @@
+// The palettes Settings offers (docs/design-system.md, Palettes). Each gives
+// nine foundation colors per color scheme; the look's AppTheme derives every
+// other token from them. The ids match THEME_PRESETS in the core crate.
+
+export struct ThemeFoundation {
+    // Filled actions, such as a primary button.
+    primary: color,
+    // Links, selection, focus and checked controls.
+    accent: color,
+    // The window's ground, the sidebars' tint and the panes on top.
+    page: color,
+    sidebar: color,
+    surface: color,
+    // Titles, and the secondary text the quieter tones derive from.
+    text: color,
+    muted: color,
+    border: color,
+    // Destructive actions and errors.
+    danger: color,
+}
+
+export struct ThemePresetInfo {
+    id: string,
+    name: string,
+}
+
+export global ThemeCatalog {
+    out property <[ThemePresetInfo]> flectar: [
+        { id: "default", name: @tr("Default") },
+        { id: "teal", name: @tr("Teal") },
+        { id: "green", name: @tr("Green") },
+        { id: "purple", name: @tr("Purple") },
+        { id: "custom", name: @tr("Custom") },
+    ];
+    // Material You follows the system's accent; the expressive palettes are
+    // Material 3 Expressive's vivid tonal schemes around a fixed hue.
+    out property <[ThemePresetInfo]> material: [
+        { id: "material-you", name: @tr("Material You") },
+        { id: "expressive-violet", name: @tr("Violet") },
+        { id: "expressive-tangerine", name: @tr("Tangerine") },
+        { id: "expressive-matcha", name: @tr("Matcha") },
+        { id: "expressive-ocean", name: @tr("Ocean") },
+        { id: "expressive-rose", name: @tr("Rose") },
+    ];
+    out property <[ThemePresetInfo]> accessibility: [
+        { id: "high-contrast", name: @tr("High contrast") },
+        { id: "colorblind", name: @tr("Colorblind") },
+        { id: "dimmed", name: @tr("Dimmed") },
+    ];
+    out property <[ThemePresetInfo]> community: [
+        { id: "catppuccin", name: "Catppuccin" },
+        { id: "nord", name: "Nord" },
+        { id: "solarized", name: "Solarized" },
+        { id: "rose-pine", name: "Rosé Pine" },
+        { id: "gruvbox", name: "Gruvbox" },
+        { id: "dracula", name: "Dracula" },
+        { id: "runleaf-warm", name: @tr("Warm") },
+        { id: "runleaf-cool", name: @tr("Cool") },
+        { id: "runleaf-leaf", name: @tr("Leaf") },
+    ];
+    // Accent colors Settings offers over any palette.
+    out property <[color]> accent-swatches: [
+        #0969da, #6d4fd8, #c2378a, #c93a32, #c25e00, #9a7b00, #2f7d3a, #00796b, #5b6573,
+    ];
+
+    pure function linear-channel(channel: int) -> float {
+        let value = channel / 255;
+        return value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4);
+    }
+
+    public pure function luminance(value: color) -> float {
+        return 0.2126 * root.linear-channel(value.red)
+            + 0.7152 * root.linear-channel(value.green)
+            + 0.0722 * root.linear-channel(value.blue);
+    }
+
+    public pure function contrast(first: color, second: color) -> float {
+        let a = root.luminance(first);
+        let b = root.luminance(second);
+        return (max(a, b) + 0.05) / (min(a, b) + 0.05);
+    }
+
+    // White where it meets 4.5:1, otherwise black, which then always does.
+    public pure function on(background: color) -> color {
+        return root.contrast(white, background) >= 4.5 ? white : black;
+    }
+
+    pure function full(primary: color, accent: color, page: color, sidebar: color, surface: color, text: color, muted: color, border: color, danger: color) -> ThemeFoundation {
+        return {
+            primary: primary, accent: accent, page: page, sidebar: sidebar, surface: surface,
+            text: text, muted: muted, border: border, danger: danger,
+        };
+    }
+
+    // The sidebar and the secondary text as the original palettes derive them.
+    pure function basic(primary: color, accent: color, page: color, surface: color, text: color, border: color, danger: color) -> ThemeFoundation {
+        return root.full(primary, accent, page, page.mix(surface, 0.72), surface, text, text.mix(page, 0.80), border, danger);
+    }
+
+    // A custom palette, where a transparent optional color is derived: the
+    // accent from the primary (lightened in dark mode where it would not
+    // read), the sidebar between canvas and surface, the secondary text
+    // between text and canvas, and Flectar's red.
+    public pure function custom(primary: color, page: color, surface: color, text: color, border: color, accent: color, sidebar: color, muted: color, danger: color, dark: bool) -> ThemeFoundation {
+        return root.full(
+            primary,
+            accent.alpha > 0 ? accent
+                : !dark || root.contrast(primary, surface) >= 4.5 ? primary : primary.mix(white, 0.62),
+            page,
+            sidebar.alpha > 0 ? sidebar : page.mix(surface, 0.72),
+            surface,
+            text,
+            muted.alpha > 0 ? muted : text.mix(page, 0.80),
+            border,
+            danger.alpha > 0 ? danger : #b73731);
+    }
+
+    // A Material tonal scheme around `seed`'s hue. Tonal spot keeps the
+    // surfaces near neutral; vivid (Expressive) tints them and raises chroma.
+    public pure function tonal(seed: color, vivid: bool, dark: bool) -> ThemeFoundation {
+        let hue = seed.to-oklch().hue;
+        let chroma = vivid ? 0.17 : max(0.04, min(seed.to-oklch().chroma, 0.13));
+        if dark {
+            let primary = oklch(0.80, vivid ? 0.14 : min(chroma, 0.11), hue);
+            return root.full(
+                primary, primary,
+                oklch(0.18, vivid ? 0.022 : 0.010, hue),
+                oklch(0.205, vivid ? 0.032 : 0.014, hue),
+                oklch(0.225, vivid ? 0.026 : 0.012, hue),
+                oklch(0.94, 0.012, hue),
+                oklch(0.79, vivid ? 0.03 : 0.02, hue),
+                oklch(0.34, vivid ? 0.04 : 0.02, hue),
+                oklch(0.72, 0.15, 22));
+        }
+        let primary = oklch(0.48, chroma, hue);
+        return root.full(
+            primary, primary,
+            oklch(0.965, vivid ? 0.028 : 0.012, hue),
+            oklch(0.935, vivid ? 0.045 : 0.020, hue),
+            oklch(0.99, vivid ? 0.012 : 0.005, hue),
+            oklch(0.23, 0.02, hue),
+            oklch(0.44, vivid ? 0.035 : 0.025, hue),
+            oklch(0.87, vivid ? 0.035 : 0.020, hue),
+            oklch(0.52, 0.19, 27));
+    }
+
+    // The foundation of palette `id` in one scheme. Material You takes its
+    // hue from `seed`, the system's accent.
+    public pure function foundation(id: string, dark: bool, seed: color) -> ThemeFoundation {
+        // Flectar's own. The default dark follows Runleaf's soft theme: a
+        // neutral #1e1e1e ground with a bright, readable blue.
+        return id == "teal" ? (dark ? root.basic(#006b7a, #61a3ad, #0b1519, #122026, #e5f0f2, #294047, #b73731)
+                : root.basic(#006b7a, #006b7a, #edf5f7, #fbfefe, #173039, #c8dadd, #b73731))
+            : id == "green" ? (dark ? root.basic(#2f6f44, #7ea68b, #101711, #182019, #e9f0e6, #344039, #b73731)
+                : root.basic(#2f6f44, #2f6f44, #f1f5ef, #fcfdfb, #213026, #ccd8c8, #b73731))
+            : id == "purple" ? (dark ? root.basic(#78418a, #ab89b7, #171119, #201722, #f1e8f3, #46354a, #b73731)
+                : root.basic(#78418a, #78418a, #f6f1f7, #fdfbfe, #332537, #dfd0e2, #b73731))
+            // Material.
+            : id == "material-you" ? root.tonal(seed, false, dark)
+            : id == "expressive-violet" ? root.tonal(oklch(0.5, 0.17, 300), true, dark)
+            : id == "expressive-tangerine" ? root.tonal(oklch(0.5, 0.17, 48), true, dark)
+            : id == "expressive-matcha" ? root.tonal(oklch(0.5, 0.17, 138), true, dark)
+            : id == "expressive-ocean" ? root.tonal(oklch(0.5, 0.17, 238), true, dark)
+            : id == "expressive-rose" ? root.tonal(oklch(0.5, 0.17, 358), true, dark)
+            // Accessibility, after GitHub's and Slack's: 7:1 text with
+            // strong edges, blue and orange in place of green and red, and a
+            // low-glare dimmed scheme.
+            : id == "high-contrast" ? (dark ? root.full(#409eff, #71b7ff, #010409, #0a0c10, #0a0c10, #ffffff, #f0f3f6, #7a828e, #ff6a69)
+                : root.full(#0349b4, #0349b4, #ffffff, #eef1f4, #ffffff, #0e1116, #24292f, #20252c, #a0111f))
+            : id == "colorblind" ? (dark ? root.full(#1f6feb, #4493f8, #0d1117, #010409, #151b23, #f0f6fc, #9fa6ae, #3d444d, #db6d28)
+                : root.full(#0969da, #0969da, #f6f8fa, #f6f8fa, #ffffff, #1f2328, #59636e, #d1d9e0, #bc4c00))
+            : id == "dimmed" ? (dark ? root.full(#4184e4, #6cb6ff, #212830, #262c36, #2a313c, #d1d7e0, #a0a8b3, #3d444d, #c93c37)
+                : root.full(#2f62a8, #2f62a8, #eeeeea, #e9e8e3, #f7f6f2, #2b2f33, #5e646b, #d3d1cb, #a8322d))
+            // Community palettes.
+            : id == "catppuccin" ? (dark ? root.full(#cba6f7, #cba6f7, #181825, #181825, #1e1e2e, #cdd6f4, #a6adc8, #313244, #f38ba8)
+                : root.full(#1e66f5, #1e66f5, #dce0e8, #e6e9ef, #eff1f5, #4c4f69, #5c5f77, #ccd0da, #d20f39))
+            : id == "nord" ? (dark ? root.full(#88c0d0, #88c0d0, #2e3440, #2e3440, #3b4252, #eceff4, #b8c0cf, #4c566a, #bf616a)
+                : root.full(#4f6f9d, #4f6f9d, #e5e9f0, #e5e9f0, #eceff4, #2e3440, #4c566a, #d8dee9, #a8434e))
+            : id == "solarized" ? (dark ? root.full(#268bd2, #4ea3e3, #002b36, #002b36, #073642, #eee8d5, #a3b0b0, #0f4553, #dc322f)
+                : root.full(#2176b5, #2176b5, #eee8d5, #eee8d5, #fdf6e3, #073642, #4f646b, #e0d9c3, #c9302c))
+            : id == "rose-pine" ? (dark ? root.full(#c4a7e7, #c4a7e7, #191724, #191724, #1f1d2e, #e0def4, #a19dba, #403d52, #eb6f92)
+                : root.full(#286983, #286983, #faf4ed, #f2e9e1, #fffaf3, #575279, #6e6a86, #dfdad9, #a54a63))
+            : id == "gruvbox" ? (dark ? root.full(#fe8019, #fabd2f, #1d2021, #1d2021, #282828, #ebdbb2, #bdae93, #3c3836, #fb4934)
+                : root.full(#af3a03, #076678, #f2e5bc, #f2e5bc, #fbf1c7, #3c3836, #665c54, #d5c4a1, #9d0006))
+            : id == "dracula" ? (dark ? root.full(#bd93f9, #bd93f9, #21222c, #21222c, #282a36, #f8f8f2, #b0b3c6, #44475a, #ff5555)
+                : root.full(#644ac9, #644ac9, #f3efdf, #f3efdf, #fffbeb, #1f1f1f, #635d45, #ded8c2, #cb3a2a))
+            // Runleaf's other terminal themes.
+            : id == "runleaf-warm" ? (dark ? root.full(#e4b092, #e4b092, #252321, #252321, #2d2a27, #e8e0d6, #b5aaa0, #45403b, #e0a3a0)
+                : root.full(#9a5b3a, #9a5b3a, #f3eee8, #f3eee8, #fbf8f4, #2e2925, #6b6058, #ddd4ca, #a8322d))
+            : id == "runleaf-cool" ? (dark ? root.full(#b5c7ea, #a8c3ec, #20252e, #20252e, #282e39, #e0e7ef, #a5b1c1, #3a4454, #e4a1af)
+                : root.full(#3b5b8f, #3b5b8f, #eef1f5, #eef1f5, #f9fafc, #1f2733, #556172, #d3dae4, #a83246))
+            : id == "runleaf-leaf" ? (dark ? root.full(#dcff6f, #70d9c2, #101514, #101514, #171e1c, #e9efe9, #9cafa8, #2a3532, #ff8a7e)
+                : root.full(#3f6b12, #1f7a68, #eef3ee, #eef3ee, #fafcf9, #1b2420, #4e5f58, #d0dbd4, #b3362b))
+            // Default.
+            : dark ? root.full(#89b4fa, #89b4fa, #1e1e1e, #222222, #262626, #eeeeee, #b4b4b4, #393939, #c94f4f)
+            : root.full(#0969da, #0969da, #f2f2f0, #f0f0ee, #ffffff, #202120, #72736f, #d9d9d6, #b73731);
+    }
+}

@@ -3,7 +3,7 @@ import { AgentAccess } from "../agent-access.slint";
 import { Button } from "button.slint";
 import { Switch } from "controls.slint";
 import { SettingsSelectRow, SettingsSwitchRow } from "settings-components.slint";
-import { AppTheme, LayoutMetrics, SettingsMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, SettingsMetrics, ThemeUtilities } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Icons } from "../look.slint";
 
@@ -349,7 +349,7 @@ export component AgentAccessPage inherits VerticalLayout {
                         single-line: false;
                         wrap: word-wrap;
                         selection-background-color: AppTheme.accent;
-                        selection-foreground-color: white;
+                        selection-foreground-color: ThemeUtilities.contrasting-foreground(AppTheme.accent);
                         accessible-label: AgentAccess.local-http
                             ? @tr("Address for MCP apps")
                             : @tr("Setup for the chosen app");

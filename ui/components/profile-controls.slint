@@ -1,6 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
 import { AccountRow, MailProfileRow, ProfileMemberRow } from "../models.slint";
-import { AppTheme, LayoutMetrics, MotionSettings } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, MotionSettings, ThemeUtilities } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Avatar } from "avatar.slint";
 import { Button } from "button.slint";
@@ -240,7 +240,7 @@ export component ProfileMemberChoice inherits FocusVisibleScope {
             width: 12px;
             height: 12px;
             source: Icons.check;
-            colorize: white;
+            colorize: ThemeUtilities.contrasting-foreground(AppTheme.accent);
             accessible-role: none;
         }
     }

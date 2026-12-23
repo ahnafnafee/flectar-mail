@@ -24,7 +24,8 @@ export component BadgeFace inherits Rectangle {
         : root.tone == "destructive" ? AppTheme.destructive
         : AppTheme.fill-pressed;
     private property <color> ink: root.tone == "accent" ? AppTheme.accent
-        : root.tone == "solid" || root.tone == "destructive" ? white
+        : root.tone == "solid" ? AppTheme.on-primary
+        : root.tone == "destructive" ? AppTheme.on-destructive
         : AppTheme.secondary;
 
     // Filling the control by percentage is what makes Slint build the face

@@ -1,6 +1,6 @@
 import { Button } from "button.slint";
 import { AccountProblem, AccountStatus } from "../models.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, ThemeUtilities } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Icons } from "../look.slint";
 
@@ -104,7 +104,7 @@ export component AccountStatusPanel inherits Rectangle {
                     single-line: false;
                     wrap: word-wrap;
                     selection-background-color: AppTheme.accent;
-                    selection-foreground-color: white;
+                    selection-foreground-color: ThemeUtilities.contrasting-foreground(AppTheme.accent);
                     accessible-label: root.status.reason;
                 }
 

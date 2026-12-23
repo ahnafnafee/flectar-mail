@@ -3687,6 +3687,14 @@ impl Default for CustomTheme {
             dark_surface: "#18191A".into(),
             dark_text: "#F3F3F2".into(),
             dark_border: "#3A3B3C".into(),
+            light_accent: String::new(),
+            light_sidebar: String::new(),
+            light_muted: String::new(),
+            light_danger: String::new(),
+            dark_accent: String::new(),
+            dark_sidebar: String::new(),
+            dark_muted: String::new(),
+            dark_danger: String::new(),
         }
     }
 }
@@ -4419,11 +4427,21 @@ pub struct Settings {
     /// The same for Junk.
     #[serde(default)]
     pub empty_junk_after_days: u32,
-    /// Named application palette: "default" | "teal" | "green" | "purple" | "custom".
+    /// Named application palette, one of THEME_PRESETS.
     #[serde(default = "default_theme_preset")]
     pub theme_preset: String,
     #[serde(default)]
     pub custom_theme: CustomTheme,
+    /// "standard" | "medium" | "high" (normalize_theme_contrast).
+    #[serde(default = "default_theme_contrast")]
+    pub theme_contrast: String,
+    /// An accent color, "#RRGGBB", laid over the palette. Empty keeps the
+    /// palette's own.
+    #[serde(default)]
+    pub theme_accent: String,
+    /// "none" | "subtle" | "strong" (normalize_theme_tint).
+    #[serde(default = "default_theme_tint")]
+    pub theme_surface_tint: String,
     /// Show sender identity images in the mail list and reading pane.
     /// Existing settings blobs predate this option, so avatars remain visible
     /// unless the user explicitly turns them off.
@@ -4990,6 +5008,14 @@ fn default_theme_preset() -> String {
     "default".into()
 }
 
+fn default_theme_contrast() -> String {
+    "standard".into()
+}
+
+fn default_theme_tint() -> String {
+    "none".into()
+}
+
 fn default_preview_lines() -> u8 {
     1
 }
@@ -5010,6 +5036,9 @@ impl Default for Settings {
             empty_junk_after_days: 0,
             theme_preset: default_theme_preset(),
             custom_theme: CustomTheme::default(),
+            theme_contrast: default_theme_contrast(),
+            theme_accent: String::new(),
+            theme_surface_tint: default_theme_tint(),
             show_avatars: true,
             group_mail_by_date: true,
             list_density: ListDensity::Comfortable,

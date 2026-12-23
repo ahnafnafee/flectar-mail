@@ -1390,13 +1390,11 @@ fn apply_theme(app: &AppWindow, settings: &Settings, change: SettingsChange) {
     );
 
     let theme = app.global::<AppTheme>();
-    theme.set_preset(
-        match settings.theme_preset.as_str() {
-            "teal" | "green" | "purple" | "custom" => settings.theme_preset.as_str(),
-            _ => "default",
-        }
-        .into(),
-    );
+    theme.set_preset(flectar_mail_core::models::normalize_theme_preset(&settings.theme_preset).into());
+    if let Some(accent) = crate::theme::system_accent() {
+        theme.set_system_accent(accent);
+    }
+    crate::theme::ThemeAdjustments::saved(settings).apply(&theme);
 
     // Compare with the palette saved before the first edit, since the
     // window now shows the preview. A reset or a new look always replaces it.
