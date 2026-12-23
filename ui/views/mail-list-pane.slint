@@ -508,8 +508,7 @@ export component MailListPane inherits FocusScope {
     private property <bool> selection-mode: root.selection-count > 0;
     // Four pixels above and below the icon buttons keeps the selection row
     // dense while preserving equal optical breathing room on both sides.
-    private property <length> bulk-toolbar-height: root.selection-mode
-        ? LayoutMetrics.desktop-icon-button-size + 8px : 0px;
+    private property <length> bulk-toolbar-height: LayoutMetrics.desktop-icon-button-size + 8px;
     // A phone's navigation along the bottom of the window covers the bottom
     // of the list, which keeps room for it below its last row.
     in property <length> navigation-height: 0px;
@@ -1226,12 +1225,11 @@ export component MailListPane inherits FocusScope {
                             y: 4px;
                             width: LayoutMetrics.desktop-icon-button-size;
                             height: LayoutMetrics.desktop-icon-button-size;
-                            opacity: root.selection-mode ? 1 : 0;
-                            enabled: root.selection-mode && root.emails.length > 0;
-                            checked: WholeListUi.all;
+                            enabled: root.emails.length > 0;
+                            checked: root.selection-mode && WholeListUi.all;
                             indeterminate: root.selection-mode && !WholeListUi.all;
+                            accessible-id: "bulk-select-all-checkbox";
                             accessible-label: self.checked ? @tr("Clear selection") : @tr("Select all");
-                            animate opacity { duration: 120ms; enabled: MotionSettings.enabled; }
                             toggled(checked) => { root.set_all_emails_checked(checked); }
                         }
 
@@ -1262,6 +1260,7 @@ export component MailListPane inherits FocusScope {
                             animate opacity { duration: 120ms; enabled: MotionSettings.enabled; }
 
                             ToolbarIconButton {
+                                interactive: root.selection-mode;
                                 x: 0px;
                                 icon: Icons.archive;
                                 icon-color: root.secondary-text;
@@ -1271,6 +1270,7 @@ export component MailListPane inherits FocusScope {
                                 clicked => { root.bulk_message_action("archive"); }
                             }
                             ToolbarIconButton {
+                                interactive: root.selection-mode;
                                 x: LayoutMetrics.desktop-icon-button-size;
                                 icon: Icons.alert;
                                 icon-color: root.secondary-text;
@@ -1280,6 +1280,7 @@ export component MailListPane inherits FocusScope {
                                 clicked => { root.bulk_message_action("spam"); }
                             }
                             ToolbarIconButton {
+                                interactive: root.selection-mode;
                                 x: 2 * LayoutMetrics.desktop-icon-button-size;
                                 icon: Icons.trash;
                                 icon-color: root.secondary-text;
@@ -1294,6 +1295,7 @@ export component MailListPane inherits FocusScope {
                                 height: root.bulk-button-size;
 
                                 ToolbarIconButton {
+                                    interactive: root.selection-mode;
                                     icon: Icons.kebab-horizontal;
                                     icon-color: root.secondary-text;
                                     hover-background: root.muted-control-bg;
@@ -1526,6 +1528,7 @@ export component MailListPane inherits FocusScope {
                                 private property <color> fill: mail-data.checked ? root.accent-soft
                                     : mail-data.selected ? (MailListMetrics.accent-selection && !root.compact ? root.accent : root.selected-row)
                                     : self.hovered ? root.muted-control-bg
+                                    : mail-data.unread && !entry.is_header ? (TabStripMetrics.layered ? root.accent.with-alpha(0.08) : root.surface.mix(root.accent, 0.92))
                                     : TabStripMetrics.layered ? transparent : root.surface;
                                 private property <bool> touch-pending: false;
                                 private property <bool> long-press-triggered: false;
@@ -1877,7 +1880,8 @@ export component MailListPane inherits FocusScope {
                                                     height: root.dense ? root.dense-row-height : root.sender-line;
                                                     text: mail-data.sender;
                                                     color: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
-                                                        ? MailListMetrics.selected-ink : root.heading;
+                                                        ? MailListMetrics.selected-ink
+                                                        : mail-data.unread ? root.heading : root.body-text;
                                                     font-size: root.dense ? TypeScale.body : TypeScale.body-large;
                                                     font-weight: mail-data.unread ? MailListMetrics.unread-weight : 400;
                                                     overflow: elide;
@@ -1895,7 +1899,8 @@ export component MailListPane inherits FocusScope {
                                                     text: mail-data.subject == "" ? @tr("(No subject)") : mail-data.subject;
                                                     color: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
                                                         ? MailListMetrics.selected-ink
-                                                        : MailListMetrics.unread-subject-in-accent && mail-data.unread ? root.accent : root.body-text;
+                                                        : mail-data.unread ? (MailListMetrics.unread-subject-in-accent ? root.accent : root.heading)
+                                                        : root.body-text.mix(root.secondary-text, 0.6);
                                                     font-size: TypeScale.body;
                                                     font-weight: mail-data.unread ? MailListMetrics.unread-subject-weight : 400;
                                                     overflow: elide;
