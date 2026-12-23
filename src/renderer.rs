@@ -785,6 +785,15 @@ impl GpuEmailRenderer {
         if let Some(painter) = backend.cpu_painter.as_mut() {
             painter.resize(width, height);
         }
+        // Painted tiles are textures of their own; Vello's scratch buffers
+        // only matter while painting new ones.
+        #[cfg(feature = "gpu-renderer")]
+        {
+            if let Some(renderer) = backend.renderer.as_mut() {
+                renderer.release_scratch();
+            }
+            backend.scene = vello::Scene::new();
+        }
     }
 
     /// The tiles held now, for the view after `release_caches`.

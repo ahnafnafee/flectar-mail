@@ -776,6 +776,16 @@ impl WgpuEngine {
         Ok(())
     }
 
+    /// Drop pooled scratch buffers and `image`; the next recording allocates them again.
+    pub(crate) fn release_scratch(&mut self, image: Option<ResourceId>) {
+        for buf in self.pool.bufs.drain().flat_map(|(_, bufs)| bufs) {
+            buf.destroy();
+        }
+        if let Some((texture, _view)) = image.and_then(|id| self.bind_map.image_map.remove(&id)) {
+            texture.destroy();
+        }
+    }
+
     pub fn get_download(&self, buf: BufferProxy) -> Option<&Buffer> {
         self.downloads.get(&buf.id)
     }

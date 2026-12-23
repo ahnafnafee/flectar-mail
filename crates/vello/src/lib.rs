@@ -547,6 +547,15 @@ impl Renderer {
         }
     }
 
+    /// Free the GPU scratch buffers and image atlas that rendering keeps for
+    /// reuse (Flectar: a few hundred MiB at the fixed buffer sizes). The next
+    /// render allocates them again and re-uploads its images.
+    pub fn release_scratch(&mut self) {
+        let atlas = self.image_atlas.take().map(|proxy| proxy.id);
+        self.engine.release_scratch(atlas);
+        self.resolver = Resolver::new();
+    }
+
     /// Marks `image` as dirty in the atlas cache, so its override texture will be recopied on
     /// the next render that uses it.
     ///
