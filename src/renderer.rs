@@ -615,16 +615,27 @@ impl GpuEmailRenderer {
                 // Suspend means no frame will paint until resume, so
                 // give the Vello pipeline (and its VRAM) back instead
                 // of holding a GPU device for a hidden window.
-                backend.renderer = None;
-                backend.gpu_context = None;
-                backend.scene = vello::Scene::new();
+                // `initialize_gpu` rebuilds it lazily on resume.
+                #[cfg(all(test, feature = "gpu-renderer"))]
+                if backend.renderer.is_some() {
+                    backend.gpu_teardown_count += 1;
+                }
+                if backend.renderer.is_some() || backend.gpu_context.is_some() {
+                    backend.renderer = None;
+                    backend.gpu_context = None;
+                    backend.scene = vello::Scene::new();
+                }
+                // Bump even on the CPU path: renderers sharing this
+                // backend must forget their device tiles on resume.
                 backend.device_generation += 1;
                 self.tiles_generation = backend.device_generation;
             }
         }
         drop(backend);
+        // Repaint (or, while suspended, stay dirty for resume).
         self.last_size = None;
         self.dirty = self.email.is_some();
+        self.region_dirty = self.email.is_some();
     }
 
     pub fn clear(&mut self) {

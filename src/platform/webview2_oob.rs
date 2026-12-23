@@ -198,7 +198,11 @@ mod windows_impl {
     /// tells Chromium to release its GPU compositor surfaces; dropping the
     /// COM interface alone only drops a reference count.
     fn close_controller(data: &WindowUserData) {
-        if let Some(controller) = data.controller.borrow_mut().take() {
+        // Take the controller out of the RefCell first: `Close()` can
+        // synchronously re-enter `wnd_proc` (e.g. WM_SIZE), and a held
+        // `borrow_mut` would panic on the next `borrow()`.
+        let controller = data.controller.borrow_mut().take();
+        if let Some(controller) = controller {
             unsafe {
                 let _ = controller.SetIsVisible(false);
                 let _ = controller.Close();
@@ -208,13 +212,15 @@ mod windows_impl {
 
     /// Free the `Box<WindowUserData>` stored in GWLP_USERDATA.
     /// Must only run from WM_NCDESTROY, after WM_DESTROY has
-    /// already closed the controller.
+    /// already closed the controller. The pointer is cleared
+    /// before the Box is dropped, so a re-entrant `wnd_proc`
+    /// sees a null pointer and the Box is freed exactly once.
     unsafe fn free_user_data(hwnd: HWND) {
-        let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
+        let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut WindowUserData;
         if !ptr.is_null() {
             unsafe {
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-                drop(Box::from_raw(ptr as *mut WindowUserData));
+                drop(Box::from_raw(ptr));
             }
         }
     }
@@ -394,16 +400,12 @@ mod windows_impl {
         // it via `free_user_data`. Early-return paths below that
         // `DestroyWindow` before the message loop also go through
         // `WM_NCDESTROY`, so the Box is freed exactly once.
-        let user_data: &'static mut WindowUserData = Box::leak(Box::new(WindowUserData {
+        let user_data: *mut WindowUserData = Box::leak(Box::new(WindowUserData {
             controller: RefCell::new(None),
             outcome: outcome.clone(),
         }));
         unsafe {
-            SetWindowLongPtrW(
-                hwnd,
-                GWLP_USERDATA,
-                (&*user_data as *const WindowUserData) as isize,
-            );
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, user_data as isize);
         }
 
         let raw_hwnd = hwnd.0 as isize;
@@ -641,7 +643,9 @@ mod windows_impl {
             let _ = unsafe { controller.SetBounds(rect) };
         }
         let _ = unsafe { controller.SetIsVisible(true) };
-        *user_data.controller.borrow_mut() = Some(controller);
+        unsafe {
+            (*user_data).controller.borrow_mut().replace(controller);
+        }
 
         let _ = unsafe { ShowWindow(hwnd, SW_SHOWNORMAL) };
         let _ = unsafe { SetForegroundWindow(hwnd) };
@@ -665,15 +669,19 @@ mod windows_impl {
             }
         }
 
-        // WM_DESTROY already closed the controller and WM_NCDESTROY
-        // freed `user_data`. Drop the remaining COM references so
-        // Chromium's GPU process can exit: `webview` alone keeps
-        // the compositor alive until it is dropped.
+        // Normal exit is WM_DESTROY (controller `Close()`ed) then
+        // WM_NCDESTROY (`user_data` freed). If `GetMessageW` errored
+        // out instead, neither ran, so destroy the window now to
+        // close the controller and free `user_data` exactly once.
+        if unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } != 0 {
+            let _ = unsafe { DestroyWindow(hwnd) };
+        }
+        // Drop the remaining COM references so Chromium's GPU
+        // process can exit: `webview` alone keeps the compositor
+        // alive until it is dropped.
         drop(webview);
         drop(environment);
-        eprintln!(
-            "FLECTAR_WEBVIEW2 gpu_release: controller closed, webview+environment dropped"
-        );
+        eprintln!("FLECTAR_WEBVIEW2 gpu_release: controller closed, webview+environment dropped");
 
         outcome
             .lock()
