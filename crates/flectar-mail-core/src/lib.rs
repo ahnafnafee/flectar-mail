@@ -1507,6 +1507,24 @@ pub enum OutlookGraphOobConnectOutcome {
     Cancelled,
 }
 
+/// Outcome of a Gmail embedded-WebView (loopback) sign-in attempt.
+#[derive(Debug)]
+pub enum GmailEmbeddedOutcome {
+    Connected(OAuthAccountAdded),
+    FallbackToPaste {
+        pending: oauth::embedded::PendingEmbeddedAuth,
+        notice: String,
+        reason: String,
+    },
+    SwitchedToBrowser {
+        pending: oauth::embedded::PendingEmbeddedAuth,
+    },
+    TimedOut {
+        pending: oauth::embedded::PendingEmbeddedAuth,
+    },
+    Cancelled,
+}
+
 #[derive(Clone)]
 pub struct Core {
     /// Mail, contacts, folders, and mail-side durable actions.
@@ -1544,6 +1562,8 @@ pub struct Core {
     /// Active out-of-band (`urn:ietf:wg:oauth:2.0:oob`) Outlook Graph sign-in
     /// waiting for the user to paste the authorization code.
     pending_oob: Arc<std::sync::Mutex<Option<PendingOutlookGraphOob>>>,
+    /// Active embedded-WebView (Gmail loopback / Microsoft OOB) sign-in.
+    pending_embedded: Arc<std::sync::Mutex<Option<oauth::embedded::PendingEmbeddedAuth>>>,
     /// Fired by `notify_ui_ready` once the Slint UI has finished its startup
     /// show (the first-run intro). Account actors wait for this before
     /// touching OAuth tokens, so the OS keyring prompt never lands on top of
@@ -1754,6 +1774,7 @@ impl Core {
             embed: Arc::new(embed::EmbedState::new()),
             oauth_cancel: Arc::new(tokio::sync::Notify::new()),
             pending_oob: Arc::new(std::sync::Mutex::new(None)),
+            pending_embedded: Arc::new(std::sync::Mutex::new(None)),
             ui_ready: Arc::new(tokio::sync::Notify::new()),
             ai_router_lock: Arc::new(tokio::sync::Mutex::new(())),
             worker_swap_lock: Arc::new(tokio::sync::Mutex::new(())),
@@ -4037,6 +4058,21 @@ impl Core {
                 return Err(CoreError::Auth("sign-in cancelled".into()));
             }
         };
+        self.complete_oauth_outcome(provider, outcome).await
+    }
+
+    /// Persist an already-exchanged OAuth outcome (loopback, OOB or
+    /// embedded-WebView) as a new account, or reconnect the existing one.
+    async fn complete_oauth_outcome(
+        &self,
+        provider: Provider,
+        outcome: oauth::flow::OAuthOutcome,
+    ) -> Result<OAuthAccountAdded> {
+        let servers = match provider {
+            Provider::Gmail => &accounts::providers::GMAIL,
+            Provider::Microsoft => &accounts::providers::GRAPH,
+            Provider::Generic => return Err(CoreError::Auth("not an oauth provider".into())),
+        };
         let email = outcome.email.clone();
         let existing = self
             .db
@@ -4310,6 +4346,97 @@ impl Core {
 
         self.complete_outlook_graph_sign_in(entry.reauth_account_id, outcome)
             .await
+    }
+
+    /// Start a Gmail embedded-WebView (loopback) sign-in, trying embedded
+    /// capture first and falling back to the browser + paste field. Uses
+    /// the reverse-engineered Thunderbird Desktop client pair when no
+    /// Flectar registration is configured, so no portal registration is
+    /// needed. `capture_embedded` receives the pending round and returns
+    /// the captured code (or an embedded-capture outcome).
+    pub async fn start_gmail_embedded_with_capture<C, CFut, O>(
+        &self,
+        capture_embedded: C,
+        open_browser: O,
+    ) -> Result<GmailEmbeddedOutcome>
+    where
+        C: FnOnce(oauth::embedded::PendingEmbeddedAuth) -> CFut + Send,
+        CFut: Future<Output = oauth::oob_capture::OobCaptureResult> + Send,
+        O: FnOnce(String) -> std::result::Result<(), String> + Send,
+    {
+        credentials::check_available_async(self.credentials.clone()).await?;
+        self.recover_incomplete_account_credentials().await?;
+        let (client_id, client_secret) = oauth::providers::resolve_gmail_embedded_credentials(None)?;
+        let pending = oauth::embedded::authorize_embedded(
+            Provider::Gmail,
+            &client_id,
+            client_secret.as_deref(),
+            oauth::providers::GOOGLE.scopes,
+            None,
+            |_| Ok(()),
+        )
+        .await?;
+        *self
+            .pending_embedded
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(pending.clone());
+        match capture_embedded(pending.clone()).await {
+            oauth::oob_capture::OobCaptureResult::Captured(code) => {
+                let pending = self
+                    .pending_embedded
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take()
+                    .ok_or_else(|| CoreError::Auth("no Gmail embedded sign-in is in progress".into()))?;
+                let outcome = oauth::embedded::finish_embedded_code(pending, &code).await?;
+                Ok(GmailEmbeddedOutcome::Connected(
+                    self.complete_oauth_outcome(Provider::Gmail, outcome).await?,
+                ))
+            }
+            oauth::oob_capture::OobCaptureResult::Unavailable(reason) => {
+                let _ = open_browser(pending.auth_url.clone());
+                Ok(GmailEmbeddedOutcome::FallbackToPaste {
+                    pending,
+                    notice: oauth::oob_capture::EMBEDDED_UNAVAILABLE_NOTICE.to_owned(),
+                    reason,
+                })
+            }
+            oauth::oob_capture::OobCaptureResult::SwitchedToBrowser => {
+                Ok(GmailEmbeddedOutcome::SwitchedToBrowser { pending })
+            }
+            oauth::oob_capture::OobCaptureResult::TimedOut => {
+                Ok(GmailEmbeddedOutcome::TimedOut { pending })
+            }
+            oauth::oob_capture::OobCaptureResult::Cancelled => {
+                *self
+                    .pending_embedded
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+                Ok(GmailEmbeddedOutcome::Cancelled)
+            }
+        }
+    }
+
+    /// Complete the active Gmail embedded-WebView sign-in with a pasted
+    /// loopback authorization code.
+    pub async fn finish_gmail_embedded(&self, code: &str) -> Result<OAuthAccountAdded> {
+        let pending = {
+            let guard = self
+                .pending_embedded
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.clone()
+        }
+        .ok_or_else(|| CoreError::Auth("no Gmail embedded sign-in is in progress".into()))?;
+        let outcome = oauth::embedded::finish_embedded_code(pending, code).await?;
+        {
+            let mut guard = self
+                .pending_embedded
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *guard = None;
+        }
+        self.complete_oauth_outcome(Provider::Gmail, outcome).await
     }
 
     async fn complete_outlook_graph_sign_in(

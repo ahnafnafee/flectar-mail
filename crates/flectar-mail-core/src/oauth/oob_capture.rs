@@ -49,6 +49,72 @@ fn is_oob_redirect_uri(uri: &str) -> bool {
     )
 }
 
+/// Capture way (c): parse a loopback authorization code from a
+/// `http://127.0.0.1:<port>/?code=...&state=...` (or `localhost`) redirect.
+/// Returns `None` when `uri` is not the expected loopback redirect (normal
+/// navigation). Google Desktop clients accept any loopback port, so the
+/// embedded WebView capture only needs to watch this one address.
+pub fn parse_loopback_redirect_code(
+    uri: &str,
+    expected_redirect: &str,
+    expected_state: Option<&str>,
+) -> Option<std::result::Result<String, String>> {
+    let parsed = url::Url::parse(uri.trim()).ok()?;
+    let expected = url::Url::parse(expected_redirect.trim()).ok()?;
+    let same_endpoint = parsed.scheme() == expected.scheme()
+        && parsed.host_str() == expected.host_str()
+        && parsed.port_or_known_default() == expected.port_or_known_default()
+        && parsed.path() == expected.path();
+    if !same_endpoint {
+        return None;
+    }
+    let mut code = None;
+    let mut state = None;
+    let mut error = None;
+    let mut error_description = None;
+    for (key, value) in parsed.query_pairs() {
+        match key.as_ref() {
+            "code" if code.is_none() => code = Some(value.into_owned()),
+            "state" if state.is_none() => state = Some(value.into_owned()),
+            "error" if error.is_none() => error = Some(value.into_owned()),
+            "error_description" if error_description.is_none() => {
+                error_description = Some(value.into_owned())
+            }
+            _ => {}
+        }
+    }
+    if let Some(err) = error {
+        return Some(Err(format!(
+            "sign-in failed: {}",
+            error_description.unwrap_or(err)
+        )));
+    }
+    if let (Some(expected), Some(returned)) = (expected_state, state.as_deref())
+        && returned != expected
+    {
+        return Some(Err("oauth state mismatch".into()));
+    }
+    if let Some(extracted) = code
+        && !extracted.trim().is_empty()
+    {
+        return Some(Ok(extracted.trim().to_owned()));
+    }
+    Some(Err("the loopback redirect did not contain an authorization code".into()))
+}
+
+/// Dispatch: OOB `urn:ietf:wg:oauth:2.0:oob` first, then the expected
+/// loopback redirect. `expected_redirect` is `None` for pure OOB rounds.
+pub fn parse_embedded_redirect_code(
+    uri: &str,
+    expected_state: Option<&str>,
+    expected_redirect: Option<&str>,
+) -> Option<std::result::Result<String, String>> {
+    if let Some(res) = parse_oob_redirect_code(uri, expected_state) {
+        return Some(res);
+    }
+    expected_redirect.and_then(|redirect| parse_loopback_redirect_code(uri, redirect, expected_state))
+}
+
 fn is_oauth_code_char(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~')
 }
@@ -393,6 +459,41 @@ mod tests {
         assert_eq!(
             microsoft,
             Some(Ok("0.AXEA_gated-body-code-1234567890".to_owned()))
+        );
+    }
+
+    #[test]
+    fn loopback_capture_accepts_only_the_expected_redirect_and_state() {
+        let redirect = "http://127.0.0.1:53843/";
+        assert_eq!(
+            parse_loopback_redirect_code(
+                "http://127.0.0.1:53843/?code=4/0AX4F_fake&state=st1",
+                redirect,
+                Some("st1")
+            ),
+            Some(Ok("4/0AX4F_fake".to_owned()))
+        );
+        // Normal navigation and a foreign port are not captures.
+        assert_eq!(
+            parse_loopback_redirect_code("https://accounts.google.com/signin", redirect, Some("st1")),
+            None
+        );
+        assert_eq!(
+            parse_loopback_redirect_code("http://127.0.0.1:9999/?code=x&state=st1", redirect, Some("st1")),
+            None
+        );
+        assert!(matches!(
+            parse_loopback_redirect_code("http://127.0.0.1:53843/?code=x&state=wrong", redirect, Some("st1")),
+            Some(Err(msg)) if msg.contains("state mismatch")
+        ));
+        // Embedded dispatcher falls back to loopback when not OOB.
+        assert_eq!(
+            parse_embedded_redirect_code(
+                "http://localhost:53843/?code=4/0AX4F_localhost&state=st1",
+                Some("st1"),
+                Some("http://localhost:53843/")
+            ),
+            Some(Ok("4/0AX4F_localhost".to_owned()))
         );
     }
 

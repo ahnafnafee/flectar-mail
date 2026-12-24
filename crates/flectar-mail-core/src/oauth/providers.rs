@@ -54,6 +54,25 @@ pub const MS_GRAPH_DEFAULT_SCOPE: &str = "https://graph.microsoft.com/.default";
 /// (Flectar Mail's own Entra app registration plus tenant-admin approval)
 /// remains available by changing this constant alone.
 pub const OUTLOOK_GRAPH_DEFAULT_CLIENT_ID: &str = "d3590ed6-52b3-4102-aeff-aad2292ab01c";
+/// Built-in default OAuth client ID for the Microsoft loopback (IMAP/SMTP)
+/// embedded-WebView flow. Reverse-engineered from Thunderbird's
+/// `OAuth2Providers.sys.mjs` (`login.microsoftonline.com`, public client,
+/// no PKCE, `http://localhost` redirect). Verified live 2026-12-24: the
+/// authorize URL reaches the Microsoft sign-in page (no `invalid_client`).
+/// Unlike Google, Microsoft has not retired the loopback/OOB trick, so the
+/// embedded capture host only needs to watch `http://localhost:<port>/`.
+pub const MICROSOFT_LOOPBACK_DEFAULT_CLIENT_ID: &str = "9e5f94bc-e8a4-4e73-b8be-63364c29d753";
+/// Built-in default OAuth client pair for Gmail's embedded-WebView flow.
+/// Reverse-engineered from Thunderbird's `OAuth2Providers.sys.mjs`
+/// (`accounts.google.com`, Desktop type, `usePKCE: true`). Verified live
+/// 2026-12-24: `http://127.0.0.1:<port>/` and `http://localhost:<port>/`
+/// reach the Google sign-in page and the token endpoint returns
+/// `invalid_grant` for a fake code (pair accepted). Google kills OOB for
+/// this client (`"The out-of-band (OOB) flow has been blocked"`), so Gmail
+/// must use loopback capture, never OOB.
+pub const GMAIL_THUNDERBIRD_DESKTOP_CLIENT_ID: &str =
+    "406964657835-aq8lmia8j95dhl1a2bvharmfk3t1hgqj.apps.googleusercontent.com";
+pub const GMAIL_THUNDERBIRD_DESKTOP_CLIENT_SECRET: &str = "kSmqreRr0qwBWJgbf5Y-PjSU";
 /// What putting rules in a Microsoft mailbox needs: its inbox rules live in
 /// its settings, and the folders they file mail into are looked up by name.
 pub const MS_RULES_SCOPES: [&str; 2] = [MS_MAILBOX_SETTINGS_SCOPE, MS_MAIL_READ_BASIC_SCOPE];
@@ -377,6 +396,27 @@ pub fn resolve_outlook_graph_credentials(
         return checked_credentials(Provider::Microsoft, client_id, client_secret);
     }
     checked_credentials(Provider::Microsoft, OUTLOOK_GRAPH_DEFAULT_CLIENT_ID, None)
+}
+
+/// Resolve the OAuth registration for a Gmail embedded-WebView (loopback)
+/// sign-in. Order: the account's stored bundle, then user-configured /
+/// bundled Flectar registrations, then the reverse-engineered Thunderbird
+/// Desktop pair (no portal registration needed). The Desktop pair is only a
+/// fallback so existing Flectar registrations keep their audience.
+pub fn resolve_gmail_embedded_credentials(
+    bundle_registration: Option<(&str, Option<&str>)>,
+) -> Result<(String, Option<String>)> {
+    if let Some((client_id, client_secret)) = bundle_registration {
+        return checked_credentials(Provider::Gmail, client_id, client_secret);
+    }
+    if let Ok(entry) = resolve_credentials(Provider::Gmail) {
+        return Ok(entry);
+    }
+    checked_credentials(
+        Provider::Gmail,
+        GMAIL_THUNDERBIRD_DESKTOP_CLIENT_ID,
+        Some(GMAIL_THUNDERBIRD_DESKTOP_CLIENT_SECRET),
+    )
 }
 
 fn bundled_client_id_env(provider: Provider) -> &'static str {

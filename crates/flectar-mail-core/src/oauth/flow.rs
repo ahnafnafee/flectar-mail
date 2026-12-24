@@ -53,14 +53,14 @@ pub(crate) fn random_string(len: usize) -> String {
 }
 
 #[derive(serde::Deserialize)]
-struct ExchangeResponse {
-    access_token: String,
+pub(crate) struct ExchangeResponse {
+    pub(crate) access_token: String,
     #[serde(default)]
-    expires_in: Option<i64>,
+    pub(crate) expires_in: Option<i64>,
     #[serde(default)]
-    refresh_token: Option<String>,
+    pub(crate) refresh_token: Option<String>,
     #[serde(default)]
-    id_token: Option<String>,
+    pub(crate) id_token: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -70,7 +70,7 @@ struct OAuthIdentity {
     avatar_url: Option<String>,
 }
 
-fn valid_google_avatar_url(value: &str) -> Option<String> {
+pub(crate) fn valid_google_avatar_url(value: &str) -> Option<String> {
     let url = url::Url::parse(value).ok()?;
     let host = url.host_str()?.to_ascii_lowercase();
     (url.scheme() == "https"
@@ -552,11 +552,11 @@ where
     })
 }
 
-async fn exchange_code(token_url: &str, form: Vec<(String, String)>) -> Result<String> {
+pub(crate) async fn exchange_code(token_url: &str, form: Vec<(String, String)>) -> Result<String> {
     post_form(Owner::App, token_url, &form).await
 }
 
-fn parse_exchange_response(body: &str) -> Result<ExchangeResponse> {
+pub(crate) fn parse_exchange_response(body: &str) -> Result<ExchangeResponse> {
     serde_json::from_str(body).map_err(|_| {
         super::tokens::token_response_error(
             body,

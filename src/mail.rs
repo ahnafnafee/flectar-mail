@@ -4268,6 +4268,31 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    pub async fn start_gmail_embedded_with_capture<C, CFut, O>(
+        &self,
+        capture_embedded: C,
+        open_browser: O,
+    ) -> Result<flectar_mail_core::GmailEmbeddedOutcome, String>
+    where
+        C: FnOnce(flectar_mail_core::oauth::embedded::PendingEmbeddedAuth) -> CFut + Send + 'static,
+        CFut: std::future::Future<Output = flectar_mail_core::oauth::oob_capture::OobCaptureResult>
+            + Send
+            + 'static,
+        O: FnOnce(String) -> Result<(), String> + Send + 'static,
+    {
+        self.core
+            .start_gmail_embedded_with_capture(capture_embedded, open_browser)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub async fn finish_gmail_embedded(&self, code: &str) -> Result<flectar_mail_core::OAuthAccountAdded, String> {
+        self.core
+            .finish_gmail_embedded(code)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     pub async fn save_draft(&self, args: SaveDraftArgs) -> Result<i64, String> {
         self.core
             .save_draft(args)

@@ -15,7 +15,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 #[cfg(target_os = "windows")]
-use flectar_mail_core::oauth::oob_capture::{parse_oob_dom_payload, parse_oob_redirect_code};
+use flectar_mail_core::oauth::oob_capture::{
+    parse_embedded_redirect_code, parse_oob_dom_payload,
+};
 
 #[derive(Clone)]
 struct ActiveHost {
@@ -93,6 +95,20 @@ pub(crate) async fn capture_oob_code(
     timeout: Duration,
     host_handle: EmbeddedOobHostHandle,
 ) -> OobCaptureResult {
+    capture_embedded_code(auth_url, expected_state, None, owner_hwnd, timeout, host_handle).await
+}
+
+/// Run an embedded sign-in capture session. `expected_redirect` is the
+/// loopback redirect (`http://127.0.0.1:<port>/`) for Gmail Desktop clients
+/// or `None` for Microsoft OOB (`urn:ietf:wg:oauth:2.0:oob`) rounds.
+pub(crate) async fn capture_embedded_code(
+    auth_url: String,
+    expected_state: String,
+    expected_redirect: Option<String>,
+    owner_hwnd: Option<isize>,
+    timeout: Duration,
+    host_handle: EmbeddedOobHostHandle,
+) -> OobCaptureResult {
     // An empty expected state must never silently accept any code: without a
     // state to bind against, the capture falls through to the paste field
     // instead of guessing.
@@ -103,13 +119,20 @@ pub(crate) async fn capture_oob_code(
     }
     #[cfg(target_os = "windows")]
     {
-        windows_impl::capture_oob_code(auth_url, expected_state, owner_hwnd, timeout, host_handle)
-            .await
+        windows_impl::capture_embedded_code(
+            auth_url,
+            expected_state,
+            expected_redirect,
+            owner_hwnd,
+            timeout,
+            host_handle,
+        )
+        .await
     }
 
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = (auth_url, expected_state, owner_hwnd, timeout, host_handle);
+        let _ = (auth_url, expected_state, expected_redirect, owner_hwnd, timeout, host_handle);
         OobCaptureResult::Unavailable("Embedded WebView2 sign-in is only supported on Windows".into())
     }
 }
@@ -282,9 +305,10 @@ mod windows_impl {
         unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
     }
 
-    pub(super) async fn capture_oob_code(
+    pub(super) async fn capture_embedded_code(
         auth_url: String,
         expected_state: String,
+        expected_redirect: Option<String>,
         owner_hwnd: Option<isize>,
         timeout: Duration,
         host_handle: EmbeddedOobHostHandle,
@@ -296,6 +320,7 @@ mod windows_impl {
                 let result = run_webview2_sta_loop(
                     &auth_url,
                     &expected_state,
+                    expected_redirect.as_deref(),
                     owner_hwnd,
                     timeout,
                     &host_handle,
@@ -314,6 +339,7 @@ mod windows_impl {
     fn run_webview2_sta_loop(
         auth_url: &str,
         expected_state: &str,
+        expected_redirect: Option<&str>,
         owner_hwnd: Option<isize>,
         timeout: Duration,
         host_handle: &EmbeddedOobHostHandle,
@@ -533,8 +559,10 @@ mod windows_impl {
             }
         };
 
-        // Capture way (a): NavigationStarting interception of urn:ietf:wg:oauth:2.0:oob?...
+        // Capture way (a): NavigationStarting interception of the OOB urn
+        // or the expected loopback redirect.
         let expected_state_nav = expected_state.to_owned();
+        let expected_redirect_nav = expected_redirect.map(str::to_owned);
         let outcome_nav = outcome.clone();
         let nav_starting_handler = NavigationStartingEventHandler::create(Box::new(
             move |_sender, args| {
@@ -542,9 +570,11 @@ mod windows_impl {
                     let mut uri_ptr = PWSTR::null();
                     if unsafe { args.Uri(&mut uri_ptr) }.is_ok() {
                         let uri = take_pwstr(uri_ptr);
-                        if let Some(parsed) =
-                            parse_oob_redirect_code(&uri, Some(&expected_state_nav))
-                        {
+                        if let Some(parsed) = parse_embedded_redirect_code(
+                            &uri,
+                            Some(&expected_state_nav),
+                            expected_redirect_nav.as_deref(),
+                        ) {
                             let _ = unsafe { args.SetCancel(true) };
                             match parsed {
                                 Ok(code) => {

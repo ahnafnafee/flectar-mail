@@ -8572,6 +8572,151 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             });
             return;
         }
+        if provider.as_str() == "gmail" {
+            let Some(core) = state_for_oauth.borrow().core.clone() else {
+                app.set_sync_status(UiMessage::plain(
+                    "Local mail data is unavailable. Retry startup.",
+                ));
+                return;
+            };
+            app.set_oauth_authorization_url("".into());
+            app.set_oauth_browser_error(false);
+            app.set_oauth_oob_error("".into());
+            app.set_oauth_oob_notice("".into());
+            app.set_oauth_oob_submitting(false);
+            app.set_oauth_oob_pending(false);
+            app.set_oauth_oob_provider("gmail".into());
+            app.set_oauth_oob_embedded_pending(true);
+            app.set_oauth_in_progress(true);
+            app.set_sync_status(UiMessage::plain("Finish sign-in in the Google window."));
+            #[cfg(target_os = "windows")]
+            let owner_hwnd = crate::window_chrome::main_window().map(|h| h as isize);
+            #[cfg(not(target_os = "windows"))]
+            let owner_hwnd: Option<isize> = None;
+            let updates = ui_task_tx_for_oauth.clone();
+            let browser_app = app.as_weak();
+            let opener = opener_for_oauth.clone();
+            let host_handle = embedded_host_for_oauth.clone();
+            runtime_for_oauth.spawn(async move {
+                let ui_app_capture = browser_app.clone();
+                let ui_app_result = browser_app.clone();
+                let result = core
+                    .start_gmail_embedded_with_capture(
+                        move |pending| async move {
+                            let url_for_ui = pending.auth_url.clone();
+                            let _ = ui_app_capture.upgrade_in_event_loop(move |app| {
+                                if app.get_oauth_in_progress() {
+                                    app.set_oauth_authorization_url(url_for_ui.into());
+                                }
+                            });
+                            let outcome = platform::webview2_oob::capture_embedded_code(
+                                pending.auth_url,
+                                pending.state,
+                                Some(pending.redirect_uri),
+                                owner_hwnd,
+                                flectar_mail_core::oauth::redirect::OAUTH_REDIRECT_TIMEOUT,
+                                host_handle,
+                            )
+                            .await;
+                            if matches!(
+                                outcome,
+                                flectar_mail_core::oauth::oob_capture::OobCaptureResult::Captured(_)
+                            ) {
+                                let _ = ui_app_capture.upgrade_in_event_loop(|app| {
+                                    if app.get_oauth_in_progress() {
+                                        app.set_oauth_oob_submitting(true);
+                                        app.set_sync_status(UiMessage::plain("Finishing sign-in…"));
+                                    }
+                                });
+                            }
+                            outcome
+                        },
+                        move |url| oauth_browser::begin(browser_app.clone(), url, opener.clone()),
+                    )
+                    .await;
+                match result {
+                    Ok(flectar_mail_core::GmailEmbeddedOutcome::Connected(added)) => {
+                        let accounts = core.load_account_snapshot().await.ok();
+                        let _ = updates
+                            .send(UiTaskUpdate {
+                                message: UiMessage::detail(
+                                    "Connected {}. Initial sync is running in the background.",
+                                    added.account.email,
+                                ),
+                                accounts,
+                                calendar_connections: core.load_calendar_connections().await.ok(),
+                                carddav_connections: core.load_carddav_connections().await.ok(),
+                                calendar_error: None,
+                                account_removal: None,
+                                clear_account_form: false,
+                                finishes_account_setup: false,
+                                finishes_oauth: true,
+                            })
+                            .await;
+                    }
+                    Ok(flectar_mail_core::GmailEmbeddedOutcome::FallbackToPaste { pending, notice, .. }) => {
+                        let _ = ui_app_result.upgrade_in_event_loop(move |app| {
+                            if app.get_oauth_in_progress() {
+                                app.set_oauth_oob_embedded_pending(false);
+                                app.set_oauth_oob_pending(true);
+                                app.set_oauth_oob_submitting(false);
+                                app.set_oauth_oob_error("".into());
+                                app.set_oauth_oob_notice(notice.into());
+                                app.set_oauth_authorization_url(pending.auth_url.into());
+                                app.set_sync_status(UiMessage::plain(
+                                    "Sign in, copy the code, paste it here",
+                                ));
+                            }
+                        });
+                    }
+                    Ok(flectar_mail_core::GmailEmbeddedOutcome::SwitchedToBrowser { .. }) => {}
+                    Ok(flectar_mail_core::GmailEmbeddedOutcome::TimedOut { pending }) => {
+                        let _ = ui_app_result.upgrade_in_event_loop(move |app| {
+                            if app.get_oauth_in_progress() && app.get_oauth_oob_embedded_pending() {
+                                app.set_oauth_authorization_url(pending.auth_url.into());
+                                app.set_oauth_oob_error(
+                                    "Sign-in timed out. Continue in your browser instead.".into(),
+                                );
+                                app.set_sync_status(UiMessage::plain(
+                                    "Sign-in timed out. Continue in your browser instead.",
+                                ));
+                            }
+                        });
+                    }
+                    Ok(flectar_mail_core::GmailEmbeddedOutcome::Cancelled) => {
+                        let _ = updates
+                            .send(UiTaskUpdate {
+                                message: UiMessage::plain("Sign-in was canceled."),
+                                accounts: None,
+                                calendar_connections: None,
+                                carddav_connections: None,
+                                calendar_error: None,
+                                account_removal: None,
+                                clear_account_form: false,
+                                finishes_account_setup: false,
+                                finishes_oauth: true,
+                            })
+                            .await;
+                    }
+                    Err(error) => {
+                        let _ = updates
+                            .send(UiTaskUpdate {
+                                message: UiMessage::detail("OAuth failed: {}", error),
+                                accounts: None,
+                                calendar_connections: None,
+                                carddav_connections: None,
+                                calendar_error: None,
+                                account_removal: None,
+                                clear_account_form: false,
+                                finishes_account_setup: false,
+                                finishes_oauth: true,
+                            })
+                            .await;
+                    }
+                }
+            });
+            return;
+        }
         let provider = match Provider::parse(provider.as_str()) {
             Some(provider @ (Provider::Gmail | Provider::Microsoft)) => provider,
             Some(Provider::Generic) | None => {
@@ -8918,29 +9063,29 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let code = code.to_string();
         let updates = ui_task_tx_for_oob_finish.clone();
         let ui_app = app.as_weak();
+        let is_gmail = app.get_oauth_oob_provider() == "gmail";
         runtime_for_oob_finish.spawn(async move {
-            match core.finish_outlook_graph_oob(&code).await {
-                Ok(account) => {
+            let result: Result<String, String> = if is_gmail {
+                core.finish_gmail_embedded(&code).await.map(|added| added.account.email).map_err(|e| e.to_string())
+            } else {
+                core.finish_outlook_graph_oob(&code).await.map(|account| account.email).map_err(|e| e.to_string())
+            };
+            match result {
+                Ok(email) => {
                     let accounts = core.load_account_snapshot().await.ok();
-                    let _ = updates
-                        .send(UiTaskUpdate {
-                            message: UiMessage::detail(
-                                "Connected {}. Initial sync is running in the background.",
-                                account.email,
-                            ),
-                            accounts,
-                            calendar_connections: core.load_calendar_connections().await.ok(),
-                            carddav_connections: core.load_carddav_connections().await.ok(),
-                            calendar_error: None,
-                            account_removal: None,
-                            clear_account_form: false,
-                            finishes_account_setup: false,
-                            finishes_oauth: true,
-                        })
-                        .await;
+                    let _ = updates.send(UiTaskUpdate {
+                        message: UiMessage::detail("Connected {}. Initial sync is running in the background.", email),
+                        accounts,
+                        calendar_connections: core.load_calendar_connections().await.ok(),
+                        carddav_connections: core.load_carddav_connections().await.ok(),
+                        calendar_error: None,
+                        account_removal: None,
+                        clear_account_form: false,
+                        finishes_account_setup: false,
+                        finishes_oauth: true,
+                    }).await;
                 }
-                Err(error) => {
-                    let message = error.to_string();
+                Err(message) => {
                     let _ = ui_app.upgrade_in_event_loop(move |app| {
                         app.set_oauth_oob_submitting(false);
                         if app.get_oauth_in_progress() && app.get_oauth_oob_pending() {

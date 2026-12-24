@@ -1,3 +1,4 @@
+pub mod embedded;
 pub mod flow;
 mod id_token;
 pub mod loopback;
