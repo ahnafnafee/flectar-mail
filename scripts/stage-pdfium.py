@@ -21,6 +21,8 @@ ASSETS = {
     "mac-x64": ("b29bbfe37efcad5b443fa3556c0485ec96fc1992d5b19d84df49d48fbed1d0d2", "lib/libpdfium.dylib"),
     "android-arm64": ("e74f8d3deb968dcf7e09a15152f19393df932ffc4e519149e61e8e0ee15c9753", "lib/libpdfium.so"),
     "android-x64": ("fd7f3afdae094549e77b44a95e88ff00cb59e84ba5eb5fc79470ccf10c85ccf9", "lib/libpdfium.so"),
+    "android-arm": ("e4270c933ba496681cde6274389b598d97383403acb75ec10fe8b8de1aa51007", "lib/libpdfium.so"),
+    "android-x86": ("f5d2f7d245f1eec6579df9b86f1d9b3836fe9fa74e39ec904b4aa1681b60cc91", "lib/libpdfium.so"),
     "ios-device-arm64": ("eb1687fd3398dd1632682915c41c1d0783dfc1d2ac513da63493c2e0d046402e", "lib/libpdfium.dylib"),
     "ios-simulator-arm64": ("e2fe1160057ea1cf3af75562babdd270f67e5e2bc68e5fbe5edc1f8fbc3b2473", "lib/libpdfium.dylib"),
     "ios-simulator-x64": ("4af23ca931ef1b742ca43b4aafb6a809d3b9aebf3304c54a5ef8215c5d4bbfb7", "lib/libpdfium.dylib"),
