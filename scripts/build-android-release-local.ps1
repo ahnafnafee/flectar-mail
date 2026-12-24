@@ -44,11 +44,8 @@ if (-not (Test-Path $wrapperExe)) {
     cmd /c "call `"C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat`" >NUL && cl /O2 /Fe:`"$wrapperExe`" scripts\android-clang-wrapper.c"
     if ($LASTEXITCODE -ne 0) { throw "clang wrapper build failed" }
 }
-# cc-rs looks for a real clang.exe beside the wrapper compiler.
-if (-not (Test-Path "$wrapperDir\clang.exe")) {
-    cmd /c mklink /H "$wrapperDir\clang.exe" "$toolchain\clang.exe" | Out-Null
-    if ($LASTEXITCODE -ne 0) { Copy-Item "$toolchain\clang.exe" "$wrapperDir\clang.exe" }
-}
+# (No clang.exe beside the wrapper: cc-rs would use it instead of the
+# wrapper, and without its NDK sysroot it finds no stddef.h.)
 $env:CC_aarch64_linux_android = $wrapperExe
 $env:CXX_aarch64_linux_android = $wrapperExe
 $env:AR_aarch64_linux_android = "$toolchain\llvm-ar.exe"

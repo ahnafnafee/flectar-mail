@@ -14,7 +14,7 @@ int main(int argc, char **argv) {
     /* Find clang.exe beside the wrapper, else in the NDK bin dir. */
     char clang_path[MAX_PATH];
     snprintf(clang_path, sizeof(clang_path), "%s\\clang.exe", dir);
-    if (!GetFileAttributesA(clang_path)) {
+    if (GetFileAttributesA(clang_path) == INVALID_FILE_ATTRIBUTES) {
         char *ndk = getenv("ANDROID_NDK_HOME");
         if (ndk) {
             snprintf(clang_path, sizeof(clang_path),
