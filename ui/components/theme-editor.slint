@@ -169,15 +169,18 @@ component ThemeColorChip inherits FocusVisibleScope {
         HorizontalLayout {
             padding-left: 8px;
             padding-right: 8px;
-            spacing: 7px;
+            spacing: 8px;
             alignment: stretch;
-            Rectangle {
-                width: 24px;
-                height: 24px;
-                border-radius: LayoutMetrics.small-radius;
-                border-width: 1px;
-                border-color: AppTheme.border;
-                background: root.value;
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 24px;
+                    height: 24px;
+                    border-radius: LayoutMetrics.small-radius;
+                    border-width: 1px;
+                    border-color: AppTheme.border;
+                    background: root.value;
+                }
             }
             VerticalLayout {
                 horizontal-stretch: 1;
@@ -300,7 +303,7 @@ export component RuntimeColorPicker inherits Rectangle {
     private property <string> hex-value: ThemeUtilities.color-to-hex(root.value);
     private property <bool> hex-valid: ThemeUtilities.valid-color(root.hex-value);
 
-    height: 222px;
+    height: picker-layout.preferred-height;
     border-radius: LayoutMetrics.corner-base * 0.9;
     border-width: 1px;
     border-color: AppTheme.border-subtle;
@@ -327,7 +330,7 @@ export component RuntimeColorPicker inherits Rectangle {
         root.edited(hsv(hue, root.saturation, root.brightness));
     }
 
-    VerticalBox {
+    picker-layout := VerticalLayout {
         padding: 12px;
         spacing: 10px;
 
@@ -441,7 +444,7 @@ export component RuntimeColorPicker inherits Rectangle {
             }
         }
 
-        HorizontalBox {
+        HorizontalLayout {
             height: 32px;
             spacing: 9px;
             Rectangle {
@@ -972,9 +975,9 @@ export component ThemeEditor inherits Rectangle {
             height: 26px;
             padding: 0px;
             spacing: 16px;
-            RadioButton { height: 26px; text: @tr("Standard"); checked: AppTheme.contrast == "standard"; clicked => { root.set-contrast("standard"); } }
-            RadioButton { height: 26px; text: @tr("Medium"); checked: AppTheme.contrast == "medium"; clicked => { root.set-contrast("medium"); } }
-            RadioButton { height: 26px; text: @tr("High"); checked: AppTheme.contrast == "high"; clicked => { root.set-contrast("high"); } }
+            RadioButton { horizontal-stretch: 0; height: 26px; text: @tr("Standard"); checked: AppTheme.contrast == "standard"; clicked => { root.set-contrast("standard"); } }
+            RadioButton { horizontal-stretch: 0; height: 26px; text: @tr("Medium"); checked: AppTheme.contrast == "medium"; clicked => { root.set-contrast("medium"); } }
+            RadioButton { horizontal-stretch: 0; height: 26px; text: @tr("High"); checked: AppTheme.contrast == "high"; clicked => { root.set-contrast("high"); } }
             Rectangle { horizontal-stretch: 1; }
         }
 
@@ -983,9 +986,9 @@ export component ThemeEditor inherits Rectangle {
             height: 26px;
             padding: 0px;
             spacing: 16px;
-            RadioButton { height: 26px; text: @tr("None"); checked: AppTheme.surface-tint == "none"; clicked => { root.set-tint("none"); } }
-            RadioButton { height: 26px; text: @tr("Subtle"); checked: AppTheme.surface-tint == "subtle"; clicked => { root.set-tint("subtle"); } }
-            RadioButton { height: 26px; text: @tr("Strong"); checked: AppTheme.surface-tint == "strong"; clicked => { root.set-tint("strong"); } }
+            RadioButton { horizontal-stretch: 0; height: 26px; text: @tr("None"); checked: AppTheme.surface-tint == "none"; clicked => { root.set-tint("none"); } }
+            RadioButton { horizontal-stretch: 0; height: 26px; text: @tr("Subtle"); checked: AppTheme.surface-tint == "subtle"; clicked => { root.set-tint("subtle"); } }
+            RadioButton { horizontal-stretch: 0; height: 26px; text: @tr("Strong"); checked: AppTheme.surface-tint == "strong"; clicked => { root.set-tint("strong"); } }
             Rectangle { horizontal-stretch: 1; }
         }
 
@@ -1013,12 +1016,14 @@ export component ThemeEditor inherits Rectangle {
                 vertical-alignment: center;
             }
             RadioButton {
+                horizontal-stretch: 0;
                 height: 26px;
                 text: @tr("Light");
                 checked: !root.editing-dark;
                 clicked => { root.editing-dark = false; }
             }
             RadioButton {
+                horizontal-stretch: 0;
                 height: 26px;
                 text: @tr("Dark");
                 checked: root.editing-dark;
@@ -1058,7 +1063,6 @@ export component ThemeEditor inherits Rectangle {
         }
 
         if SettingsMetrics.offers-palette && AppTheme.preset == "custom" : RuntimeColorPicker {
-            height: 222px;
             value: root.current-value;
             edited(value) => { root.set-current-value(value); }
         }
