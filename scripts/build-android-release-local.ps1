@@ -39,7 +39,7 @@ $env:JNI_DIR = $jniDirUnix
 Write-Host "== Build NDK clang wrapper (real exe; NDK scripts fail as linkers) =="
 $wrapperDir = "$root\target\android\toolchain"
 New-Item -ItemType Directory -Force -Path $wrapperDir | Out-Null
-$wrapperExe = "$wrapperDir\aarch64-linux-android26-clang.exe"
+$wrapperExe = "$wrapperDir\cc-aarch64-linux-android26.exe"
 if (-not (Test-Path $wrapperExe)) {
     cmd /c "call `"C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat`" >NUL && cl /O2 /Fe:`"$wrapperExe`" scripts\android-clang-wrapper.c"
     if ($LASTEXITCODE -ne 0) { throw "clang wrapper build failed" }
