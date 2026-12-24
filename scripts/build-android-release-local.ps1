@@ -46,12 +46,12 @@ if (-not (Test-Path $wrapperExe)) {
 }
 # (No clang.exe beside the wrapper: cc-rs would use it instead of the
 # wrapper, and without its NDK sysroot it finds no stddef.h.)
-# cc-rs uses the NDK bash-script compilers (execve, no cmdline limit);
-# only the Rust linker needs a real exe: NDK ld.lld.
+# cc-rs uses the NDK bash-script compilers; Rust's linker is the real
+# clang.exe via platform/android/.cargo/config.toml (linker-flavor clang).
 $env:CC_aarch64_linux_android = "$toolchain\aarch64-linux-android26-clang"
 $env:CXX_aarch64_linux_android = "$toolchain\aarch64-linux-android26-clang++"
 $env:AR_aarch64_linux_android = "$toolchain\llvm-ar.exe"
-$env:CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER = "$toolchain\ld.lld.exe"
+Remove-Item Env:CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER -ErrorAction SilentlyContinue
 
 Write-Host "== Rust release libraries (arm64-v8a) =="
 & $bash -c 'export PATH=/c/Users/ahnaf/.rustup/toolchains/1.99.1-x86_64-pc-windows-msvc/bin:$PATH; bash scripts/build-android-libraries.sh "$TOOLCHAIN" "$JNI_DIR"'
