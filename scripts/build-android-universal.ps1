@@ -3,11 +3,13 @@
 # target/android/gradle-jni/<abi>/, stages PDFium for each ABI, then runs
 # Gradle :app:assembleRelease :app:bundleRelease. Gradle packages every
 # jniLibs folder found under target/android/gradle-jni, so the resulting
-# APK contains all ABIs (arm64-v8a, x86_64, armeabi-v7a by default).
+# APK contains all ABIs (arm64-v8a + x86_64 by default; armeabi-v7a and x86
+# are opt-in because skia-bindings has no prebuilt 32-bit binaries and
+# compiles Skia from source).
 # Signing uses the local test keystore (alias androiddebugkey, password
 # "android"), same as build-android-release-local.ps1.
 param(
-    [string[]]$Abis = @("arm64-v8a", "x86_64", "armeabi-v7a")
+    [string[]]$Abis = @("arm64-v8a", "x86_64")
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
@@ -21,6 +23,7 @@ $env:ANDROID_HOME = $sdk
 $env:ANDROID_SDK_ROOT = $sdk
 $env:ANDROID_NDK_HOME = $ndk
 $env:ANDROID_NDK_ROOT = $ndk
+$env:ANDROID_NDK = $ndk
 $env:CARGO_TARGET_DIR = "$root\target"
 $env:FLECTAR_ANDROID_VERSION_NAME = "0.1.0-beta.3"
 $env:FLECTAR_ANDROID_VERSION_CODE = "3"
