@@ -1,0 +1,62 @@
+# Local Windows driver for the Android release build.
+# Reuses scripts/build-android-libraries.sh (two Rust cdylib builds +
+# entry.c) and the Gradle wrapper, signing with the local test keystore
+# at ~/.local/share/flectar-mail/android/test-signing.keystore
+# (alias androiddebugkey, store/key password "android").
+# Produces target/android/release/flectar-mail.apk and .aab.
+# The production CI build (scripts/build-android-release.sh) uses the
+# pinned app/upload keystores and OAuth verification instead.
+$ErrorActionPreference = "Stop"
+$root = Split-Path -Parent $PSScriptRoot
+$bash = "C:\Program Files\Git\bin\bash.exe"
+$jdk = "C:\Program Files\Eclipse Adoptium\jdk-21.0.2.13-hotspot"
+$sdk = "$env:LOCALAPPDATA\Android\Sdk"
+$ndk = "$sdk\ndk\30.0.14904198"
+
+$env:JAVA_HOME = $jdk
+$env:ANDROID_HOME = $sdk
+$env:ANDROID_SDK_ROOT = $sdk
+$env:ANDROID_NDK_HOME = $ndk
+$env:ANDROID_NDK_ROOT = $ndk
+$env:CARGO_TARGET_DIR = "$root\target"
+$env:FLECTAR_ANDROID_VERSION_NAME = "0.1.0-beta.3"
+$env:FLECTAR_ANDROID_VERSION_CODE = "3"
+$env:FLECTAR_ANDROID_KEYSTORE = "$env:USERPROFILE\.local\share\flectar-mail\android\test-signing.keystore"
+$env:FLECTAR_ANDROID_KEYSTORE_PASSWORD = "android"
+$env:FLECTAR_ANDROID_KEY_ALIAS = "androiddebugkey"
+$env:FLECTAR_ANDROID_KEY_PASSWORD = "android"
+
+$toolchain = "$ndk\toolchains\llvm\prebuilt\windows-x86_64\bin"
+$jniDir = "$root\target\android\gradle-jni\arm64-v8a"
+New-Item -ItemType Directory -Force -Path $jniDir | Out-Null
+
+Write-Host "== Rust release libraries (arm64-v8a) =="
+$bashEnv = @"
+export PATH=/c/Users/ahnaf/.rustup/toolchains/1.99.1-x86_64-pc-windows-msvc/bin:`$PATH
+export CARGO_TARGET_DIR=$root/target
+export CC_aarch64_linux_android=$toolchain/aarch64-linux-android26-clang
+export CXX_aarch64_linux_android=$toolchain/aarch64-linux-android26-clang++
+export AR_aarch64_linux_android=$toolchain/llvm-ar
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$toolchain/aarch64-linux-android26-clang
+bash scripts/build-android-libraries.sh "$toolchain" "$jniDir"
+"@
+& $bash -c $bashEnv
+if ($LASTEXITCODE -ne 0) { throw "build-android-libraries.sh failed" }
+
+Write-Host "== Stage PDFium (cached) =="
+python scripts/stage-pdfium.py android-arm64 $jniDir --cache "$root\target\pdfium-downloads"
+if ($LASTEXITCODE -ne 0) { throw "stage-pdfium.py failed" }
+
+Write-Host "== Gradle assembleRelease + bundleRelease =="
+& "$root\platform\android\gradle\gradlew.bat" --no-daemon --project-cache-dir "$root\target\android\gradle-cache" -p "$root\platform\android\gradle" :app:assembleRelease :app:bundleRelease
+if ($LASTEXITCODE -ne 0) { throw "gradle release build failed" }
+
+$out = "$root\target\android\release"
+New-Item -ItemType Directory -Force -Path $out | Out-Null
+Copy-Item "$root\target\android\gradle\app\outputs\apk\release\app-release.apk" "$out\flectar-mail.apk" -Force
+Copy-Item "$root\target\android\gradle\app\outputs\bundle\release\app-release.aab" "$out\flectar-mail.aab" -Force
+
+Write-Host "== Verify APK signature =="
+& "$jdk\bin\jarsigner.exe" -verify "$out\flectar-mail.apk" | Select-Object -Last 3
+Write-Host "Release artifacts:"
+Get-ChildItem $out | Select Name, Length, LastWriteTime
