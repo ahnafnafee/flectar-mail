@@ -40,8 +40,9 @@ rustflags = ["-C", "link-arg=/STACK:8000000"]
 # relative path); cc-rs uses the NDK bash-script compilers via CC/CXX.
 rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384", "-C", "link-arg=-Wl,-z,defs"]
 
-linker = "C:/Users/ahnaf/AppData/Local/Android/Sdk/ndk/30.0.14904198/toolchains/llvm/prebuilt/windows-x86_64/bin/clang.exe"
-linker-flavor = "clang"
+[target.aarch64-linux-android.linker]
+flavor = "clang"
+path = "C:/Users/ahnaf/AppData/Local/Android/Sdk/ndk/30.0.14904198/toolchains/llvm/prebuilt/windows-x86_64/bin/clang.exe"
 
 [target.x86_64-linux-android]
 rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384", "-C", "link-arg=-Wl,-z,defs"]
