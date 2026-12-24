@@ -1,5 +1,0 @@
-# Rust's linker must be the real NDK clang.exe (finds its sysroot by
-# relative path); cc-rs uses the NDK bash-script compilers via CC/CXX.
-[target.aarch64-linux-android]
-linker = "C:/Users/ahnaf/AppData/Local/Android/Sdk/ndk/30.0.14904198/toolchains/llvm/prebuilt/windows-x86_64/bin/clang.exe"
-linker-flavor = "clang"
