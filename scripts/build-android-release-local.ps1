@@ -36,8 +36,21 @@ $jniDirUnix = $jniDir -replace '\\', '/' -replace '^([A-Za-z]):', '/$1'
 $env:TOOLCHAIN = $toolchainUnix
 $env:JNI_DIR = $jniDirUnix
 
+Write-Host "== Build NDK clang wrapper (real exe; NDK scripts fail as linkers) =="
+$wrapperDir = "$root\target\android\toolchain"
+New-Item -ItemType Directory -Force -Path $wrapperDir | Out-Null
+$wrapperExe = "$wrapperDir\aarch64-linux-android26-clang.exe"
+if (-not (Test-Path $wrapperExe)) {
+    cmd /c "call `"C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat`" >NUL && cl /O2 /Fe:`"$wrapperExe`" scripts\android-clang-wrapper.c"
+    if ($LASTEXITCODE -ne 0) { throw "clang wrapper build failed" }
+}
+$env:CC_aarch64_linux_android = $wrapperExe
+$env:CXX_aarch64_linux_android = $wrapperExe
+$env:AR_aarch64_linux_android = "$toolchain\llvm-ar.exe"
+$env:CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER = $wrapperExe
+
 Write-Host "== Rust release libraries (arm64-v8a) =="
-& $bash -c 'export PATH=/c/Users/ahnaf/.rustup/toolchains/1.99.1-x86_64-pc-windows-msvc/bin:$PATH; export CC_aarch64_linux_android=$TOOLCHAIN/aarch64-linux-android26-clang; export CXX_aarch64_linux_android=$TOOLCHAIN/aarch64-linux-android26-clang++; export AR_aarch64_linux_android=$TOOLCHAIN/llvm-ar; export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$TOOLCHAIN/aarch64-linux-android26-clang; bash scripts/build-android-libraries.sh "$TOOLCHAIN" "$JNI_DIR"'
+& $bash -c 'export PATH=/c/Users/ahnaf/.rustup/toolchains/1.99.1-x86_64-pc-windows-msvc/bin:$PATH; bash scripts/build-android-libraries.sh "$TOOLCHAIN" "$JNI_DIR"'
 if ($LASTEXITCODE -ne 0) { throw "build-android-libraries.sh failed" }
 
 Write-Host "== Stage PDFium (cached) =="
