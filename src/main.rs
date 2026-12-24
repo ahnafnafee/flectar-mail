@@ -4644,6 +4644,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     });
 
     let section_toggle_state = Rc::clone(&state);
+    let section_toggle_sidebar_file = sidebar_persistence::path_for(&platform.paths.data_dir);
     let section_toggle_app = app.as_weak();
     app.on_toggle_sidebar_section(move |key, open| {
         {
@@ -4659,15 +4660,16 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let animate = section_toggle_app
             .upgrade()
             .is_some_and(|app| app.global::<MotionSettings>().get_movement());
-        sidebar_persistence::save_current(&section_toggle_state.borrow());
+        sidebar_persistence::save(&section_toggle_state.borrow(), &section_toggle_sidebar_file);
         refresh_sidebar_with_motion(&section_toggle_state, animate);
     });
 
     let all_accounts_toggle_state = Rc::clone(&state);
+    let all_accounts_toggle_sidebar_file = sidebar_persistence::path_for(&platform.paths.data_dir);
     let all_accounts_toggle_app = app.as_weak();
     app.on_toggle_all_accounts(move || {
         sidebar_model::toggle_all_accounts(&mut all_accounts_toggle_state.borrow_mut());
-        sidebar_persistence::save_current(&all_accounts_toggle_state.borrow());
+        sidebar_persistence::save(&all_accounts_toggle_state.borrow(), &all_accounts_toggle_sidebar_file);
         let animate = all_accounts_toggle_app
             .upgrade()
             .is_some_and(|app| app.global::<MotionSettings>().get_movement());
@@ -4675,6 +4677,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     });
 
     let folder_toggle_state = Rc::clone(&state);
+    let folder_toggle_sidebar_file = sidebar_persistence::path_for(&platform.paths.data_dir);
     let folder_toggle_app = app.as_weak();
     app.on_toggle_folder(move |folder_id, expanded| {
         let folder_id = i64::from(folder_id);
@@ -4691,7 +4694,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let animate = folder_toggle_app
             .upgrade()
             .is_some_and(|app| app.global::<MotionSettings>().get_movement());
-        sidebar_persistence::save_current(&folder_toggle_state.borrow());
+        sidebar_persistence::save(&folder_toggle_state.borrow(), &folder_toggle_sidebar_file);
         refresh_sidebar_with_motion(&folder_toggle_state, animate);
     });
 

@@ -64,8 +64,3 @@ pub(crate) fn save_from_state(state: &InboxState, data_dir: &Path) {
     save(state, &path_for(data_dir));
 }
 
-pub(crate) fn save_current(state: &InboxState) {
-    if let Ok(paths) = flectar_mail_core::config::Paths::default_dirs() {
-        save(state, &path_for(&paths.data_dir));
-    }
-}

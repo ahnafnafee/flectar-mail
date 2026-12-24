@@ -1,6 +1,17 @@
 use cfg_aliases::cfg_aliases;
 
+// Cross builds don't link this script with the host's /STACK flag, and Slint's
+// compiler overflows Windows' default 1 MB main-thread stack.
 fn main() {
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(build)
+        .expect("build script thread")
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+}
+
+fn build() {
     generate_notification_words();
     // Shared code selects behaviour by capability, never by naming a mobile
     // operating system. A new platform joins these groups here (and in the
