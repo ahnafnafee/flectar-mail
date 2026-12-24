@@ -30,17 +30,14 @@ $toolchain = "$ndk\toolchains\llvm\prebuilt\windows-x86_64\bin"
 $jniDir = "$root\target\android\gradle-jni\arm64-v8a"
 New-Item -ItemType Directory -Force -Path $jniDir | Out-Null
 
+# MSYS form for native .exe argv (bash converts /c/... for .exes).
+$toolchainUnix = $toolchain -replace '\\', '/' -replace '^([A-Za-z]):', '/$1'
+$jniDirUnix = $jniDir -replace '\\', '/' -replace '^([A-Za-z]):', '/$1'
+$env:TOOLCHAIN = $toolchainUnix
+$env:JNI_DIR = $jniDirUnix
+
 Write-Host "== Rust release libraries (arm64-v8a) =="
-$bashEnv = @"
-export PATH=/c/Users/ahnaf/.rustup/toolchains/1.99.1-x86_64-pc-windows-msvc/bin:`$PATH
-export CARGO_TARGET_DIR=$root/target
-export CC_aarch64_linux_android=$toolchain/aarch64-linux-android26-clang
-export CXX_aarch64_linux_android=$toolchain/aarch64-linux-android26-clang++
-export AR_aarch64_linux_android=$toolchain/llvm-ar
-export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$toolchain/aarch64-linux-android26-clang
-bash scripts/build-android-libraries.sh "$toolchain" "$jniDir"
-"@
-& $bash -c $bashEnv
+& $bash -c 'export PATH=/c/Users/ahnaf/.rustup/toolchains/1.99.1-x86_64-pc-windows-msvc/bin:$PATH; export CC_aarch64_linux_android=$TOOLCHAIN/aarch64-linux-android26-clang; export CXX_aarch64_linux_android=$TOOLCHAIN/aarch64-linux-android26-clang++; export AR_aarch64_linux_android=$TOOLCHAIN/llvm-ar; export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$TOOLCHAIN/aarch64-linux-android26-clang; bash scripts/build-android-libraries.sh "$TOOLCHAIN" "$JNI_DIR"'
 if ($LASTEXITCODE -ne 0) { throw "build-android-libraries.sh failed" }
 
 Write-Host "== Stage PDFium (cached) =="
