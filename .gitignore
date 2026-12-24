@@ -10,6 +10,7 @@
 /.hvigor/
 *.AppImage
 /platform/android/gradle/.gradle/
+/android-clang-wrapper.obj
 /platform/android/gradle/app/build/
 /platform/android/gradle/build/
 /platform/ios/*.xcodeproj/

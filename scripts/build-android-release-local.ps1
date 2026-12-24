@@ -70,7 +70,10 @@ New-Item -ItemType Directory -Force -Path $out | Out-Null
 Copy-Item "$root\target\android\gradle\app\outputs\apk\release\app-release.apk" "$out\flectar-mail.apk" -Force
 Copy-Item "$root\target\android\gradle\app\outputs\bundle\release\app-release.aab" "$out\flectar-mail.aab" -Force
 
-Write-Host "== Verify APK signature =="
-& "$jdk\bin\jarsigner.exe" -verify "$out\flectar-mail.apk" | Select-Object -Last 3
+Write-Host "== Verify APK signature (APK Signature Scheme v2; jarsigner only sees v1) =="
+$apksigner = Get-ChildItem "$sdk\build-tools" -Recurse -Filter apksigner.bat -ErrorAction Stop |
+    Sort-Object LastWriteTime -Descending | Select-Object -First 1 -ExpandProperty FullName
+& $apksigner verify --verbose "$out\flectar-mail.apk"
+if ($LASTEXITCODE -ne 0) { throw "apksigner verify failed" }
 Write-Host "Release artifacts:"
 Get-ChildItem $out | Select Name, Length, LastWriteTime
