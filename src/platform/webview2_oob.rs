@@ -688,8 +688,18 @@ mod windows_impl {
             let _ = unsafe { controller.SetBounds(rect) };
         }
         let _ = unsafe { controller.SetIsVisible(true) };
-        unsafe {
-            (*user_data).controller.borrow_mut().replace(controller);
+        // The creation pumps above can destroy the window already (the user
+        // cancelled or the timeout fired while the controller was being
+        // created, and the callback message was queued before WM_CLOSE):
+        // WM_NCDESTROY then owns and freed `user_data`. Only store the
+        // controller while the window still holds it; a dead window gets an
+        // explicit `Close()` so Chromium still releases its GPU surfaces.
+        if unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } != 0 {
+            unsafe {
+                (*user_data).controller.borrow_mut().replace(controller);
+            }
+        } else {
+            let _ = unsafe { controller.Close() };
         }
 
         let _ = unsafe { ShowWindow(hwnd, SW_SHOWNORMAL) };
