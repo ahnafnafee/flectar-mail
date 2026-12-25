@@ -9,7 +9,10 @@
 
 use crate::error::{CoreError, Result};
 use crate::models::Provider;
-use crate::oauth::flow::{exchange_code, parse_exchange_response, random_string, urlencode};
+use crate::oauth::flow::{
+    OAUTH_OOB_REDIRECT_URI, exchange_code, parse_exchange_response, random_string, urlencode,
+};
+use crate::oauth::oob_capture::parse_embedded_redirect_code;
 use crate::oauth::providers::{self, OAuthProviderConfig};
 use base64::Engine;
 use sha2::Digest;
@@ -128,6 +131,40 @@ pub async fn finish_embedded_code(pending: PendingEmbeddedAuth, code: &str) -> R
     finish_embedded_code_with_exchange(pending, code, exchange_code).await
 }
 
+fn extract_embedded_code(input: &str, pending: &PendingEmbeddedAuth) -> Result<String> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Err(CoreError::Auth(
+            "paste the authorization code from the sign-in window".into(),
+        ));
+    }
+    let is_redirect = url::Url::parse(trimmed).is_ok_and(|url| match url.scheme() {
+        "http" | "https" => true,
+        "urn" => url
+            .path()
+            .eq_ignore_ascii_case(OAUTH_OOB_REDIRECT_URI.trim_start_matches("urn:")),
+        _ => false,
+    });
+    if is_redirect {
+        let parsed = parse_embedded_redirect_code(
+            trimmed,
+            Some(&pending.state),
+            Some(&pending.redirect_uri),
+        );
+        return parsed
+            .ok_or_else(|| {
+                CoreError::Auth("the pasted address did not match the sign-in redirect".into())
+            })?
+            .map_err(CoreError::Auth);
+    }
+    if trimmed.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
+        return Err(CoreError::Auth(
+            "authorization code contains invalid characters".into(),
+        ));
+    }
+    Ok(trimmed.to_owned())
+}
+
 async fn finish_embedded_code_with_exchange<F>(
     pending: PendingEmbeddedAuth,
     code: &str,
@@ -138,10 +175,7 @@ where
 {
     let cfg: &OAuthProviderConfig = providers::for_provider(pending.provider)
         .ok_or_else(|| CoreError::Auth("provider does not use oauth".into()))?;
-    let auth_code = code.trim().to_owned();
-    if auth_code.is_empty() {
-        return Err(CoreError::Auth("paste the authorization code from the sign-in window".into()));
-    }
+    let auth_code = extract_embedded_code(code, &pending)?;
     let mut form = vec![
         ("grant_type".to_string(), "authorization_code".to_string()),
         ("code".to_string(), auth_code),
@@ -190,6 +224,107 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn pending_loopback() -> PendingEmbeddedAuth {
+        PendingEmbeddedAuth {
+            provider: Provider::Gmail,
+            kind: EmbeddedKind::Loopback,
+            auth_url: String::new(),
+            redirect_uri: "http://127.0.0.1:35757/".into(),
+            code_verifier: "test-verifier".into(),
+            nonce: "test-nonce".into(),
+            state: "test-state".into(),
+            scopes: Vec::new(),
+            client_id: "test-client".into(),
+            client_secret: None,
+        }
+    }
+
+    async fn assert_exchanged_code(pending: PendingEmbeddedAuth, input: &str, expected: &str) {
+        let mut exchanged_code = None;
+        let _ = finish_embedded_code_with_exchange(pending, input, |_, form| {
+            exchanged_code = form
+                .into_iter()
+                .find(|(key, _)| key == "code")
+                .map(|(_, value)| value);
+            std::future::ready(Err(CoreError::Auth("test exchange stopped".into())))
+        })
+        .await;
+        assert_eq!(exchanged_code.as_deref(), Some(expected));
+    }
+
+    async fn assert_rejected_input(input: &str, expected: &str) {
+        let result = finish_embedded_code_with_exchange(pending_loopback(), input, |_, _| async {
+            panic!("invalid input reached the token exchange");
+        })
+        .await;
+        assert!(matches!(result, Err(CoreError::Auth(message)) if message == expected));
+    }
+
+    #[tokio::test]
+    async fn pasted_loopback_redirect_exchanges_decoded_code() {
+        assert_exchanged_code(
+            pending_loopback(),
+            "  http://127.0.0.1:35757/?state=test-state&code=4%2Ftest%2Bcode  ",
+            "4/test+code",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn pasted_loopback_redirect_rejects_wrong_state() {
+        assert_rejected_input(
+            "http://127.0.0.1:35757/?state=wrong-state&code=test-code",
+            "oauth state mismatch",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn pasted_loopback_redirect_surfaces_provider_error() {
+        assert_rejected_input(
+            "http://127.0.0.1:35757/?state=test-state&error=access_denied&error_description=Access+denied",
+            "sign-in failed: Access denied",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn pasted_loopback_redirect_rejects_wrong_port() {
+        assert_rejected_input(
+            "http://127.0.0.1:35758/?state=test-state&code=test-code",
+            "the pasted address did not match the sign-in redirect",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn pasted_oob_redirect_exchanges_code() {
+        let pending = PendingEmbeddedAuth {
+            provider: Provider::Microsoft,
+            kind: EmbeddedKind::Oob,
+            redirect_uri: OAUTH_OOB_REDIRECT_URI.into(),
+            ..pending_loopback()
+        };
+        assert_exchanged_code(
+            pending,
+            "urn:ietf:wg:oauth:2.0:oob?state=test-state&code=test-code",
+            "test-code",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn pasted_bare_code_is_trimmed_before_exchange() {
+        assert_exchanged_code(pending_loopback(), " \n4/test-code\t ", "4/test-code").await;
+    }
+
+    #[tokio::test]
+    async fn pasted_bare_code_rejects_whitespace_and_control_characters() {
+        for input in ["test code", "test\0code"] {
+            assert_rejected_input(input, "authorization code contains invalid characters").await;
+        }
+    }
 
     #[tokio::test]
     async fn gmail_embedded_url_is_loopback_pkce_offline_consent() {
