@@ -174,15 +174,10 @@ fn toggling_a_date_group_keeps_infinite_pagination_active() {
     ui.on_page_requested(move || count.set(count.get() + 1));
     ui.show().unwrap();
 
-    let position = slint::LogicalPosition::new(80.0, 82.0);
-    ui.window().dispatch_event(WindowEvent::PointerPressed {
-        position,
-        button: PointerEventButton::Left,
-    });
-    ui.window().dispatch_event(WindowEvent::PointerReleased {
-        position,
-        button: PointerEventButton::Left,
-    });
+    settle(&window, Duration::ZERO);
+    let header = with_id(ui.window(), "mail-group-this-week").expect("the date group header");
+    let (x, y) = center(&header);
+    click(ui.window(), x, y);
     assert_eq!(
         toggles.get(),
         1,
@@ -448,6 +443,15 @@ fn label(id: i32, name: &str) -> MailLabelRow {
 
 /// The shown element with this accessible label, of `role` if given.
 fn labelled(window: &slint::Window, label: &str, role: Option<AccessibleRole>) -> Option<ItemRc> {
+    labelled_where(window, label, role, |_| true)
+}
+
+fn labelled_where(
+    window: &slint::Window,
+    label: &str,
+    role: Option<AccessibleRole>,
+    matches: impl Fn(&ItemRc) -> bool,
+) -> Option<ItemRc> {
     let inner = WindowInner::from_pub(window);
     ItemRc::new_root(inner.component()).visit_descendants(|item| {
         if item.is_visible()
@@ -456,6 +460,7 @@ fn labelled(window: &slint::Window, label: &str, role: Option<AccessibleRole>) -
                 .accessible_string_property(AccessibleStringProperty::Label)
                 .as_deref()
                 == Some(label)
+            && matches(item)
         {
             ControlFlow::Break(item.clone())
         } else {
@@ -836,11 +841,8 @@ fn selection_checkbox_sits_on_the_avatar_in_every_density() {
     }
 }
 
-/// The center of the shown button with this label.
-fn button_center(window: &slint::Window, label: &str) -> (f32, f32) {
-    let button = labelled(window, label, Some(AccessibleRole::Button))
-        .unwrap_or_else(|| panic!("the {label} button is shown"));
-    let (x, y, width, height) = bounds(&button);
+fn center(item: &ItemRc) -> (f32, f32) {
+    let (x, y, width, height) = bounds(item);
     (x + width / 2.0, y + height / 2.0)
 }
 
@@ -856,13 +858,21 @@ fn hover_actions_take_the_place_of_the_time() {
     };
     let list = desktop_list(email.clone());
     let window = list.ui.window();
+    // The bulk toolbar's "Move to trash" remains in the item tree at zero
+    // opacity. Only the row's own buttons should respond to this hover.
+    let row_action = |label: &str| {
+        labelled_where(window, label, Some(AccessibleRole::Button), |button| {
+            button
+                .accessible_string_property(AccessibleStringProperty::Id)
+                .as_deref()
+                != Some("bulk-trash-button")
+        })
+    };
     let actions = ["Star message", "Mark as read", "Archive", "Move to trash"];
     let time = labelled(window, "8:16 AM", Some(AccessibleRole::Text)).expect("the time");
     let (time_x, _, time_width, _) = bounds(&time);
     assert!(
-        actions
-            .iter()
-            .all(|action| labelled(window, action, Some(AccessibleRole::Button)).is_none()),
+        actions.iter().all(|action| row_action(action).is_none()),
         "the actions wait for the pointer"
     );
 
@@ -887,8 +897,8 @@ fn hover_actions_take_the_place_of_the_time() {
         );
         let mut end = f32::MIN;
         for action in actions {
-            let button = labelled(window, action, Some(AccessibleRole::Button))
-                .unwrap_or_else(|| panic!("{case}: {action} shows on hover"));
+            let button =
+                row_action(action).unwrap_or_else(|| panic!("{case}: {action} shows on hover"));
             let (x, y, width, height) = bounds(&button);
             assert!(
                 x >= end - 0.5,
@@ -914,7 +924,7 @@ fn hover_actions_take_the_place_of_the_time() {
     }
 
     for action in actions {
-        let (x, y) = button_center(window, action);
+        let (x, y) = center(&row_action(action).unwrap_or_else(|| panic!("{action} is shown")));
         click(window, x, y);
         settle(&list.window, Duration::ZERO);
     }
@@ -951,7 +961,7 @@ fn hover_actions_take_the_place_of_the_time() {
         "Mark as unread",
         "Delete permanently\u{2026}",
     ] {
-        let (x, y) = button_center(window, action);
+        let (x, y) = center(&row_action(action).unwrap_or_else(|| panic!("{action} is shown")));
         click(window, x, y);
         settle(&list.window, Duration::ZERO);
     }
@@ -967,13 +977,13 @@ fn hover_actions_take_the_place_of_the_time() {
     // Checked messages act from the toolbar instead.
     list.ui.set_selection_count(1);
     settle(&list.window, Duration::ZERO);
-    assert!(labelled(window, "Remove star", Some(AccessibleRole::Button)).is_none());
+    assert!(row_action("Remove star").is_none());
     list.ui.set_selection_count(0);
 
     // The time comes back when the pointer leaves.
     hover(window, 200.0, row_y + row_height + 40.0);
     settle(&list.window, Duration::ZERO);
-    assert!(labelled(window, "Remove star", Some(AccessibleRole::Button)).is_none());
+    assert!(row_action("Remove star").is_none());
     assert!(labelled(window, "8:16 AM", Some(AccessibleRole::Text)).is_some());
 }
 
