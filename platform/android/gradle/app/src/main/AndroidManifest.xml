@@ -56,7 +56,8 @@
         <activity
             android:name=".OAuthWebViewActivity"
             android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|smallestScreenSize|density|uiMode|locale|layoutDirection|fontScale|keyboard|navigation|touchscreen"
-            android:exported="false" />
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
         <!-- The buttons on new-mail notifications, which only their own
              PendingIntents reach. -->
         <receiver
