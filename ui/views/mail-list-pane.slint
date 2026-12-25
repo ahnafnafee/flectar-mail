@@ -10,6 +10,7 @@ import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
 import { LabelChip } from "../components/label-chip.slint";
 import { MailboxWords } from "../mailbox-words.slint";
 import { TypeScale } from "../typography.slint";
+import { ThemeCatalog } from "../theme-catalog.slint";
 import { Numbers } from "../numbers.slint";
 import { AppTheme, LayoutMetrics, MailIconPalette, MailListMetrics, MotionSettings, RailMetrics, TabStripMetrics } from "../design-system.slint";
 import { ScrollFade } from "../components/scroll-fade.slint";
@@ -458,6 +459,81 @@ component EarlierMailRow inherits Rectangle {
             accessible-id: "mail-list-show-earlier";
             clicked => { root.show-earlier(); }
         }
+    }
+}
+
+// Keep the gesture in the list's coordinates while the row follows the finger.
+// Only a deliberate horizontal drag commits, and only on release. A sync can
+// replace the row under the finger before the user lets go.
+component MailRowSwipe inherits Rectangle {
+    in property <bool> enabled;
+    in property <int> email-id;
+    in property <bool> can-trash;
+    in property <bool> unread;
+    callback action(string);
+
+    private property <int> dragging-id: -1;
+    private property <length> dx: swipe.current-position.x - swipe.pressed-position.x;
+    private property <length> dy: swipe.current-position.y - swipe.pressed-position.y;
+    private property <length> threshold: clamp(root.width * 0.3, 80px, 128px);
+    out property <length> travel: swipe.swiping && root.dragging-id == root.email-id && root.available(root.dx, root.dy)
+        ? clamp(root.dx, -root.width, root.width) : 0px;
+    clip: true;
+
+    pure function available(dx: length, dy: length) -> bool {
+        return root.enabled && abs(dx) > abs(dy) * 1.5 && (dx < 0px ? root.can-trash : root.unread);
+    }
+    public function release(dx: length, dy: length) {
+        if root.available(dx, dy) && abs(dx) >= root.threshold {
+            root.action(dx < 0px ? "trash" : "mark_read");
+        }
+    }
+
+    if root.travel != 0px : Rectangle {
+        property <bool> trash: root.travel < 0px;
+        property <color> tint: self.trash ? AppTheme.destructive : AppTheme.accent;
+        property <color> ink: ThemeCatalog.on(self.tint);
+        x: self.trash ? parent.width - self.width : 0px;
+        width: abs(root.travel);
+        height: parent.height;
+        clip: true;
+        background: self.tint;
+        opacity: self.width >= root.threshold ? 1 : 0.65;
+        Image {
+            width: 22px;
+            height: 22px;
+            y: (parent.height - self.height - (label.visible ? label.height + 4px : 0px)) / 2;
+            source: parent.trash ? Icons.trash : Icons.mail-open;
+            colorize: parent.ink;
+            accessible-role: none;
+        }
+        label := Text {
+            y: (parent.height + 26px - self.height) / 2;
+            visible: parent.width >= self.preferred-width + 12px && parent.height >= self.height + 38px;
+            text: parent.trash ? @tr("Move to trash") : @tr("Mark as read");
+            font-size: TypeScale.caption;
+            font-weight: 600;
+            color: parent.ink;
+            accessible-role: none;
+        }
+    }
+
+    swipe := SwipeGestureHandler {
+        enabled: root.enabled;
+        handle-swipe-left: true;
+        handle-swipe-right: true;
+        moved => {
+            if self.swiping && root.dragging-id == -1 {
+                root.dragging-id = root.email-id;
+            }
+        }
+        cancelled => { root.dragging-id = -1; }
+        swiped => {
+            let same-row = root.dragging-id == root.email-id;
+            root.dragging-id = -1;
+            if same-row { root.release(root.dx, root.dy); }
+        }
+        @children
     }
 }
 
@@ -1497,8 +1573,22 @@ export component MailListPane inherits FocusScope {
                                     ? (root.dense ? MailListMetrics.avatar-x + 38px : MailListMetrics.avatar-x + 12px + root.avatar-size)
                                     : MailListMetrics.text-x;
 
-                            mail-row := Rectangle {
+                            row-swipe := MailRowSwipe {
                                 y: index == 0 ? root.bars-room : 0px;
+                                width: mail-row.width;
+                                height: mail-row.height;
+                                enabled: root.compact && PullRefresh.native && !entry.is_header
+                                    && !root.selection-mode && !entry.email.checked && !root.loading;
+                                email-id: entry.email.id;
+                                unread: entry.email.unread;
+                                // In trash and spam the menu offers permanent deletion.
+                                // A swipe must never perform that action.
+                                can-trash: !root.trash_view && !root.spam_view;
+                                action(command) => { root.message_action_for_email(entry.email.id, command); }
+
+                            mail-row := Rectangle {
+                                x: row-swipe.travel;
+                                y: 0px;
                                 private property <EmailRow> mail-data: entry.email;
                                 private property <bool> local-mail: mail-data.account_id == LocalMailUi.account-id;
                                 private property <string> account-name: self.local-mail ? @tr("On this device") : mail-data.account;
@@ -1535,8 +1625,8 @@ export component MailListPane inherits FocusScope {
                                 // The latest press checked messages or opened the menu, so
                                 // the double-click it may complete opens no window.
                                 private property <bool> modified-press: false;
-                                private property <float> touch-start-x: 0;
-                                private property <float> touch-start-y: 0;
+                                private property <length> touch-start-x: 0px;
+                                private property <length> touch-start-y: 0px;
                                 width: max(0px, mail-list-scroll.visible-width - LayoutMetrics.list-scrollbar-gutter);
                                 height: entry.is_header
                                     ? (entry.group_kind == "server-only" ? 100px : entry.group_kind == "earlier" ? 56px
@@ -1685,8 +1775,8 @@ export component MailListPane inherits FocusScope {
                                                         // Control-click is a Mac's secondary click.
                                                         root.open-row-menu(mail-data.id, mail-data.starred, mail-data.unread, mail-row.local-mail, row-hit.absolute-position.x + row-hit.mouse-x, row-hit.absolute-position.y + row-hit.mouse-y);
                                                     } else if root.compact {
-                                                        mail-row.touch-start-x = row-hit.mouse-x / 1px;
-                                                        mail-row.touch-start-y = row-hit.mouse-y / 1px;
+                                                        mail-row.touch-start-x = row-hit.mouse-x;
+                                                        mail-row.touch-start-y = row-hit.mouse-y;
                                                         mail-row.long-press-triggered = false;
                                                         mail-row.touch-pending = true;
                                                     } else {
@@ -1698,8 +1788,8 @@ export component MailListPane inherits FocusScope {
                                                 if (root.compact
                                                     && event.kind == PointerEventKind.move
                                                     && mail-row.touch-pending
-                                                    && (abs(row-hit.mouse-x / 1px - mail-row.touch-start-x) > 8
-                                                        || abs(row-hit.mouse-y / 1px - mail-row.touch-start-y) > 8)) {
+                                                    && (abs(row-hit.mouse-x - mail-row.touch-start-x) > 8px
+                                                        || abs(row-hit.mouse-y - mail-row.touch-start-y) > 8px)) {
                                                     mail-row.touch-pending = false;
                                                 }
                                                 if (root.compact
@@ -1708,7 +1798,13 @@ export component MailListPane inherits FocusScope {
                                                         && mail-row.touch-pending
                                                         && !mail-row.long-press-triggered;
                                                     mail-row.touch-pending = false;
-                                                    if activate {
+                                                    // A fast flick can finish before the list forwards
+                                                    // the press. In that case we only see down and up.
+                                                    let dx = row-hit.mouse-x - mail-row.touch-start-x;
+                                                    let dy = row-hit.mouse-y - mail-row.touch-start-y;
+                                                    if activate && (abs(dx) > 8px || abs(dy) > 8px) {
+                                                        row-swipe.release(dx, dy);
+                                                    } else if activate {
                                                         root.pointer-focus(mail-data.id);
                                                         if root.selection-mode {
                                                             root.set_email_checked(mail-data.id, !mail-data.checked);
@@ -2297,6 +2393,7 @@ export component MailListPane inherits FocusScope {
                                         root.toggle_mail_group(key);
                                     }
                                 }
+                            }
                             }
                             }
                         }

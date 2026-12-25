@@ -19,6 +19,7 @@ slint::slint! {
     #[library_path(look) = "ui/looks/flectar"]
     import { EmailRow, ListAttachment, MailLabelRow, MailListEntry } from "../../../ui/models.slint";
     export { MailAttachments, MailListNavigation, MailNavigationTarget } from "../../../ui/models.slint";
+    export { AppIcon } from "../../../ui/app-icon.slint";
     import { MailListPane } from "../../../ui/views/mail-list-pane.slint";
     import { MotionSettings } from "../../../ui/design-system.slint";
 
@@ -28,6 +29,7 @@ slint::slint! {
         in-out property <[EmailRow]> emails: [];
         in-out property <[MailListEntry]> entries: [];
         in-out property <bool> dense-rows: false;
+        in-out property <bool> compact: false;
         in-out property <bool> compact-rows: false;
         in-out property <bool> show-avatars: true;
         in-out property <bool> spans-accounts: true;
@@ -43,6 +45,7 @@ slint::slint! {
             emails: root.emails;
             list_entries: root.entries;
             dense: root.dense-rows;
+            compact: root.compact;
             compact-rows: root.compact-rows;
             show-avatars: root.show-avatars;
             spans-accounts: root.spans-accounts;
@@ -536,6 +539,122 @@ fn click(window: &slint::Window, x: f32, y: f32) {
         position,
         button: PointerEventButton::Left,
     });
+}
+
+fn swipe_row(list: &DesktopList, dx: f32, dy: f32, steps: i32) {
+    use i_slint_core::{input::TouchPhase, lengths::LogicalPoint, platform::InternalEvent};
+    let window = list.ui.window();
+    let before = list.row_actions.borrow().len();
+    let row = with_id(window, "mail-row-7").expect("the message row");
+    let (x, y) = center(&row);
+    let touch = |phase, fraction: f32| {
+        window.dispatch_event(WindowEvent::internal(InternalEvent::Touch {
+            id: 0,
+            position: LogicalPoint::new(x + fraction * dx, y + fraction * dy),
+            phase,
+            event_time: None,
+            history: Default::default(),
+        }));
+        settle(&list.window, Duration::from_millis(16));
+    };
+    touch(TouchPhase::Started, 0.0);
+    for step in 1..=steps {
+        touch(TouchPhase::Moved, step as f32 / steps as f32);
+    }
+    assert_eq!(list.row_actions.borrow().len(), before, "wait for release");
+    if let Some(dir) = std::env::var_os("FLECTAR_MAIL_TEST_SCREENSHOTS")
+        && (center(&row).0 - x).abs() > 100.0
+    {
+        let name = if dx < 0.0 { "row-trash" } else { "row-read" };
+        let pixels = window.take_snapshot().unwrap();
+        image::save_buffer(
+            std::path::Path::new(&dir).join(format!("{name}.png")),
+            pixels.as_bytes(),
+            pixels.width(),
+            pixels.height(),
+            image::ColorType::Rgba8,
+        )
+        .unwrap();
+    }
+    touch(TouchPhase::Ended, 1.0);
+    settle(&list.window, Duration::from_millis(200));
+}
+
+#[test]
+fn mobile_row_swipes_act_once_on_release_without_opening_the_message() {
+    let message = EmailRow {
+        id: 7,
+        sender: "Sender".into(),
+        subject: "Subject".into(),
+        unread: true,
+        ..Default::default()
+    };
+    let list = desktop_list(message.clone());
+    list.ui.global::<AppIcon>().set_platform("android".into());
+    list.ui.set_compact(true);
+    // Fill the viewport so vertical list panning also competes for the touch.
+    let mut rows = vec![];
+    let mut entries = vec![];
+    for index in 0..8 {
+        let mut email = message.clone();
+        email.id += index;
+        rows.push(email.clone());
+        entries.push(MailListEntry {
+            email_index: index,
+            email,
+            ..Default::default()
+        });
+    }
+    list.ui.set_emails(ModelRc::new(VecModel::from(rows)));
+    list.ui.set_entries(ModelRc::new(VecModel::from(entries)));
+    settle(&list.window, Duration::from_millis(20));
+    swipe_row(&list, -50.0, 0.0, 12);
+    swipe_row(&list, 150.0, 130.0, 12);
+    swipe_row(&list, -50.0, 0.0, 3);
+    assert!(list.row_actions.borrow().is_empty());
+    swipe_row(&list, 150.0, 2.0, 12);
+    swipe_row(&list, -150.0, -3.0, 12);
+    // These two finish before the list forwards the press.
+    swipe_row(&list, 150.0, 2.0, 3);
+    swipe_row(&list, -150.0, -3.0, 3);
+    assert_eq!(
+        *list.row_actions.borrow(),
+        vec![
+            (7, "mark_read".into()),
+            (7, "trash".into()),
+            (7, "mark_read".into()),
+            (7, "trash".into())
+        ]
+    );
+    assert_eq!(list.opened.get(), -1);
+    let row = with_id(list.ui.window(), "mail-row-7").unwrap();
+    let (x, y) = center(&row);
+    click(list.ui.window(), x, y);
+    settle(&list.window, Duration::from_millis(200));
+    assert_eq!(list.opened.get(), 7, "a tap still opens the message");
+}
+
+#[test]
+fn mobile_row_swipes_never_toggle_read_or_delete_permanently() {
+    let list = desktop_list(EmailRow {
+        id: 7,
+        ..Default::default()
+    });
+    list.ui.global::<AppIcon>().set_platform("ios".into());
+    list.ui.set_compact(true);
+    settle(&list.window, Duration::from_millis(20));
+    swipe_row(&list, 150.0, 0.0, 12);
+    list.ui.set_trash_view(true);
+    swipe_row(&list, -150.0, 0.0, 12);
+    list.ui.set_trash_view(false);
+    list.ui.set_selection_count(1);
+    settle(&list.window, Duration::from_millis(20));
+    swipe_row(&list, -150.0, 0.0, 12);
+    list.ui.set_selection_count(0);
+    list.ui.global::<AppIcon>().set_platform("windows".into());
+    settle(&list.window, Duration::from_millis(20));
+    swipe_row(&list, -150.0, 0.0, 12);
+    assert!(list.row_actions.borrow().is_empty());
 }
 
 #[test]
