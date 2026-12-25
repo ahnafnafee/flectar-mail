@@ -44,6 +44,7 @@ while (($#)); do
 done
 if [[ "$single_look" == true ]]; then
   [[ "$profile" == debug ]] || usage
+  profile=android-dev
   if [[ -e "$jni_dir/libflectar_mail_android_look.so" ]]; then
     echo "Use a separate JNI directory for single-look builds." >&2
     exit 1
@@ -55,7 +56,10 @@ built="${CARGO_TARGET_DIR:-$project_dir/target}/$target/$profile/libflectar_mail
 build() {
   local arguments=(--locked --manifest-path "$project_dir/platform/android/Cargo.toml"
     --target "$target" --lib)
-  if [[ "$profile" == release ]]; then arguments+=(--release); fi
+  case "$profile" in
+    release) arguments+=(--release) ;;
+    android-dev) arguments+=(--profile android-dev) ;;
+  esac
   cargo build "${arguments[@]}" "$@"
 }
 

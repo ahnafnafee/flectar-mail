@@ -129,6 +129,7 @@ build-dir = "D:/build/flectar-mail"
 
 On Windows, `pwsh -File scripts/build-android-dev.ps1` makes an ARM64
 debug APK with the default look. Add `-Abi x86_64` for an x86-64 emulator.
+Its `android-dev` Cargo profile keeps the desktop debug build lock free.
 The APK is under `target/android/dev/<abi>/gradle/app/outputs/apk/debug/`.
 Use `scripts/build-android-universal.ps1` for both looks and architectures.
 

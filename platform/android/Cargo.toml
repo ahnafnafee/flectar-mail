@@ -63,6 +63,11 @@ codegen-units = 64
 [profile.dev.build-override]
 opt-level = 3
 
+# Cross builds also lock the host profile for build scripts and macros.
+# Use a separate profile so desktop checks can run during a local APK build.
+[profile.android-dev]
+inherits = "dev"
+
 [package]
 name = "flectar-mail-android"
 version = "0.1.0"
