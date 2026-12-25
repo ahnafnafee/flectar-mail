@@ -2490,6 +2490,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "flectar-component-tests"
+version = "0.1.0"
+dependencies = [
+ "i-slint-common",
+ "i-slint-core",
+ "image",
+ "slint",
+]
+
+[[package]]
 name = "flectar-macos-sandbox"
 version = "0.1.0"
 dependencies = [

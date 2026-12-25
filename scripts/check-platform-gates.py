@@ -13,9 +13,10 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+COMPONENT_TESTS = "crates/flectar-component-tests/tests"
 
 SCANNED = [
-    "build.rs", "src", "tests", "examples",
+    "build.rs", "src", "tests", COMPONENT_TESTS, "examples",
     "crates/flectar-mail-core", "crates/flectar-spell", "crates/flectar-ui",
 ]
 
@@ -33,7 +34,7 @@ LINUX = re.compile(r'target_os\s*=\s*"linux"')
 
 RULES = [
     (MOBILE_OS, None, "use the `mobile`/`desktop` aliases or move this into src/platform"),
-    (LINUX, ["src", "tests", "examples"], "use the `linux_desktop` or `glibc` alias"),
+    (LINUX, ["src", "tests", COMPONENT_TESTS, "examples"], "use the `linux_desktop` or `glibc` alias"),
 ]
 
 

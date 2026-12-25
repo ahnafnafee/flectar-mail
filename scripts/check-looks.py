@@ -285,7 +285,9 @@ def check_looks():
 def check_macros():
     """A `slint!` macro reads no project file, so one that draws the app's UI names the look."""
     problems = []
-    for path in sorted((ROOT / "tests").glob("*.rs")) + sorted((ROOT / "src").rglob("*.rs")):
+    test_dirs = [ROOT / "tests", ROOT / "crates/flectar-component-tests/tests"]
+    harnesses = [path for directory in test_dirs for path in sorted(directory.glob("*.rs"))]
+    for path in harnesses + sorted((ROOT / "src").rglob("*.rs")):
         text = path.read_text(encoding="utf-8")
         for found in MACRO.finditer(text):
             depth, end = 1, found.end()
@@ -293,7 +295,7 @@ def check_macros():
                 depth += {"{": 1, "}": -1}.get(text[end], 0)
                 end += 1
             body = text[found.end():end]
-            if re.search(r'from\s*"\.\./(?:ui|docs)/', body) and LOOK_ATTRIBUTE not in body:
+            if re.search(r'from\s*"(?:\.\./)+(?:ui|docs)/', body) and LOOK_ATTRIBUTE not in body:
                 line = text.count("\n", 0, found.start()) + 1
                 problems.append(f"{name(path)}:{line}: this `slint!` draws the app's UI without naming the "
                                 f"look. Add `{LOOK_ATTRIBUTE}` under its edition.")

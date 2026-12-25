@@ -1,0 +1,27 @@
+[package]
+name = "flectar-component-tests"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "AGPL-3.0-only"
+publish = false
+
+# These harnesses create their own headless platform and import individual
+# Slint components. Keep tests that need AppWindow or the engine in /tests.
+[dev-dependencies]
+i-slint-common = { version = "=1.19.1", default-features = false }
+# Headless tests do not get icon decoding or text accessibility from winit.
+i-slint-core = { version = "=1.19.1", default-features = false, features = [
+    "accessibility-text",
+    "box-shadow-cache",
+    "image-decoders",
+    "svg",
+    "unicode",
+] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+slint = { version = "1.19.1", default-features = false, features = [
+    "std",
+    "renderer-software",
+    "system-tray",
+    "compat-1-2",
+] }
