@@ -43,6 +43,35 @@ async fn delta_cursor_round_trips_by_folder() {
 }
 
 #[tokio::test]
+async fn partial_updates_preserve_categories_until_explicitly_cleared() {
+    use crate::graph::categories::message_categories;
+
+    let directory = tempfile::tempdir().unwrap();
+    let db = Db::open(&directory.path().join("mail.db")).unwrap();
+    db.write(|conn| {
+        let account = crate::db::testutil::outlook_graph_account(conn).id;
+        let inbox = Folder {
+            id: repo::folders::upsert(conn, account, "INBOX", None, Some(roles::INBOX))?,
+            remote: "inbox-id".into(),
+            role: Some(roles::INBOX.into()),
+        };
+        let initial = json!({
+            "id": "m1", "subject": "An email", "categories": ["Project, X", "Café"]
+        });
+        let id = store_page(conn, account, &inbox, vec![initial], None)?.ids[0];
+        let change = json!({"id": "m1", "isRead": true});
+        store_page(conn, account, &inbox, vec![change], None)?;
+        assert_eq!(message_categories(conn, id)?, ["Project, X", "Café"]);
+        let cleared = json!({"id": "m1", "categories": []});
+        store_page(conn, account, &inbox, vec![cleared], None)?;
+        assert!(message_categories(conn, id)?.is_empty());
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn late_tombstone_does_not_remove_mail_that_moved_to_another_folder() {
     let directory = tempfile::tempdir().unwrap();
     let db = Db::open(&directory.path().join("mail.db")).unwrap();
@@ -171,6 +200,51 @@ fn messages_url_keeps_projection_and_opaque_paging_token() {
 }
 
 #[test]
+fn list_delta_and_search_request_supported_message_properties() {
+    for url in [
+        messages_url("inbox", false, None).unwrap(),
+        messages_url("inbox", true, None).unwrap(),
+        messages_url("sentitems", false, None).unwrap(),
+        messages_url("sentitems", true, None).unwrap(),
+        search_url("invoice", 20, None).unwrap(),
+    ] {
+        let pairs: HashMap<_, _> = url.query_pairs().collect();
+        let fields: Vec<_> = pairs["$select"].split(',').collect();
+        assert!(fields.contains(&"categories"));
+        assert!(!fields.contains(&"catIds"));
+        assert_eq!(
+            fields.contains(&"internetMessageHeaders"),
+            url.path().contains("/sentitems/")
+        );
+    }
+}
+
+#[test]
+fn obsolete_message_links_restart_without_rewriting_opaque_tokens() {
+    let link = "https://graph.microsoft.com/v1.0/me/messages?%24select=id%2Ccategories%2CcatIds";
+    for cursor in [
+        Cursor::List(link.into()),
+        Cursor::Baseline(Some(link.into())),
+        Cursor::Changes {
+            link: link.into(),
+            more: false,
+        },
+    ] {
+        assert_eq!(
+            folder_request("inbox", cursor).unwrap(),
+            (Cursor::Start, messages_url("inbox", false, None).unwrap())
+        );
+    }
+    assert_eq!(
+        search_url("invoice", 20, Some(link)).unwrap(),
+        search_url("invoice", 20, None).unwrap()
+    );
+    let valid = "https://graph.microsoft.com/v1.0/me/messages/delta?$deltatoken=catIds%2Ba%3D";
+    assert_eq!(message_link(valid).unwrap().unwrap().as_str(), valid);
+    assert!(message_link("https://other.invalid/v1.0/me/messages?$select=catIds").is_err());
+}
+
+#[test]
 fn send_json_preserves_recipients_and_uses_graph_attachment_types() {
     let raw = concat!(
         "From: Sender <sender@example.test>\r\n",
@@ -206,21 +280,64 @@ fn send_json_preserves_recipients_and_uses_graph_attachment_types() {
     assert_eq!(parts[1]["item"]["subject"], "Original");
 }
 
-#[tokio::test]
-async fn shutdown_joins_worker_and_completes_sync_waiter() {
-    let directory = tempfile::tempdir().unwrap();
+fn sync_context(directory: &tempfile::TempDir) -> SyncCtx {
     let paths = Arc::new(crate::config::Paths::for_tests(directory.path()));
     let credentials: crate::accounts::credentials::CredentialStoreHandle = Arc::new(
         crate::accounts::credentials::DevelopmentFileCredentialStore::new(
             directory.path().join("credentials.json"),
         ),
     );
-    let ctx = SyncCtx::for_tests(
+    SyncCtx::for_tests(
         Db::open(&directory.path().join("mail.db")).unwrap(),
         Db::deferred_calendar(directory.path().join("calendar.db")),
         paths,
         credentials,
-    );
+    )
+}
+
+#[tokio::test]
+async fn category_refresh_uses_the_outlook_master_list() {
+    use crate::graph::test_server::{MockGraph, Response, grant};
+
+    let directory = tempfile::tempdir().unwrap();
+    let ctx = sync_context(&directory);
+    let config = ctx
+        .db
+        .write(|conn| Ok(crate::db::testutil::outlook_graph_account(conn)))
+        .await
+        .unwrap();
+    let mut mock = MockGraph::start(vec![Response::json(json!({
+        "value": [{"id": "c1", "displayName": "Project", "color": "preset1"}]
+    }))])
+    .await;
+    let refresh = format!("refresh-{}", mock.token);
+    grant(&refresh, MS_GRAPH_DEFAULT_SCOPE, Some(&mock.token));
+    ctx.tokens
+        .store_initial(
+            config.id,
+            "mail-token".into(),
+            Some(3600),
+            Some(refresh),
+            "oauth-client".into(),
+            None,
+        )
+        .await
+        .unwrap();
+    let categories =
+        crate::graph::categories::sync_categories(&ctx.db, &ctx.tokens, config.id, config.provider)
+            .await
+            .unwrap();
+    let requests = mock.finish().await;
+    assert_eq!(requests[0].method, "GET");
+    assert_eq!(requests[0].path, "/v1.0/me/outlook/masterCategories");
+    assert_eq!(categories[0].display_name, "Project");
+    assert_eq!(categories[0].color, "preset1");
+}
+
+#[tokio::test]
+async fn shutdown_joins_worker_and_completes_sync_waiter() {
+    let directory = tempfile::tempdir().unwrap();
+    let ctx = sync_context(&directory);
     let config = ctx
         .db
         .write(|conn| Ok(crate::db::testutil::outlook_graph_account(conn)))

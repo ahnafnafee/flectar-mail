@@ -11340,7 +11340,7 @@ impl Core {
     }
 
     /// Pull existing Outlook/Graph categories for an account
-    /// (`GET /me/cats`), or return the cached definitions.
+    /// (`GET /me/outlook/masterCategories`), or return the cached definitions.
     pub async fn list_graph_categories(
         &self,
         account_id: i64,

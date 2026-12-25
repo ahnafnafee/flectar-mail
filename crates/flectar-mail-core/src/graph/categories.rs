@@ -1,6 +1,5 @@
-//! Microsoft Graph "cats" (Outlook categories) for mail.
-//! Definitions are pulled from `GET /me/cats` and stored per
-//! account; messages carry their category display names in
+//! Outlook category definitions are pulled from `GET /me/outlook/masterCategories`
+//! and stored per account. Messages carry their category display names in
 //! `messages.graph_categories_json` (Graph `categories` field).
 
 use crate::error::{CoreError, Result};
@@ -39,22 +38,22 @@ pub async fn sync_categories(
     provider: crate::models::Provider,
 ) -> Result<Vec<GraphCategory>> {
     let token = tokens
-        .access_token_for_scope(account_id, provider, "https://graph.microsoft.com/Mail.Read")
+        .access_token_for_scope(
+            account_id,
+            provider,
+            crate::oauth::providers::MS_GRAPH_DEFAULT_SCOPE,
+        )
         .await?;
-    let (status, body) = super::request_raw(
+    let body = super::request_json(
         crate::net::proxy::Owner::Account(account_id),
         reqwest::Method::GET,
         &token,
-        "/me/cats",
-        None,
+        "/me/outlook/masterCategories",
         None,
     )
     .await?;
-    if status >= 400 {
-        return Err(CoreError::Network(format!("Graph /me/cats returned {status}")));
-    }
-    let page: CatsPage = serde_json::from_str(&body)
-        .map_err(|e| CoreError::Network(format!("Graph /me/cats parse: {e}")))?;
+    let page: CatsPage = serde_json::from_value(body)
+        .map_err(|e| CoreError::Network(format!("Graph category response parse: {e}")))?;
     let now = now_ms();
     db.write(move |conn| {
         for cat in &page.value {

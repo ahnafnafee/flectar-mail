@@ -53,7 +53,8 @@ const ATTACHMENT_BYTES: usize = 25 * 1024 * 1024;
 
 const FOLDER_FIELDS: &str =
     "id,displayName,parentFolderId,childFolderCount,unreadItemCount,totalItemCount";
-const MESSAGE_FIELDS: &str = "id,parentFolderId,internetMessageId,subject,from,toRecipients,ccRecipients,bccRecipients,receivedDateTime,sentDateTime,isRead,isDraft,flag,hasAttachments,bodyPreview,importance,categories,catIds";
+// Graph messages carry category display names.
+const MESSAGE_FIELDS: &str = "id,parentFolderId,internetMessageId,subject,from,toRecipients,ccRecipients,bccRecipients,receivedDateTime,sentDateTime,isRead,isDraft,flag,hasAttachments,bodyPreview,importance,categories";
 const WELL_KNOWN: [(&str, &str, &str); 6] = [
     ("inbox", roles::INBOX, "INBOX"),
     ("drafts", roles::DRAFTS, "Drafts"),
@@ -391,6 +392,33 @@ fn messages_url(folder: &str, delta: bool, paging_token: Option<&str>) -> Result
     Ok(target)
 }
 
+// A previous projection requested a field that Graph rejects with HTTP 400.
+// Restart only that enumeration. Graph's paging tokens must remain opaque.
+fn message_link(link: &str) -> Result<Option<Url>> {
+    let target = validated_graph_url(link)?;
+    let obsolete = target.query_pairs().any(|(key, value)| {
+        key.eq_ignore_ascii_case("$select")
+            && value
+                .split(',')
+                .any(|field| field.trim().eq_ignore_ascii_case("catIds"))
+    });
+    Ok((!obsolete).then_some(target))
+}
+
+fn folder_request(remote: &str, current: Cursor) -> Result<(Cursor, Url)> {
+    let target = match &current {
+        Cursor::Start => messages_url(remote, false, None)?,
+        Cursor::Baseline(None) => messages_url(remote, true, None)?,
+        Cursor::List(link) | Cursor::Baseline(Some(link)) | Cursor::Changes { link, .. } => {
+            let Some(target) = message_link(link)? else {
+                return Ok((Cursor::Start, messages_url(remote, false, None)?));
+            };
+            target
+        }
+    };
+    Ok((current, target))
+}
+
 async fn sync_folder(
     api: &GraphMail<'_>,
     token: &str,
@@ -403,13 +431,7 @@ async fn sync_folder(
         .iter()
         .find(|(_, role, _)| Some(*role) == folder.role.as_deref())
         .map_or(folder.remote.as_str(), |(alias, _, _)| *alias);
-    let target = match &current {
-        Cursor::Start => messages_url(remote, false, None)?,
-        Cursor::Baseline(None) => messages_url(remote, true, None)?,
-        Cursor::List(link) | Cursor::Baseline(Some(link)) | Cursor::Changes { link, .. } => {
-            validated_graph_url(link)?
-        }
-    };
+    let (current, target) = folder_request(remote, current)?;
     let response = api.request(Method::GET, target, token, None).await?;
     if response.status() == StatusCode::GONE {
         api.ctx
@@ -560,6 +582,14 @@ fn store_page(
         let draft = resource["isDraft"].as_bool();
         let files = resource["hasAttachments"].as_bool();
         let preview = string(&resource, "bodyPreview");
+        // An omitted field in a partial change keeps the cached names.
+        // An explicitly empty array means the user removed every category.
+        let categories = resource["categories"]
+            .as_array()
+            .map(|values| {
+                serde_json::to_string(&values.iter().filter_map(Value::as_str).collect::<Vec<_>>())
+            })
+            .transpose()?;
         let mut existing: Option<(i64, Option<i64>)> = conn
             .query_row(
                 "SELECT id, thread_id FROM messages WHERE account_id=?1 AND graph_id=?2",
@@ -601,16 +631,11 @@ fn store_page(
                          is_starred=COALESCE(?4,is_starred), is_draft=COALESCE(?5,is_draft),
                          has_attachments=CASE WHEN body_state='cached' THEN has_attachments ELSE COALESCE(?6,has_attachments) END,
                          snippet=CASE WHEN body_state='cached' THEN snippet ELSE COALESCE(?7,snippet) END,
-                         graph_categories_json=?8
+                         graph_categories_json=COALESCE(?8,graph_categories_json)
                      WHERE id=?1",
                     params![
                         id, folder.id, seen, flagged, draft, files, preview,
-                        serde_json::to_string(
-                            &resource["categories"]
-                                .as_array()
-                                .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect::<Vec<_>>())
-                                .unwrap_or_default()
-                        )?
+                        categories
                     ],
                 )?;
                 changes.threads.extend(thread);
@@ -652,12 +677,7 @@ fn store_page(
                 id,
                 remote,
                 preview.unwrap_or_default(),
-                serde_json::to_string(
-                    &resource["categories"]
-                        .as_array()
-                        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect::<Vec<_>>())
-                        .unwrap_or_default()
-                )?
+                categories.as_deref().unwrap_or("[]")
             ],
         )?;
         repo::search::index_message(conn, id)?;
@@ -872,6 +892,21 @@ fn search_query(tree: &crate::search::Expr) -> Result<String> {
     })
 }
 
+fn search_url(query: &str, limit: usize, link: Option<&str>) -> Result<Url> {
+    if let Some(link) = link
+        && let Some(target) = message_link(link)?
+    {
+        return Ok(target);
+    }
+    let mut target = url(&["me", "messages"])?;
+    target
+        .query_pairs_mut()
+        .append_pair("$search", &format!("\"{query}\""))
+        .append_pair("$select", MESSAGE_FIELDS)
+        .append_pair("$top", &limit.clamp(1, PAGE_SIZE).to_string());
+    Ok(target)
+}
+
 async fn search(
     api: &GraphMail<'_>,
     tree: &crate::search::Expr,
@@ -881,17 +916,7 @@ async fn search(
     let query = search_query(tree)?;
     let token = api.token().await?;
     let account = api.account.id;
-    let mut target = if let Some(link) = cursor.page_token {
-        validated_graph_url(&link)?
-    } else {
-        let mut target = url(&["me", "messages"])?;
-        target
-            .query_pairs_mut()
-            .append_pair("$search", &format!("\"{query}\""))
-            .append_pair("$select", MESSAGE_FIELDS)
-            .append_pair("$top", &limit.clamp(1, PAGE_SIZE).to_string());
-        target
-    };
+    let mut target = search_url(&query, limit, cursor.page_token.as_deref())?;
     for _ in 0..SERVER_SEARCH_PAGES {
         let page: Page<Value> = api.get(target, &token).await?;
         let next = page.next.as_deref().map(validated_graph_url).transpose()?;
