@@ -1120,9 +1120,21 @@ pub(crate) fn spawn_core_event_listener(
 }
 
 pub(crate) fn refresh_oauth_availability(app: &AppWindow) {
-    use flectar_mail_core::{models::Provider, oauth::providers::resolve_credentials};
-    app.set_google_oauth_available(crate::platform::google_sign_in_available());
-    app.set_microsoft_oauth_available(resolve_credentials(Provider::Microsoft).is_ok());
+    use flectar_mail_core::{models::Provider, oauth::providers};
+    // Android signs in through the embedded flows, which have built-in clients.
+    let (google, microsoft) = if cfg!(target_os = "android") {
+        (
+            providers::resolve_gmail_embedded_credentials(None).is_ok(),
+            providers::resolve_outlook_graph_credentials(None).is_ok(),
+        )
+    } else {
+        (
+            crate::platform::google_sign_in_available(),
+            providers::resolve_credentials(Provider::Microsoft).is_ok(),
+        )
+    };
+    app.set_google_oauth_available(google);
+    app.set_microsoft_oauth_available(microsoft);
 }
 
 /// Whether the user saved their own app keys here. A Google client ID counts

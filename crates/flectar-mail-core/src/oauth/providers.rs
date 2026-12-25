@@ -541,6 +541,7 @@ pub(super) mod tests {
 
     #[tokio::test]
     async fn resolve_uses_configured_values_and_clears() {
+        let _settings = SETTINGS_TEST_LOCK.lock().await;
         // Explicit settings always win, including in a release build that has
         // an official registration compiled into it.
         set_configured(
@@ -600,6 +601,27 @@ pub(super) mod tests {
     #[test]
     fn resolve_rejects_non_oauth_provider() {
         assert!(resolve_credentials(Provider::Generic).is_err());
+    }
+
+    /// The checks Android uses to offer sign-in and to choose Outlook's flow.
+    #[tokio::test]
+    async fn embedded_sign_in_is_available_without_keys_and_user_keys_win() {
+        let _settings = SETTINGS_TEST_LOCK.lock().await;
+        set_configured(Provider::Gmail, "", "");
+        set_configured(Provider::Microsoft, "", "");
+        assert!(resolve_gmail_embedded_credentials(None).is_ok());
+        assert!(resolve_outlook_graph_credentials(None).is_ok());
+
+        let microsoft_id = "11111111-2222-4333-8444-555555555555";
+        set_configured(Provider::Gmail, "google-id", "s3cret");
+        set_configured(Provider::Microsoft, microsoft_id, "");
+        let gmail = resolve_gmail_embedded_credentials(None);
+        // Resolving here keeps Outlook on the user's own registration.
+        let microsoft = resolve_credentials(Provider::Microsoft);
+        set_configured(Provider::Gmail, "", "");
+        set_configured(Provider::Microsoft, "", "");
+        assert_eq!(gmail.unwrap(), ("google-id".into(), Some("s3cret".into())));
+        assert_eq!(microsoft.unwrap(), (microsoft_id.into(), None));
     }
 
     #[tokio::test]

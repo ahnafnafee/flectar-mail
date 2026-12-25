@@ -8419,6 +8419,16 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             ));
             return;
         }
+        // Without app keys, Android signs in to Outlook with the built-in Graph client.
+        let provider = if cfg!(target_os = "android")
+            && provider == "microsoft"
+            && flectar_mail_core::oauth::providers::resolve_credentials(Provider::Microsoft)
+                .is_err()
+        {
+            "outlookGraph".into()
+        } else {
+            provider
+        };
         if provider.as_str() == "outlookGraph" {
             let Some(core) = state_for_oauth.borrow().core.clone() else {
                 app.set_sync_status(UiMessage::plain(
@@ -8432,6 +8442,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             app.set_oauth_oob_notice("".into());
             app.set_oauth_oob_submitting(false);
             app.set_oauth_oob_pending(false);
+            app.set_oauth_oob_provider("outlookGraph".into());
             app.set_oauth_oob_embedded_pending(true);
             app.set_oauth_in_progress(true);
             app.set_sync_status(UiMessage::plain(
