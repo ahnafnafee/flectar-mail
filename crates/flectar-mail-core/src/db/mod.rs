@@ -1069,20 +1069,36 @@ impl Db {
 
 #[cfg(test)]
 pub(crate) mod testutil {
+    use rusqlite::backup::{Backup, StepResult};
     use rusqlite::{Connection, params};
+    use std::sync::{LazyLock, Mutex};
 
-    /// In-memory DB with all migrations applied.
-    pub fn conn() -> Connection {
-        let mut c = Connection::open_in_memory().unwrap();
+    fn empty_conn() -> Connection {
+        let c = Connection::open_in_memory().unwrap();
+        // SQLite backups copy the database pages, not connection settings.
         c.pragma_update(None, "foreign_keys", "ON").unwrap();
-        super::migrations::run(&mut c).unwrap();
+        c
+    }
+
+    /// Each test gets its own writable database. Run the migrations only
+    /// once per process and hold the lock just long enough to copy the pages.
+    pub fn conn() -> Connection {
+        static TEMPLATE: LazyLock<Mutex<Connection>> = LazyLock::new(|| {
+            let mut c = empty_conn();
+            super::migrations::run(&mut c).unwrap();
+            Mutex::new(c)
+        });
+
+        let mut c = empty_conn();
+        let template = TEMPLATE.lock().unwrap();
+        let result = Backup::new(&template, &mut c).unwrap().step(-1).unwrap();
+        assert_eq!(result, StepResult::Done);
         c
     }
 
     /// In-memory DB with the standalone calendar schema applied.
     pub fn calendar_conn() -> Connection {
-        let mut c = Connection::open_in_memory().unwrap();
-        c.pragma_update(None, "foreign_keys", "ON").unwrap();
+        let mut c = empty_conn();
         super::calendar_migrations::run(&mut c).unwrap();
         c
     }
@@ -1174,6 +1190,30 @@ pub(crate) mod testutil {
         .unwrap();
         let msg_id = c.last_insert_rowid();
         (thread_id, msg_id)
+    }
+
+    #[test]
+    fn mail_test_databases_are_isolated_and_enforce_foreign_keys() {
+        let first = conn();
+        seed_account(&first);
+
+        let second = conn();
+        let count = |c: &Connection| {
+            c.query_row("SELECT count(*) FROM accounts", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap()
+        };
+        assert_eq!(count(&first), 1);
+        assert_eq!(count(&second), 0);
+        let version: i64 = second
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, super::migrations::LATEST_VERSION);
+        let enforced: bool = second
+            .pragma_query_value(None, "foreign_keys", |row| row.get(0))
+            .unwrap();
+        assert!(enforced);
     }
 }
 
