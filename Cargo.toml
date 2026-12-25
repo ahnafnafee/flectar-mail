@@ -464,6 +464,12 @@ codegen-units = 16
 panic = "unwind"
 strip = "symbols"
 
+# Reuse optimized code for unchanged parts of the application after edits.
+# Keep the generated UI and third-party crates out of the incremental cache.
+[profile.release.package.flectar-mail]
+incremental = true
+codegen-units = 64
+
 # The generated bindings are large and consist mostly of short callbacks.
 # Spend the optimization budget on the renderer and the mail engine.
 [profile.release.package.flectar-ui]
