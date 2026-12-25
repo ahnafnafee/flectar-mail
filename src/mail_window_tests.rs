@@ -765,6 +765,9 @@ fn select_all_takes_in_the_rows_the_list_has_not_loaded() {
             Some(Box::new(Events(self.1.clone())))
         }
     }
+    if crate::run_event_loop_test_in_child() {
+        return;
+    }
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     let (events, waiting) = mpsc::channel();
     slint::platform::set_platform(Box::new(WithEvents(Headless(window), events))).unwrap();

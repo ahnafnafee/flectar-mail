@@ -1559,6 +1559,9 @@ mod tests {
                 self.0.store(true, std::sync::atomic::Ordering::SeqCst);
             }
         }
+        if crate::run_event_loop_test_in_child() {
+            return;
+        }
         let (events, receiver) = mpsc::channel();
         slint::platform::set_platform(Box::new(Headless(events))).unwrap();
         let app = AppWindow::new().unwrap();

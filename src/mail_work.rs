@@ -1557,6 +1557,9 @@ mod tests {
                 Some(Box::new(Events(self.1.clone())))
             }
         }
+        if crate::run_event_loop_test_in_child() {
+            return;
+        }
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         let (events, waiting) = mpsc::channel();
         slint::platform::set_platform(Box::new(Headless(window, events))).unwrap();
