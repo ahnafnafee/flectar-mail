@@ -99,6 +99,16 @@ fn main() {
         }
     }
     if std::env::var_os("CARGO_CFG_TARGET_OS").as_deref() == Some(std::ffi::OsStr::new("windows")) {
+        // The generated UI and mail archives alone exceed a GiB. Ask LLD
+        // to read ahead instead of faulting them in piecemeal on a hard
+        // drive. A package link argument keeps dependency cache keys stable.
+        if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
+            && std::env::var_os("RUSTC_LINKER").is_some_and(|linker| {
+                std::path::Path::new(&linker).file_stem() == Some(std::ffi::OsStr::new("rust-lld"))
+            })
+        {
+            println!("cargo:rustc-link-arg=/prefetch-inputs");
+        }
         let mut resources = winresource::WindowsResource::new();
         resources.set_icon("resources/app-icon/flectar-mail.ico");
         // The other icons Settings offers, which this copy's shortcuts and

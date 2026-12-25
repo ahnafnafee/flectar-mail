@@ -106,6 +106,7 @@ Append a test name to any test command to filter it.
 | `cargo test-fast` | Selected dependency-free tests from the original source files in [the focused suite](tests/fast/lib.rs). |
 | `cargo check-core` or `cargo test-core` | The mail engine without the desktop UI. |
 | `cargo check-ui` | The Slint project, tray and translations. Skips compiling the generated Rust. Add `--features look-windows`, `look-material` or `look-apple` to check another look. |
+| `cargo test-component tray_tooltip` | One [headless component harness](crates/flectar-component-tests/tests) by filename without `.rs`. It builds the software renderer and the imported components without the app window, mail engine or GPU backend. |
 | `cargo check --bin flectar-mail` or `cargo test-app` | The application with its normal features. The latter runs library unit tests without linking every integration test. |
 | `cargo check-cpu`, `cargo run-cpu`, `cargo test-cpu` | The software renderer with remote-content support. |
 
@@ -117,19 +118,30 @@ To check cache reuse, run `cargo check --bin flectar-mail --timings` before
 and after a Rust-only application edit. The second report should omit
 `flectar-ui` from the rebuilt crates.
 
-If the checkout is on a hard drive, put Cargo's intermediate files on an
-SSD. Create an untracked `.cargo/local.toml` with a dedicated absolute
-directory for this checkout. Cargo still puts the final binaries in
-`target/`, where the packaging scripts expect them.
+Run `cargo test -p flectar-component-tests` for all the independent component
+tests. Put new standalone Slint harnesses in that package and keep those that
+use `AppWindow` or the mail engine in `tests/`. Both packages participate in
+`cargo test` from the repository root and in the workspace checks.
 
-```toml
-[build]
-build-dir = "D:/build/flectar-mail"
-```
+For hard-drive builds, keep intermediate and final files together in
+`target/` so Cargo can use hard links. This is the default. If you previously
+set `build.build-dir` in `.cargo/local.toml`, remove that setting to use the
+checkout's drive again. Changing build directories can require a one-time
+rebuild. Keep the cache between edits and use the narrowest command above
+that covers your change.
+
+For a Windows installer, run
+`pwsh -NoProfile -File platform/windows/package.ps1 -BuildRelease` from the
+repository root. This builds the executable and the Windows-style DLL with
+matching compiler flags so they can share release dependencies. Add
+`-SkipLook` to package only the default look, or `-Install` to install it.
 
 On Windows, `pwsh -File scripts/build-android-dev.ps1` makes an ARM64
 debug APK with the default look. Add `-Abi x86_64` for an x86-64 emulator.
 Its `android-dev` Cargo profile keeps the desktop debug build lock free.
+On the same volume, the development script hard-links the native library
+into the Gradle staging directory. Release builds retain separate copies
+of the two looks.
 The APK is under `target/android/dev/<abi>/gradle/app/outputs/apk/debug/`.
 Use `scripts/build-android-universal.ps1` for both looks and architectures.
 

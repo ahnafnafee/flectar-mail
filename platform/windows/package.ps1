@@ -1,5 +1,6 @@
 # Stage target/package/windows the way installer.iss expects it, then compile
-# the setup with Inno Setup 6. Run after `cargo build --release`.
+# the setup with Inno Setup 6. Use -BuildRelease to build both looks
+# with the same Cargo flags, or run after `cargo build --release`.
 #
 # Build note: with the profile's C archives (aws-lc-sys), lib.exe intermittently
 # dies with LNK1104 on a response temp file inside %TEMP% while the user Temp
@@ -7,7 +8,7 @@
 # and TMP pointed at a clean directory:
 #   $env:TEMP = $env:TMP = "C:\Users\ahnaf\Postman\tmp-fa\ltmp"
 #
-#   pwsh -NoProfile -File platform/windows/package.ps1 [-Arch x64] [-SkipIscc] [-BuildLook] [-Install]
+#   pwsh -NoProfile -File platform/windows/package.ps1 [-Arch x64] [-SkipIscc] [-BuildRelease] [-BuildLook] [-Install]
 #
 # The staged layout mirrors the installed directory: the exe, pdfium.dll,
 # dxcompiler.dll (GPU renderer), flectar-mail-look.dll (Windows-style look),
@@ -25,6 +26,7 @@ param(
     [ValidateSet("x64", "arm64")]
     [string]$Arch = "x64",
     [switch]$SkipIscc,
+    [switch]$BuildRelease,
     [switch]$BuildLook,
     [switch]$SkipLook,
     [switch]$Install
@@ -35,9 +37,7 @@ $target = Join-Path $repo "target"
 $packageRoot = Join-Path $target "package"
 $pkg = Join-Path $packageRoot "windows"
 $exe = Join-Path $target "release\flectar-mail.exe"
-if (-not (Test-Path -LiteralPath $exe)) {
-    throw "target\release\flectar-mail.exe is missing; run cargo build --release first."
-}
+$lookDll = Join-Path $target "release\flectar_mail.dll"
 
 foreach ($directory in @($target, $packageRoot, $pkg)) {
     if (Test-Path -LiteralPath $directory) {
@@ -47,39 +47,50 @@ foreach ($directory in @($target, $packageRoot, $pkg)) {
         }
     }
 }
+# A different CRT flag for the executable and the DLL would compile their
+# shared dependencies twice. Match native-platforms.yml for both invocations.
+function Invoke-WindowsCargoBuild([string]$LogName, [string[]]$CargoArgs) {
+    $log = Join-Path $target $LogName
+    $savedRustflags = $env:RUSTFLAGS
+    $PSNativeCommandUseErrorActionPreference = $false
+    Push-Location $repo
+    try {
+        $env:RUSTFLAGS = "-C target-feature=+crt-static -C link-arg=/STACK:8000000"
+        if (Get-Command rustup -ErrorAction SilentlyContinue) {
+            & rustup run 1.99.1-x86_64-pc-windows-msvc cargo @CargoArgs 2>&1 |
+                ForEach-Object { $_.ToString() } | Tee-Object -FilePath $log
+        } else {
+            & cargo @CargoArgs 2>&1 |
+                ForEach-Object { $_.ToString() } | Tee-Object -FilePath $log
+        }
+        if ($LASTEXITCODE -ne 0) { throw "Cargo failed with exit $LASTEXITCODE. See $log" }
+    } finally {
+        $env:RUSTFLAGS = $savedRustflags
+        Pop-Location
+    }
+}
+
+if ($BuildLook -and $SkipLook) { throw "Choose either -BuildLook or -SkipLook." }
+if ($BuildRelease) {
+    New-Item -ItemType Directory -Path $target -Force | Out-Null
+    Invoke-WindowsCargoBuild "windows-app-build.log" @("build", "--release", "--locked")
+    $BuildLook = -not $SkipLook
+}
+if (-not (Test-Path -LiteralPath $exe)) {
+    throw "target\release\flectar-mail.exe is missing. Use -BuildRelease to build it."
+}
+if ($BuildLook) {
+    Invoke-WindowsCargoBuild "windows-look-build.log" @(
+        "rustc", "--locked", "--verbose", "--color", "never", "--release", "--lib", "--crate-type", "cdylib",
+        "--no-default-features", "--features", "remote-content,gpu-renderer,look-windows"
+    )
+    if (-not (Test-Path -LiteralPath $lookDll)) { throw "look build produced no $lookDll" }
+}
 if (Test-Path -LiteralPath $pkg) {
     Remove-Item -LiteralPath $pkg -Recurse -Force
 }
 New-Item -ItemType Directory -Path $pkg -Force | Out-Null
 Copy-Item -LiteralPath $exe -Destination $pkg
-
-# Windows-style look: the app built again as a cdylib, loaded beside the exe
-# when Settings chose it (src/system_look.rs).
-$lookDll = Join-Path $target "release\flectar_mail.dll"
-if ($BuildLook) {
-    $savedRustflags = $env:RUSTFLAGS
-    $env:RUSTFLAGS = "-C target-feature=+crt-static -C link-arg=/STACK:8000000"
-    $lookLog = Join-Path $target "windows-look-build.log"
-    # Use the workspace profile for both the library and its dependencies.
-    $cargoArgs = @(
-        "rustc", "--verbose", "--color", "never", "--release", "--lib", "--crate-type", "cdylib",
-        "--no-default-features", "--features", "remote-content,gpu-renderer,look-windows"
-    )
-    $PSNativeCommandUseErrorActionPreference = $false
-    try {
-        if (Get-Command rustup -ErrorAction SilentlyContinue) {
-            & rustup run 1.99.1-x86_64-pc-windows-msvc cargo @cargoArgs 2>&1 |
-                ForEach-Object { $_.ToString() } | Tee-Object -FilePath $lookLog
-        } else {
-            & cargo @cargoArgs 2>&1 |
-                ForEach-Object { $_.ToString() } | Tee-Object -FilePath $lookLog
-        }
-        if ($LASTEXITCODE -ne 0) { throw "Look build failed with exit $LASTEXITCODE. See $lookLog" }
-    } finally {
-        $env:RUSTFLAGS = $savedRustflags
-    }
-    if (-not (Test-Path -LiteralPath $lookDll)) { throw "look build produced no $lookDll" }
-}
 if ((Test-Path -LiteralPath $lookDll) -and -not $SkipLook) {
     Copy-Item -LiteralPath $lookDll -Destination (Join-Path $pkg "flectar-mail-look.dll")
     Write-Host "Staged flectar-mail-look.dll (Windows-style look)."
