@@ -26,12 +26,18 @@ i-slint-backend-android-activity = { path = "../../crates/i-slint-backend-androi
 jmap-client = { path = "../../crates/jmap-client" }
 web_atoms = { path = "../../crates/web_atoms" }
 
+# Thin LTO over 16 codegen units runs in parallel; fat LTO with one unit
+# spent most of a release build optimizing the generated Slint UI on one
+# thread. Match the root workspace profile.
 [profile.release]
 opt-level = 3
 lto = "thin"
-codegen-units = 1
+codegen-units = 16
 panic = "unwind"
 strip = "symbols"
+
+[profile.release.build-override]
+opt-level = 3
 
 [package]
 name = "flectar-mail-android"
