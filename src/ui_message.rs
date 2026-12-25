@@ -102,17 +102,25 @@ pub(crate) trait AppWindowMessages {
     fn set_mail_export_status(&self, message: UiMessage);
 }
 
-impl ComposerUi<'_> {
+pub(crate) trait ComposerMessages {
     /// The line under a composer's fields; an error shows as one.
-    pub(crate) fn set_notice(&self, message: UiMessage, error: bool) {
+    fn set_notice(&self, message: UiMessage, error: bool);
+}
+
+impl ComposerMessages for ComposerUi<'_> {
+    fn set_notice(&self, message: UiMessage, error: bool) {
         self.set_message(message.as_slint());
         self.set_notice_is_error(error);
     }
 }
 
-impl Notice<'_> {
+pub(crate) trait NoticeMessages {
     /// What the notice at the foot of the main window says.
-    pub(crate) fn set_text(&self, message: UiMessage) {
+    fn set_text(&self, message: UiMessage);
+}
+
+impl NoticeMessages for Notice<'_> {
+    fn set_text(&self, message: UiMessage) {
         self.set_message(message.as_slint());
     }
 }

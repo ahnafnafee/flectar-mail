@@ -2089,6 +2089,7 @@ dependencies = [
  "flectar-macos-sandbox",
  "flectar-mail-core",
  "flectar-spell",
+ "flectar-ui",
  "fontique",
  "futures-util",
  "html5ever",
@@ -2131,7 +2132,6 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "slint",
- "slint-build",
  "stylo",
  "stylo_traits",
  "swash",
@@ -2300,6 +2300,14 @@ dependencies = [
  "memmap2",
  "spellbook",
  "unicode-segmentation",
+]
+
+[[package]]
+name = "flectar-ui"
+version = "0.1.0"
+dependencies = [
+ "slint",
+ "slint-build",
 ]
 
 [[package]]

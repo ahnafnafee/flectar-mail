@@ -60,12 +60,10 @@ if ($BuildLook) {
     $savedRustflags = $env:RUSTFLAGS
     $env:RUSTFLAGS = "-C target-feature=+crt-static -C link-arg=/STACK:8000000"
     $lookLog = Join-Path $target "windows-look-build.log"
-    # Fat LTO can make rustc exit without a diagnostic while building this DLL.
-    # Override LTO only for the final crate so Cargo can reuse its dependencies.
+    # Use the workspace profile for both the library and its dependencies.
     $cargoArgs = @(
         "rustc", "--verbose", "--color", "never", "--release", "--lib", "--crate-type", "cdylib",
-        "--no-default-features", "--features", "remote-content,gpu-renderer,look-windows",
-        "--", "-C", "lto=thin"
+        "--no-default-features", "--features", "remote-content,gpu-renderer,look-windows"
     )
     $PSNativeCommandUseErrorActionPreference = $false
     try {

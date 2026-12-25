@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/flectar-mail-core", "crates/flectar-spell", "crates/macos-sandbox", "crates/renderer-probe"]
+members = ["crates/flectar-mail-core", "crates/flectar-spell", "crates/flectar-ui", "crates/macos-sandbox", "crates/renderer-probe"]
 exclude = ["crates/blitz-dom", "crates/blitz-paint", "crates/fontique", "crates/i-slint-backend-android-activity", "crates/i-slint-backend-winit", "crates/i-slint-core", "crates/i-slint-renderer-software", "crates/jmap-client", "crates/smithay-clipboard", "crates/spellbook", "crates/vello", "crates/web_atoms", "crates/winit"]
 resolver = "3"
 
@@ -86,7 +86,7 @@ ios = ["slint/renderer-skia"]
 # Windows-style one, ui/looks/windows, the Material-style one,
 # ui/looks/material, or the Apple-style one, ui/looks/apple
 # (docs/design-system.md, Looks). A build has one look.
-look-material = []
+look-material = ["flectar-ui/look-material"]
 # On Windows 11 the Windows-style look's ground is the material Windows draws
 # behind the window, Mica (src/look/windows.rs). That needs the DWM call that
 # asks for it, with the system's version and its contrast theme
@@ -94,6 +94,7 @@ look-material = []
 # which a patch adds to the software renderer of Slint's winit backend
 # (patches/slint-winit). No other build has any of it.
 look-windows = [
+    "flectar-ui/look-windows",
     "dep:i-slint-backend-winit",
     "i-slint-backend-winit/renderer-software-transparency",
     "windows-sys/Wdk_System_SystemServices",
@@ -106,6 +107,7 @@ look-windows = [
 # patch adds to Slint's core (patches/slint-core), and the AppKit, UIKit and
 # CoreGraphics calls that draw a symbol. No other build has any of it.
 look-apple = [
+    "flectar-ui/look-apple",
     "i-slint-core/drawn-images",
     "dep:objc2-core-graphics",
     "objc2-core-foundation/CFCGTypes",
@@ -171,6 +173,7 @@ flectar-mail-core = { path = "crates/flectar-mail-core", default-features = fals
 # Which words spelling checks, everywhere, and the checking itself on Linux, with the system's
 # Hunspell dictionaries read in place from disk, and on OpenHarmony, with the one it bundles.
 flectar-spell = { path = "crates/flectar-spell" }
+flectar-ui = { path = "crates/flectar-ui", features = ["bindings"] }
 # Slint and Blitz share Fontique 0.12, which loads Fontconfig dynamically so
 # both rendering stacks agree on the native ABI.
 fontique_0_12 = { package = "fontique", version = "=0.12.0", features = ["fontconfig-dlopen"] }
@@ -407,7 +410,7 @@ auto_link_exclude_list = [
 # transitive font stacks. `wayland-backend` is reached through
 # `wayland_client::backend`; the direct dependency guarantees its
 # `client_system` feature, which attaching to winit's display requires.
-# `slint-build`, iOS-only `cc`, and Windows-only `winresource` are consumed by build.rs.
+# iOS-only `cc` and Windows-only `winresource` are consumed by build.rs.
 # Windows-only `windows-core` is named only by what `windows::core::implement`
 # expands to.
 # Windows-only `i-slint-backend-winit` is named for a feature, and its items
@@ -415,7 +418,7 @@ auto_link_exclude_list = [
 # These do not appear as normal Rust paths on every host, so dependency
 # scanners need the explicit exceptions.
 [package.metadata.cargo-machete]
-ignored = ["fontique_0_12", "wayland-backend", "slint-build", "winresource", "cc", "cfg_aliases", "rspolib", "windows-core", "i-slint-backend-winit"]
+ignored = ["fontique_0_12", "wayland-backend", "winresource", "cc", "cfg_aliases", "rspolib", "windows-core", "i-slint-backend-winit"]
 
 # tests/text_fit.rs measures laid-out text through Slint's item tree, which
 # only the internal crate exposes. It must stay on the version `slint` uses.
@@ -450,17 +453,22 @@ cfg_aliases = "0.2"
 # Reads the translation catalogs as Slint does, for notification words
 # without the window (build.rs).
 rspolib = "0.1.2"
-slint-build = "1.19.1"
 winresource = "0.1"
 
-# Thin LTO over 16 codegen units runs in parallel; fat LTO with one unit spent
-# most of a release build optimizing the generated Slint UI on one thread.
+# Keep the UI's machine code reusable at the final link, including when a
+# platform launcher changes. Cross-crate LTO reoptimizes it at every link.
 [profile.release]
 opt-level = 3
-lto = "thin"
+lto = "off"
 codegen-units = 16
 panic = "unwind"
 strip = "symbols"
+
+# The generated bindings are large and consist mostly of short callbacks.
+# Spend the optimization budget on the renderer and the mail engine.
+[profile.release.package.flectar-ui]
+opt-level = 1
+codegen-units = 64
 
 # Build scripts and proc macros default to opt-level 0, so slint-build would
 # compile the ~3.8 MB of .slint sources unoptimized on every build and check.
@@ -485,9 +493,19 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 
+[profile.dev.package.flectar-ui]
+debug = false
+# Cargo can reuse the whole crate. Avoid serializing a second, fine-grained
+# dependency graph for the giant generated source file.
+incremental = false
+codegen-units = 64
+
 [profile.debugging]
 inherits = "dev"
 debug = true
 
 [profile.debugging.package."*"]
+debug = true
+
+[profile.debugging.package.flectar-ui]
 debug = true

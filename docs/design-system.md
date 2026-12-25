@@ -312,9 +312,10 @@ them, never from a look's folder.
 
 The app reaches its look as the Slint library `look`, and a build has exactly
 one. `slint-project.json`, beside `Cargo.toml`, names Flectar Mail's own, and
-`build.rs` compiles that project. Building with the Cargo feature of another
-look, such as `look-windows`, names that look's folder instead, and asking for
-two looks fails the build.
+`crates/flectar-ui/build.rs` compiles that project. The application forwards
+the selected look to `flectar-ui`, so a feature such as `look-windows` selects
+that look's folder instead. Asking for two looks fails the build. Changes
+to the application's Rust code reuse the compiled window and tray.
 
 A build with two looks to switch between was measured and turned down. A
 second face that waits behind a condition costs every button about 650 bytes
