@@ -96,6 +96,44 @@ contributing.
 
 ## Local validation
 
+### Short edit and test cycles
+
+From the repository root, pick the smallest suite that covers the edit.
+Append a test name to any test command to filter it.
+
+| Command | What it builds |
+| --- | --- |
+| `cargo test-fast` | Selected dependency-free tests from the original source files in [the focused suite](tests/fast/lib.rs). |
+| `cargo check-core` or `cargo test-core` | The mail engine without the desktop UI. |
+| `cargo check-ui` | The Slint project, tray and translations. Skips compiling the generated Rust. Add `--features look-windows`, `look-material` or `look-apple` to check another look. |
+| `cargo check --bin flectar-mail` or `cargo test-app` | The application with its normal features. The latter runs library unit tests without linking every integration test. |
+| `cargo check-cpu`, `cargo run-cpu`, `cargo test-cpu` | The software renderer with remote-content support. |
+
+The window and tray compile once per profile, target and feature set in
+`flectar-ui`. Keep the same renderer and look while iterating. Changing a
+Slint source, bundled resource or translation can rebuild this crate.
+Use `slint-viewer .` to preview layout changes without a Rust build.
+To check cache reuse, run `cargo check --bin flectar-mail --timings` before
+and after a Rust-only application edit. The second report should omit
+`flectar-ui` from the rebuilt crates.
+
+If the checkout is on a hard drive, put Cargo's intermediate files on an
+SSD. Create an untracked `.cargo/local.toml` with a dedicated absolute
+directory for this checkout. Cargo still puts the final binaries in
+`target/`, where the packaging scripts expect them.
+
+```toml
+[build]
+build-dir = "D:/build/flectar-mail"
+```
+
+On Windows, `pwsh -File scripts/build-android-dev.ps1` makes an ARM64
+debug APK with the default look. Add `-Abi x86_64` for an x86-64 emulator.
+The APK is under `target/android/dev/<abi>/gradle/app/outputs/apk/debug/`.
+Use `scripts/build-android-universal.ps1` for both looks and architectures.
+
+### Full checks
+
 Run the checks relevant to your change:
 
 ```bash
@@ -110,9 +148,9 @@ CI runs the tests with [cargo-nextest](https://nexte.st/), which gives each
 test a process of its own. To run them the same way, use
 `cargo nextest run --workspace --all-targets --locked`.
 
-Development and test builds give the workspace crates line tables only, enough
+Development and test builds give handwritten workspace crates line tables only, enough
 for file and line numbers in a panic backtrace. Dependencies, including the
-patched crates under `crates/`, get no debug info, so their frames show a
+patched crates under `crates/`, and the generated UI get no debug info, so their frames show a
 function name without a file or line. For a debugger session, build with
 `--profile debugging`, for example `cargo build --profile debugging --bin
 flectar-mail` or `cargo test --profile debugging -p flectar-mail-core`. Its

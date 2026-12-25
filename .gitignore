@@ -1,4 +1,5 @@
 # Rust build output and locally packaged artifacts
+/.cargo/local.toml
 /target/
 /.flatpak-builder/
 /.flathub-local.yml

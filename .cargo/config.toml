@@ -1,3 +1,24 @@
+# Set [build] build-dir in .cargo/local.toml to cache intermediates on a
+# local SSD. Keep the final binaries in target/ for the packaging scripts.
+include = [{ path = "local.toml", optional = true }]
+
+[alias]
+# Run these from the repository root. Append a test name to filter a suite.
+# A separate lock lets this run even while Cargo builds the application.
+test-fast = [
+    "test", "--manifest-path", "tests/fast/Cargo.toml", "--locked", "--lib",
+    "--target-dir", "target/fast", "--config", "build.build-dir='target/fast'",
+]
+check-core = "check -p flectar-mail-core --lib"
+test-core = "test -p flectar-mail-core --lib"
+test-app = "test -p flectar-mail --lib"
+# Run Slint's compiler without feeding the generated bindings to rustc.
+check-ui = "check -p flectar-ui --no-default-features --lib"
+# Stay on the same feature set while iterating on the software renderer.
+check-cpu = "check --bin flectar-mail --no-default-features --features remote-content"
+run-cpu = "run --bin flectar-mail --no-default-features --features remote-content"
+test-cpu = "test -p flectar-mail --lib --no-default-features --features remote-content"
+
 # Keep every Cargo workspace and supported Rust target in this repository on
 # one disposable build tree. Cargo resolves this relative path to <repo>/target.
 [build]
