@@ -1822,7 +1822,14 @@ mod tests {
         let staged = host.core.get_draft(draft_id).await.unwrap().attachments[0]
             .file_path
             .clone();
-        assert!(std::path::Path::new(&staged).starts_with(&data_dir));
+        // The core can return a canonical path with a Windows verbatim prefix.
+        // Check containment there, then submit the ordinary drive path.
+        let staged = std::fs::canonicalize(staged).unwrap();
+        let staged = data_dir.join(
+            staged
+                .strip_prefix(data_dir.canonicalize().unwrap())
+                .unwrap(),
+        );
         let cached = cache.path().join("files").join("1").join("invoice.pdf");
         std::fs::create_dir_all(cached.parent().unwrap()).unwrap();
         std::fs::write(&cached, "invoice").unwrap();
@@ -1946,6 +1953,7 @@ mod tests {
         let created = host.create(json!([plan])).await.unwrap();
         let draft_id = created["draft_id"].as_i64().unwrap();
         let long = format!("/{}", "a".repeat(1024));
+        let missing = format!("no attachment named {}", plan.display());
 
         for (arguments, reason) in [
             (
@@ -1957,10 +1965,7 @@ mod tests {
                 "remove_attachments must be a list of files",
             ),
             // The agent gives the path that it attached, not the name.
-            (
-                json!({ "remove_attachments": [plan] }),
-                "no attachment named /",
-            ),
+            (json!({ "remove_attachments": [plan] }), missing.as_str()),
             (
                 json!({ "remove_attachments": ["PLAN.TXT"] }),
                 "no attachment named PLAN.TXT",

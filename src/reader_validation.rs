@@ -1442,13 +1442,20 @@ fn spam_remote_images_follow_the_reader_preference() {
     spam.in_spam = true;
     spam.html_part = true;
     spam.html = Some(r#"<img src="https://media.example.invalid/pixel.png">"#.into());
-    let view = SoftwareReader::new(vec![spam]);
+    let view = SoftwareReader::new(vec![spam.clone()]);
     view.state.borrow_mut().remote_images_enabled = true;
 
     let ui = view.app.global::<ReaderUi>();
     view.render();
     assert!(ui.get_remote_images_blocked());
 
+    // Selection cleared the old conversation. Load this one so the reader
+    // tracks the active message and its one-time image choice.
+    {
+        let mut state = view.state.borrow_mut();
+        state.conversation_owner_id = Some(spam.id);
+        state.conversation_messages = vec![spam];
+    }
     view.app.set_remote_images_in_spam(true);
     view.render();
     assert!(!ui.get_remote_images_blocked());

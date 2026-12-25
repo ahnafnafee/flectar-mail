@@ -1717,7 +1717,7 @@ mod tests {
         fn load(path: &std::path::Path) -> Option<Self> {
             let catalog = std::fs::read_to_string(path).ok()?;
             let mut entries = std::collections::HashMap::new();
-            for entry in catalog.split("\n\n") {
+            for entry in catalog.replace("\r\n", "\n").split("\n\n") {
                 let field = |name: &str| {
                     entry
                         .lines()
@@ -1943,7 +1943,7 @@ mod tests {
             let Ok(catalog) = std::fs::read_to_string(catalog) else {
                 continue;
             };
-            for entry in catalog.split("\n\n") {
+            for entry in catalog.replace("\r\n", "\n").split("\n\n") {
                 let field = |name: &str| {
                     entry
                         .lines()

@@ -517,7 +517,8 @@ mod tests {
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         slint::platform::set_platform(Box::new(Headless(window))).unwrap();
         let app = AppWindow::new().unwrap();
-        app.window().set_size(slint::PhysicalSize::new(1320, 1100));
+        // Keep the icon picker below the theme palettes inside the viewport.
+        app.window().set_size(slint::PhysicalSize::new(1320, 3000));
         let global = app.global::<crate::AppIcon>();
         for icon in models::AppIcon::ALL {
             assert_eq!(choice(variant(icon)), icon);

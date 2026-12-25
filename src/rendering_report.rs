@@ -394,7 +394,10 @@ mod tests {
         let form = include_str!("../.github/ISSUE_TEMPLATE/email-rendering.yml");
         let template = ISSUE_FORM.rsplit_once("template=").unwrap().1;
         assert_eq!(template, "email-rendering.yml");
-        assert!(form.contains("\n    id: environment\n"), "{form}");
+        assert!(
+            form.lines().any(|line| line == "    id: environment"),
+            "{form}"
+        );
     }
 
     #[test]
