@@ -1457,8 +1457,8 @@ fn spam_remote_images_follow_the_reader_preference() {
     view.render();
     assert!(ui.get_remote_images_blocked());
 
-    let id = view.state.borrow().selected_id;
-    view.state.borrow_mut().remote_images_override_id = id;
+    let id = view.app.global::<EmailReader>().get_message_id();
+    view.state.borrow_mut().kept.open.load_images(id);
     view.render();
     assert!(!ui.get_remote_images_blocked());
 }

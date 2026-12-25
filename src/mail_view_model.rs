@@ -2817,6 +2817,7 @@ mod tests {
             high_importance: false,
             is_outgoing: false,
             labels: Vec::new(),
+            graph_categories: Vec::new(),
             html: None,
             html_part: false,
             text: None,

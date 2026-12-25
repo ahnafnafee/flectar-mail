@@ -1884,6 +1884,7 @@ mod warm_start_tests {
             high_importance: false,
             is_outgoing: false,
             labels: Vec::new(),
+            graph_categories: Vec::new(),
             html: Some("<p>body must not enter warm cache</p>".into()),
             html_part: true,
             text: Some("Plain body must not enter warm cache".into()),
@@ -2404,7 +2405,12 @@ mod warm_start_tests {
                 .extend(std::slice::from_ref(&sender))
         );
         harness.apply(&settings, SettingsChange::Startup);
-        let allowed = |mail: &MailMessage| harness.state.borrow().allow_remote_images(mail, false);
+        let allowed = |mail: &MailMessage| {
+            harness
+                .state
+                .borrow()
+                .allow_remote_images(mail, false, false)
+        };
         // The warm cache has a badge but no message-level permission.
         assert!(!allowed(&mail));
         mail.remote_image_sender = Some(sender);
