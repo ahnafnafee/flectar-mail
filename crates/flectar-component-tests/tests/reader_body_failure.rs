@@ -1,9 +1,11 @@
 //! A message whose body couldn't be downloaded says so in the reader, with a
 //! button that asks again, in place of loading forever (#1116).
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
-use i_slint_core::input::FocusReason;
+use i_slint_core::input::{FocusReason, TouchPhase};
 use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
 use i_slint_core::items::{BasicBorderRectangle, BorderRectangle, Clip, ScrollBehavior};
+use i_slint_core::lengths::LogicalPoint;
+use i_slint_core::platform::InternalEvent;
 use i_slint_core::window::WindowInner;
 use slint::platform::PointerEventButton;
 use slint::platform::{
@@ -18,6 +20,7 @@ slint::slint! {
     #[library_path(look) = "ui/looks/flectar"]
     import { AppTheme } from "../../../ui/design-system.slint";
     export { MotionSettings } from "../../../ui/design-system.slint";
+    export { AppIcon } from "../../../ui/app-icon.slint";
     import { MailView } from "../../../ui/views/mail-view.slint";
     export { EmailReader } from "../../../ui/models.slint";
     export { ReaderUi } from "../../../ui/reader-ui.slint";
@@ -25,11 +28,20 @@ slint::slint! {
     export component ReaderBodyFailureHarness inherits Window {
         preferred-width: 1200px;
         preferred-height: 800px;
+        in property <bool> compact;
+        in property <int> previous-id: -1;
+        in property <int> next-id: -1;
+        callback selected(int);
 
         MailView {
             width: parent.width;
             height: parent.height;
             available-width: parent.width;
+            compact: root.compact;
+            compact-page: root.compact ? "message" : "list";
+            previous-email-id: root.previous-id;
+            next-email-id: root.next-id;
+            select_email(id) => { root.selected(id); }
             mail_sidebar_collapsed: true;
             show-avatars: false;
             has_selected: true;
@@ -263,6 +275,83 @@ fn press(window: &slint::Window, key: slint::platform::Key) {
     let text = SharedString::from(key);
     window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
     window.dispatch_event(WindowEvent::KeyReleased { text });
+}
+
+#[test]
+fn mobile_reader_swipes_follow_the_visible_neighbors() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let clock = Rc::new(Cell::new(Duration::ZERO));
+    slint::platform::set_platform(Box::new(Headless {
+        window: window.clone(),
+        clock: clock.clone(),
+    }))
+    .unwrap();
+    let ui = ReaderBodyFailureHarness::new().unwrap();
+    ui.global::<MotionSettings>().set_enabled(true);
+    ui.global::<AppIcon>().set_platform("android".into());
+    ui.set_compact(true);
+    ui.set_previous_id(6);
+    ui.set_next_id(8);
+    let reader = ui.global::<ReaderUi>();
+    reader.set_selected_plain_text(MESSAGE.into());
+    reader.set_selected_subject("Plans for Monday".into());
+    reader.set_selected_sender("Sender".into());
+    let email = ui.global::<EmailReader>();
+    email.set_message_id(7);
+    email.set_available(true);
+    let chosen = Rc::new(RefCell::new(Vec::new()));
+    let record = chosen.clone();
+    ui.on_selected(move |id| record.borrow_mut().push(id));
+    ui.window().set_size(slint::PhysicalSize::new(400, 800));
+    ui.show().unwrap();
+
+    let advance = |ms: u64| {
+        clock.set(clock.get() + Duration::from_millis(ms));
+        slint::platform::update_timers_and_animations();
+        let mut pixels = vec![slint::Rgb8Pixel::default(); 400 * 800];
+        window.draw_if_needed(|renderer| {
+            renderer.render(&mut pixels, 400);
+        });
+    };
+    let swipe = |dx: f32, dy: f32| {
+        let touch = |step: f32, phase| {
+            window.dispatch_event(WindowEvent::internal(InternalEvent::Touch {
+                id: 0,
+                position: LogicalPoint::new(200.0 + dx * step, 420.0 + dy * step),
+                phase,
+                event_time: None,
+                history: Default::default(),
+            }));
+            advance(16);
+        };
+        advance(1000);
+        touch(0.0, TouchPhase::Started);
+        for step in [0.2, 0.5, 1.0] {
+            touch(step, TouchPhase::Moved);
+        }
+        touch(1.0, TouchPhase::Ended);
+    };
+    advance(0);
+    swipe(-150.0, 5.0);
+    assert_eq!(*chosen.borrow(), [8]);
+    reader.set_text_mode(true);
+    swipe(150.0, 0.0);
+    assert_eq!(*chosen.borrow(), [8, 6]);
+    reader.set_text_mode(false);
+    swipe(-35.0, 0.0);
+    swipe(5.0, -150.0);
+    swipe(-120.0, -145.0);
+    ui.set_previous_id(-1);
+    swipe(150.0, 0.0);
+    reader.set_has_selection(true);
+    swipe(-150.0, 0.0);
+    reader.set_has_selection(false);
+    email.set_width_ratio(2.0);
+    swipe(-150.0, 0.0);
+    email.set_width_ratio(1.0);
+    ui.global::<AppIcon>().set_platform("windows".into());
+    swipe(-150.0, 0.0);
+    assert_eq!(*chosen.borrow(), [8, 6]);
 }
 
 #[test]

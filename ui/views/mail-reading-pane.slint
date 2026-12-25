@@ -25,6 +25,7 @@ import { Shortcut, Shortcuts } from "../shortcuts.slint";
 import { LocalMailUi } from "../local-mail.slint";
 import { Unsubscribe } from "../unsubscribe.slint";
 import { ScrollFade } from "../components/scroll-fade.slint";
+import { PullRefresh } from "../components/pull-to-refresh.slint";
 import { HideOnScroll, SlidingBars } from "../components/hide-on-scroll.slint";
 import { ReadReceipts, ReceiptRequestBar, ReturnedReceiptList } from "../read-receipts.slint";
 import { Translation, TranslationBar } from "../translation.slint";
@@ -2039,10 +2040,32 @@ export component MailReadingPane inherits FocusScope {
                     // keeps room for them above its first card and shows from below
                     // them, so it doesn't move and the text stays where the reader
                     // left it.
-                    message-content := Rectangle {
+                    message-content := SwipeGestureHandler {
                         vertical-stretch: 1;
+                        // Leave horizontal movement to zoomed mail, source editors
+                        // and text selection. The toolbar keeps its own gestures.
+                        enabled: root.compact && PullRefresh.native && root.shown
+                            && root.has_selected && root.list-navigation
+                            && (self.handle-swipe-left || self.handle-swipe-right)
+                            && !root.wide-message && !root.selecting && !root.has_selection
+                            && !root.dialog-open && !root.source_mode && !MessageSource.shown
+                            && !EmailReader.find-open;
+                        handle-swipe-left: root.next-email-id >= 0;
+                        handle-swipe-right: root.previous-email-id >= 0;
+                        private property <length> dx: self.current-position.x - self.pressed-position.x;
+                        private property <length> dy: self.current-position.y - self.pressed-position.y;
+                        private property <length> threshold: clamp(self.width / 4, 64px, 112px);
+                        private property <bool> horizontal: abs(self.dx) > 1.5 * abs(self.dy);
+                        swiped => {
+                            if !self.enabled || !self.horizontal || abs(self.dx) < self.threshold { return; }
+                            let id = self.dx < 0px ? root.next-email-id : root.previous-email-id;
+                            if id >= 0 { root.select_email(id); }
+                        }
 
                         VerticalLayout {
+                            x: message-content.swiping && message-content.horizontal && MotionSettings.movement
+                                ? clamp(message-content.dx / 3, -40px, 40px) : 0px;
+                            animate x { duration: 140ms; easing: ease-out; enabled: !message-content.swiping && MotionSettings.movement; }
                             email-surface := Rectangle {
                                 horizontal-stretch: 1;
                                 vertical-stretch: 1;
