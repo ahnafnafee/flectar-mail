@@ -39,13 +39,36 @@ Set-Item "Env:CXX_$suffix" "$toolchain\${target}26-clang++"
 Set-Item "Env:AR_$suffix" "$toolchain\llvm-ar.exe"
 Set-Item "Env:CARGO_TARGET_$($suffix.ToUpperInvariant())_LINKER" "$toolchain\clang.exe"
 
+# Keep the PDFium files untouched on warm builds. Check the script containing
+# the archive pins and every staged file, including the license notices.
+function Get-PdfiumFingerprint {
+    $library = "$jni\libpdfium.so"
+    $licenses = "$jni\pdfium-licenses"
+    if (!(Test-Path -LiteralPath $library -PathType Leaf) -or
+        !(Test-Path -LiteralPath "$licenses\build.json" -PathType Leaf)) { return }
+    $files = @(Get-Item -LiteralPath "$root\scripts\stage-pdfium.py", $library)
+    $files += @(Get-ChildItem -LiteralPath $licenses -File -Recurse | Sort-Object FullName)
+    $lines = foreach ($file in $files) {
+        "$((Get-FileHash -LiteralPath $file.FullName).Hash) $($file.FullName)"
+    }
+    return (@($pdfium) + $lines) -join "`n"
+}
+
 Push-Location $root
 try {
     & rustup run 1.99.1-x86_64-pc-windows-msvc $bash scripts/build-android-libraries.sh `
         $toolchain.Replace("\", "/") $jni.Replace("\", "/") --target $target --debug --single-look
     if ($LASTEXITCODE -ne 0) { throw "Native debug build failed for $Abi" }
-    & python scripts/stage-pdfium.py $pdfium $jni --cache "$root\target\pdfium-downloads"
-    if ($LASTEXITCODE -ne 0) { throw "PDFium staging failed for $Abi" }
+    $stamp = "$out\pdfium.sha256"
+    $state = Get-PdfiumFingerprint
+    if (!$state -or !(Test-Path -LiteralPath $stamp -PathType Leaf) -or
+        $state -cne (Get-Content -LiteralPath $stamp -Raw)) {
+        & python scripts/stage-pdfium.py $pdfium $jni --cache "$root\target\pdfium-downloads"
+        if ($LASTEXITCODE -ne 0) { throw "PDFium staging failed for $Abi" }
+        $state = Get-PdfiumFingerprint
+        if (!$state) { throw "Missing staged PDFium files for $Abi" }
+        Set-Content -LiteralPath $stamp -Value $state -NoNewline
+    }
     & "$gradle\gradlew.bat" --project-cache-dir "$out\gradle-cache" -p $gradle `
         "-PflectarDevAbi=$Abi" :app:assembleDebug
     if ($LASTEXITCODE -ne 0) { throw "Gradle debug build failed for $Abi" }

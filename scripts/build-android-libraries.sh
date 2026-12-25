@@ -64,12 +64,31 @@ build() {
 }
 
 mkdir -p "$jni_dir"
-# Both builds write the same file, so each is copied before the next runs.
 build
-cp "$built" "$jni_dir/libflectar_mail_android.so"
-if [[ "$single_look" == false ]]; then
+app="$jni_dir/libflectar_mail_android.so"
+entry="$jni_dir/libflectar_mail_entry.so"
+if [[ "$single_look" == true ]]; then
+  # Cargo replaces the output on a rebuild. Check the file identity each
+  # time rather than trusting timestamps or copying a GiB on every run.
+  # Temporary files have no .so extension, even if the build is interrupted.
+  staging=$(mktemp -d "$jni_dir/.native.XXXXXXXX")
+  trap 'rm -f -- "$staging/app" "$staging/entry"; rmdir -- "$staging"' EXIT
+  if [[ ! "$built" -ef "$app" ]]; then
+    if ln "$built" "$staging/app" 2>/dev/null; then
+      mv -f -- "$staging/app" "$app"
+    elif ! cmp -s "$built" "$app"; then
+      # Cross-volume target directories cannot use hard links.
+      cp "$built" "$staging/app"
+      mv -f -- "$staging/app" "$app"
+    fi
+  fi
+  entry_output="$staging/entry"
+else
+  # Both builds write the same file. Each look needs an independent copy.
+  cp "$built" "$app"
   build --features look-material
   cp "$built" "$jni_dir/libflectar_mail_android_look.so"
+  entry_output="$entry"
 fi
 
 # The NDK names its compilers by target and the oldest Android the app runs
@@ -79,6 +98,10 @@ fi
   -Wl,-soname,libflectar_mail_entry.so \
   -Wl,-z,max-page-size=16384 \
   -Wl,-z,defs \
-  -o "$jni_dir/libflectar_mail_entry.so" \
+  -o "$entry_output" \
   "$project_dir/platform/android/entry.c" \
   -ldl -llog
+
+if [[ "$single_look" == true ]] && ! cmp -s "$entry_output" "$entry"; then
+  mv -f -- "$entry_output" "$entry"
+fi

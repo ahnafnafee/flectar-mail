@@ -66,6 +66,8 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Check the standalone fast test harness
         run: cargo test-fast --offline
+      - name: Test Android library staging
+        run: python3 scripts/test-android-dev.py
       # Only a self-hosted runner can build the OpenHarmony workspace
       # (ohos.yml), but its format check needs no SDK, so pull requests run it.
       - name: Check the OpenHarmony workspace's formatting
