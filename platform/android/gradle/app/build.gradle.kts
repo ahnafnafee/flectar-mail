@@ -2,7 +2,19 @@ plugins {
     id("com.android.application")
 }
 
-val repositoryAndroidTarget = rootProject.layout.projectDirectory.dir("../../../target/android")
+// A local single-look build gets its own JNI, license and Gradle trees.
+// Never pick up other ABIs or Material libraries from a previous release.
+val devAbi = providers.gradleProperty("flectarDevAbi").orNull
+val androidTarget = rootProject.layout.projectDirectory.dir("../../../target/android")
+val repositoryAndroidTarget = if (devAbi == null) {
+    androidTarget
+} else {
+    require(devAbi == "arm64-v8a" || devAbi == "x86_64")
+    androidComponents.beforeVariants(androidComponents.selector().withBuildType("release")) {
+        it.enable = false
+    }
+    androidTarget.dir("dev/$devAbi")
+}
 layout.buildDirectory = repositoryAndroidTarget.dir("gradle/app")
 
 android {

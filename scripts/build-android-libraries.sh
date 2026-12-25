@@ -9,11 +9,12 @@
 #
 # See "The system's look in the downloads" in docs/design-system.md. The
 # caller exports the NDK's compiler and linker for Cargo. Release libraries
-# for arm64 unless told otherwise.
+# for arm64 unless told otherwise. Local --debug builds can skip the
+# optional Material library. CI exercises both looks even in debug.
 set -euo pipefail
 
 usage() {
-  printf 'Usage: %s <NDK toolchain bin folder> <jni folder> [--target <Rust target>] [--debug]\n' "$0" >&2
+  printf 'Usage: %s <NDK toolchain bin folder> <jni folder> [--target <Rust target>] [--debug [--single-look]]\n' "$0" >&2
   exit 1
 }
 (($# >= 2)) || usage
@@ -22,6 +23,7 @@ jni_dir="$2"
 shift 2
 target=aarch64-linux-android
 profile=release
+single_look=false
 while (($#)); do
   case "$1" in
     --target)
@@ -33,9 +35,20 @@ while (($#)); do
       profile=debug
       shift
       ;;
+    --single-look)
+      single_look=true
+      shift
+      ;;
     *) usage ;;
   esac
 done
+if [[ "$single_look" == true ]]; then
+  [[ "$profile" == debug ]] || usage
+  if [[ -e "$jni_dir/libflectar_mail_android_look.so" ]]; then
+    echo "Use a separate JNI directory for single-look builds." >&2
+    exit 1
+  fi
+fi
 project_dir="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 built="${CARGO_TARGET_DIR:-$project_dir/target}/$target/$profile/libflectar_mail_android.so"
 
@@ -50,8 +63,10 @@ mkdir -p "$jni_dir"
 # Both builds write the same file, so each is copied before the next runs.
 build
 cp "$built" "$jni_dir/libflectar_mail_android.so"
-build --features look-material
-cp "$built" "$jni_dir/libflectar_mail_android_look.so"
+if [[ "$single_look" == false ]]; then
+  build --features look-material
+  cp "$built" "$jni_dir/libflectar_mail_android_look.so"
+fi
 
 # The NDK names its compilers by target and the oldest Android the app runs
 # on (minSdk).
