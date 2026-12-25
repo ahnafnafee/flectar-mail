@@ -1996,10 +1996,19 @@ mod tests {
         let existing = account_fields(&conn);
         let dependents = account_dependents(&conn);
 
+        // Compare the complete table list across the Graph rebuild itself.
+        // Other migrations add tables with foreign keys to accounts.
+        upgrade_to(&mut conn, 105).unwrap();
+        let before_graph = account_dependents(&conn);
+        upgrade_to(&mut conn, 106).unwrap();
+        assert_eq!(account_dependents(&conn), before_graph);
         run(&mut conn).unwrap();
 
         assert_eq!(account_fields(&conn), existing);
-        assert_eq!(account_dependents(&conn), dependents);
+        let upgraded = account_dependents(&conn);
+        for original in dependents {
+            assert!(upgraded.contains(&original), "changed dependent {original:?}");
+        }
         assert_eq!(foreign_key_violations(&conn).unwrap(), 0);
         let graph = crate::db::testutil::outlook_graph_account(&conn);
         let inserted: (String, bool, bool) = conn
