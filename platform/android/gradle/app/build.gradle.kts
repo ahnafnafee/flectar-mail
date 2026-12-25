@@ -6,14 +6,19 @@ plugins {
 // Never pick up other ABIs or Material libraries from a previous release.
 val devAbi = providers.gradleProperty("flectarDevAbi").orNull
 val androidTarget = rootProject.layout.projectDirectory.dir("../../../target/android")
-val repositoryAndroidTarget = if (devAbi == null) {
-    androidTarget
-} else {
+val localArm64Release = providers.gradleProperty("flectarLocalArm64Release").orNull == "true"
+val repositoryAndroidTarget = if (devAbi != null) {
+    require(!localArm64Release)
     require(devAbi == "arm64-v8a" || devAbi == "x86_64")
     androidComponents.beforeVariants(androidComponents.selector().withBuildType("release")) {
         it.enable = false
     }
     androidTarget.dir("dev/$devAbi")
+} else if (localArm64Release) {
+    // Keep local releases separate from previously staged universal APKs.
+    androidTarget.dir("local-release/arm64-v8a")
+} else {
+    androidTarget
 }
 layout.buildDirectory = repositoryAndroidTarget.dir("gradle/app")
 

@@ -27,7 +27,8 @@ $env:FLECTAR_ANDROID_KEY_ALIAS = "androiddebugkey"
 $env:FLECTAR_ANDROID_KEY_PASSWORD = "android"
 
 $toolchain = "$ndk\toolchains\llvm\prebuilt\windows-x86_64\bin"
-$jniDir = "$root\target\android\gradle-jni\arm64-v8a"
+$staging = "$root\target\android\local-release\arm64-v8a"
+$jniDir = "$staging\gradle-jni\arm64-v8a"
 New-Item -ItemType Directory -Force -Path $jniDir | Out-Null
 
 # MSYS form for native .exe argv (bash converts /c/... for .exes).
@@ -62,13 +63,13 @@ python scripts/stage-pdfium.py android-arm64 $jniDir --cache "$root\target\pdfiu
 if ($LASTEXITCODE -ne 0) { throw "stage-pdfium.py failed" }
 
 Write-Host "== Gradle assembleRelease + bundleRelease =="
-& "$root\platform\android\gradle\gradlew.bat" --no-daemon --project-cache-dir "$root\target\android\gradle-cache" -p "$root\platform\android\gradle" :app:assembleRelease :app:bundleRelease
+& "$root\platform\android\gradle\gradlew.bat" --no-daemon --project-cache-dir "$staging\gradle-cache" -p "$root\platform\android\gradle" -PflectarLocalArm64Release=true :app:assembleRelease :app:bundleRelease
 if ($LASTEXITCODE -ne 0) { throw "gradle release build failed" }
 
 $out = "$root\target\android\release"
 New-Item -ItemType Directory -Force -Path $out | Out-Null
-Copy-Item "$root\target\android\gradle\app\outputs\apk\release\app-release.apk" "$out\flectar-mail.apk" -Force
-Copy-Item "$root\target\android\gradle\app\outputs\bundle\release\app-release.aab" "$out\flectar-mail.aab" -Force
+Copy-Item "$staging\gradle\app\outputs\apk\release\app-release.apk" "$out\flectar-mail.apk" -Force
+Copy-Item "$staging\gradle\app\outputs\bundle\release\app-release.aab" "$out\flectar-mail.aab" -Force
 
 Write-Host "== Verify APK signature (APK Signature Scheme v2; jarsigner only sees v1) =="
 $apksigner = Get-ChildItem "$sdk\build-tools" -Recurse -Filter apksigner.bat -ErrorAction Stop |
