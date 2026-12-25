@@ -1,6 +1,9 @@
 //! Android integration used by platform/android. The Kotlin/Java activity and
 //! JNI services live in that shell; this module only holds what the shared
 //! application needs at runtime.
+pub use super::webview2_oob::{
+    EmbeddedCaptureLaunch, configure_embedded_capture, matches_embedded_redirect,
+};
 use flectar_mail_core::models::AppIcon;
 use std::{
     path::PathBuf,

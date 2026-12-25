@@ -31,6 +31,11 @@ NATIVE_METHODS = {
     "JoinActivity": ("nativeJoin",),
     "MailCheckJob": ("nativeCheck", "nativeStop"),
     "NotificationActionReceiver": ("nativeRespond",),
+    "OAuthWebViewActivity": (
+        "nativeMatchesRedirect",
+        "nativeEmbeddedRequestActive",
+        "nativeEmbeddedResult",
+    ),
     "QrScanner": ("nativeResult",),
     "ReminderReceiver": ("nativeRemind",),
 }

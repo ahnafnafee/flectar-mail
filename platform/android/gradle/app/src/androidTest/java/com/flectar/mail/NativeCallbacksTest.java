@@ -1,6 +1,8 @@
 package com.flectar.mail;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 
@@ -51,6 +53,25 @@ public final class NativeCallbacksTest {
     public void microsoftRedirectResolves() throws Throwable {
         invoke("nativeMicrosoftRedirect", new Class<?>[]{String.class},
                 "msauth://com.flectar.mail/test?error=access_denied");
+    }
+
+    @Test
+    public void embeddedRedirectsAreIntercepted() {
+        String loopback = "http://127.0.0.1:53843/";
+        String callback = loopback + "?code=synthetic%2Fcode&state=synthetic-state";
+        String oob = "urn:ietf:wg:oauth:2.0:oob?code=synthetic-code&state=synthetic-state";
+        assertTrue(OAuthWebViewActivity.nativeMatchesRedirect(callback, loopback));
+        assertTrue(OAuthWebViewActivity.nativeMatchesRedirect(oob, null));
+        assertFalse(OAuthWebViewActivity.nativeMatchesRedirect(callback, null));
+        assertFalse(OAuthWebViewActivity.nativeMatchesRedirect(
+                "http://127.0.0.1:53844/?code=synthetic-code", loopback));
+        assertFalse(OAuthWebViewActivity.nativeMatchesRedirect(
+                "https://login.microsoftonline.com/common/oauth2/v2.0/authorize", null));
+        assertFalse(OAuthWebViewActivity.nativeMatchesRedirect(
+                "urn:ietf:wg:oauth:2.0:oob-extra?code=synthetic-code", null));
+        assertFalse(OAuthWebViewActivity.nativeEmbeddedRequestActive(UNKNOWN_REQUEST));
+        assertFalse(OAuthWebViewActivity.nativeEmbeddedResult(UNKNOWN_REQUEST, callback, null));
+        assertFalse(OAuthWebViewActivity.nativeEmbeddedResult(UNKNOWN_REQUEST, oob, null));
     }
 
     @Test

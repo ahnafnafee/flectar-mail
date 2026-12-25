@@ -53,6 +53,10 @@
                     android:scheme="msauth" />
             </intent-filter>
         </activity>
+        <activity
+            android:name=".OAuthWebViewActivity"
+            android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|smallestScreenSize|density|uiMode|locale|layoutDirection|fontScale|keyboard|navigation|touchscreen"
+            android:exported="false" />
         <!-- The buttons on new-mail notifications, which only their own
              PendingIntents reach. -->
         <receiver

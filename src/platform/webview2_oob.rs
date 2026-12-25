@@ -7,8 +7,8 @@
 //!   (a) `NavigationStarting` interception of `urn:ietf:wg:oauth:2.0:oob?code=...&state=...`;
 //!   (b) fallback DOM/text read via `ExecuteScript` after `NavigationCompleted`.
 //!
-//! On non-Windows platforms, returns `OobCaptureResult::Unavailable` so the
-//! connect flow immediately falls through to the browser + paste fallback.
+//! Android delegates to its native WebView activity. Other platforms return
+//! `OobCaptureResult::Unavailable` and use the browser + paste fallback.
 
 use flectar_mail_core::oauth::oob_capture::OobCaptureResult;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -70,7 +70,7 @@ impl EmbeddedOobHostHandle {
         true
     }
 
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "android"))]
     fn set_active(&self, host: ActiveHost) {
         let mut guard = self.active.lock().unwrap_or_else(PoisonError::into_inner);
         *guard = Some(host);
@@ -86,8 +86,7 @@ impl EmbeddedOobHostHandle {
 /// Run an embedded OOB sign-in capture session.
 ///
 /// On Windows, opens an owned WebView2 window and awaits code capture, user
-/// cancel, timeout, or runtime unavailability. On non-Windows targets, returns
-/// `OobCaptureResult::Unavailable` immediately.
+/// cancel, timeout, or runtime unavailability. Android uses a WebView activity.
 pub(crate) async fn capture_oob_code(
     auth_url: String,
     expected_state: String,
@@ -130,12 +129,58 @@ pub(crate) async fn capture_embedded_code(
         .await
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "android")]
+    {
+        let _ = owner_hwnd;
+        android_impl::capture(auth_url, expected_state, expected_redirect, timeout, host_handle)
+            .await
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "android")))]
     {
         let _ = (auth_url, expected_state, expected_redirect, owner_hwnd, timeout, host_handle);
         OobCaptureResult::Unavailable("Embedded WebView2 sign-in is only supported on Windows".into())
     }
 }
+
+/// Snapshot the rendered OOB code page after navigation completes.
+#[cfg(any(target_os = "windows", target_os = "android"))]
+const DOM_READ_SCRIPT: &str = r#"(() => {
+    const fields = [];
+    const nodes = document.querySelectorAll('input[name="code"], input[readonly], textarea[readonly], code, pre');
+    for (const el of nodes) {
+        const v = (typeof el.value === 'string' ? el.value : (el.innerText || el.textContent || '')).trim();
+        if (v) fields.push(v);
+    }
+    return JSON.stringify({
+        url: window.location ? String(window.location.href || '') : '',
+        title: String(document.title || ''),
+        fields: fields,
+        body: document.body ? String(document.body.innerText || '') : ''
+    });
+})()"#;
+
+#[cfg(any(target_os = "windows", target_os = "android"))]
+#[derive(serde::Deserialize)]
+struct DomSnapshot {
+    #[serde(default)]
+    url: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    fields: Vec<String>,
+    #[serde(default)]
+    body: String,
+}
+
+#[cfg(target_os = "android")]
+#[path = "android/embedded_capture.rs"]
+mod android_impl;
+
+#[cfg(target_os = "android")]
+pub use android_impl::{
+    EmbeddedCaptureLaunch, configure_embedded_capture, matches_embedded_redirect,
+};
 
 #[cfg(target_os = "windows")]
 mod windows_impl {
@@ -172,36 +217,6 @@ mod windows_impl {
     const DEFAULT_WIDTH: i32 = 520;
     const DEFAULT_HEIGHT: i32 = 720;
     const TIMER_TIMEOUT_ID: usize = 1;
-
-    /// JavaScript executed after `NavigationCompleted` as capture way (b) when
-    /// `NavigationStarting` did not intercept a `urn:ietf:wg:oauth:2.0:oob?...`
-    /// redirect (e.g., if navigation aborted or rendered a code page).
-    const DOM_READ_SCRIPT: &str = r#"(() => {
-        const fields = [];
-        const nodes = document.querySelectorAll('input[name="code"], input[readonly], textarea[readonly], code, pre');
-        for (const el of nodes) {
-            const v = (typeof el.value === 'string' ? el.value : (el.innerText || el.textContent || '')).trim();
-            if (v) fields.push(v);
-        }
-        return JSON.stringify({
-            url: window.location ? String(window.location.href || '') : '',
-            title: String(document.title || ''),
-            fields: fields,
-            body: document.body ? String(document.body.innerText || '') : ''
-        });
-    })()"#;
-
-    #[derive(serde::Deserialize)]
-    struct DomSnapshot {
-        #[serde(default)]
-        url: String,
-        #[serde(default)]
-        title: String,
-        #[serde(default)]
-        fields: Vec<String>,
-        #[serde(default)]
-        body: String,
-    }
 
     struct ComGuard;
     impl Drop for ComGuard {

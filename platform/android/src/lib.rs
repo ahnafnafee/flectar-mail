@@ -138,6 +138,10 @@ fn android_main(app: slint::android::AndroidApp) {
     if oauth::route_callback_activity(&app, &oauth_redirects) {
         return;
     }
+    match embedded_webview::EmbeddedCaptureBridge::new(&app) {
+        Ok(bridge) => embedded_webview::start(bridge),
+        Err(error) => tracing::warn!(%error, "Android embedded sign-in host unavailable"),
+    }
     // A store opened for a background check closes before the window opens
     // its own: two would sync the same accounts.
     flectar_mail::window_starting();
@@ -188,6 +192,8 @@ fn android_main(app: slint::android::AndroidApp) {
 }
 #[cfg(target_os = "android")]
 mod credentials;
+#[cfg(target_os = "android")]
+mod embedded_webview;
 #[cfg(target_os = "android")]
 mod java;
 #[cfg(target_os = "android")]
