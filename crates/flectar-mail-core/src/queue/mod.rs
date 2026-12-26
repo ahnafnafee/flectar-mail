@@ -2011,7 +2011,7 @@ async fn send_action(
         ctx.db
             .read(move |conn| {
                 if repo::messages::is_in_sent(conn, draft_id)? {
-                    return Ok(None);
+                    return repo::sent_drafts::server_draft(conn, action_id);
                 }
                 Ok(conn.query_row(
                     "SELECT ews_id FROM messages WHERE id = ?1",
@@ -2360,28 +2360,25 @@ async fn file_taken(ctx: &SyncCtx, account_id: i64, taken: Taken) -> Result<()> 
                 )?;
             }
             // The Exchange server's draft goes, and its sync then meets the
-            // copy it filed in Sent Items as this message. A sync since that
-            // found the draft gone, or elsewhere, leaves it.
+            // copy it filed in Sent Items as this message, if it hasn't yet.
             if let Some(server_draft) = &server_draft {
-                let cleared = tx.execute(
+                tx.execute(
                     "UPDATE messages SET ews_id = NULL WHERE id = ?1 AND ews_id = ?2",
                     rusqlite::params![draft_id, server_draft],
                 )?;
-                if cleared == 1 {
-                    repo::actions::enqueue(
-                        &tx,
-                        account_id,
-                        "delete_permanently",
-                        None,
-                        None,
-                        &serde_json::json!({
-                            "ewsId": server_draft,
-                            "version": draft_version,
-                            "size": draft_size,
-                        }),
-                        None,
-                    )?;
-                }
+                repo::actions::enqueue(
+                    &tx,
+                    account_id,
+                    "delete_permanently",
+                    None,
+                    None,
+                    &serde_json::json!({
+                        "ewsId": server_draft,
+                        "version": draft_version,
+                        "size": draft_size,
+                    }),
+                    None,
+                )?;
             }
             if let Some(draft) = &imap_draft
                 && current.mail_protocol == MailProtocol::Imap

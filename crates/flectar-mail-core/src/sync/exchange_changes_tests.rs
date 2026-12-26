@@ -354,6 +354,55 @@ async fn a_copy_in_sent_items_ends_a_send_that_may_be_out() {
     assert!(mailbox.items_in("f-drafts").is_empty());
 }
 
+/// The copy came while the draft was still being sent, which then stands for
+/// it. Outlook's own draft goes all the same.
+#[tokio::test]
+async fn a_copy_that_comes_during_the_send_takes_outlooks_draft_along() {
+    let mailbox = Mailbox::new();
+    mailbox.add_item(Mail {
+        is_draft: true,
+        ..Mail::message("d-1", "f-drafts", "Plans", &ago(1))
+    });
+    let mut fixture = fixture(&mailbox).await;
+    fixture.pass().await;
+    let draft = fixture.message_id("d-1").await.unwrap();
+    let account_id = fixture.config.id;
+    mailbox.add_item(Mail::message("s-1", "f-sent", "Plans", &ago(0)));
+    let copy = mailbox.item("s-1").unwrap();
+    let original = crate::mail_files::write(
+        &fixture.ctx.paths,
+        account_id,
+        "plans.outgoing.eml",
+        copy.mime.as_bytes(),
+        "outgoing MIME snapshot",
+    );
+    let original = original.await.unwrap().to_string_lossy().into_owned();
+    let sending = fixture.ctx.db.write(move |conn| {
+        conn.execute(
+            "UPDATE messages SET message_id = ?2, raw_path = ?3 WHERE id = ?1",
+            rusqlite::params![draft, copy.message_id.trim_matches(['<', '>']), original],
+        )?;
+        let payload = serde_json::json!({ "draftId": draft });
+        let send =
+            repo::actions::enqueue(conn, account_id, "send", Some(draft), None, &payload, None)?;
+        assert!(repo::actions::try_claim(conn, send)?);
+        Ok(send)
+    });
+    let send = sending.await.unwrap();
+    fixture.pass().await;
+    assert_eq!(fixture.message_id("s-1").await, Some(draft));
+    let unanswered = fixture
+        .ctx
+        .db
+        .write(move |conn| repo::actions::fail_uncertain(conn, send, "no reply"));
+    unanswered.await.unwrap();
+    let ended = crate::queue::arrived::end_sends(&fixture.ctx, account_id).await;
+    assert_eq!(ended, [send]);
+    fixture.actions().await;
+    assert!(mailbox.items_in("f-drafts").is_empty());
+    assert_eq!(mailbox.items_in("f-sent").len(), 1);
+}
+
 #[tokio::test]
 async fn emptying_trash_keeps_its_place_among_the_changes() {
     let mailbox = full(2);

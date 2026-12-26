@@ -129,6 +129,13 @@ pub fn note_handed(conn: &Connection, action_id: i64, message_id: &str) -> Resul
     note(conn, action_id, &sent)
 }
 
+/// The Exchange server's own copy of the draft, which an earlier try of the
+/// same message noted as the draft took the place of the one in Sent Items.
+pub fn server_draft(conn: &Connection, action_id: i64) -> Result<Option<String>> {
+    let sent = noted(conn, action_id)?;
+    Ok(sent.and_then(|sent| Some(sent["serverDraft"].as_str()?.to_owned())))
+}
+
 /// Whether a try of the send handed its message over under `message_id`, or a
 /// send of the same version before it did.
 pub fn was_handed(conn: &Connection, action_id: i64, message_id: &str) -> Result<bool> {
@@ -145,7 +152,8 @@ pub fn note_arrived(conn: &Connection, draft_id: i64) -> Result<()> {
     conn.prepare_cached(
         "UPDATE pending_actions
          SET payload = json_set(payload, '$.sent.arrived', json('true'), '$.sent.serverDraft',
-                                (SELECT ews_id FROM messages WHERE id = ?1))
+                                COALESCE(json_extract(payload, '$.sent.serverDraft'),
+                                         (SELECT ews_id FROM messages WHERE id = ?1)))
          WHERE message_id = ?1 AND kind = 'send' AND state = 'inflight'
            AND json_extract(payload, '$.sent.arrived') IS NOT 1",
     )?
