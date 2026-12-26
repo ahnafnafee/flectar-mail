@@ -155,6 +155,15 @@ pub(super) fn shown_html(message_id: i64) -> Option<String> {
     SHOWN.with_borrow(|shown| shown.get(&message_id).map(|shown| shown.html.clone()))
 }
 
+/// Every message was deleted, and new ones get their numbers. A translation
+/// under way stops and changes nothing any more.
+pub(super) fn forget_messages() {
+    for task in RUNNING.take().into_values() {
+        task.abort();
+    }
+    SHOWN.take();
+}
+
 /// The message a reader's bar is about.
 fn open_message(key: ReaderKey) -> Option<i64> {
     OPEN.with(|open| open.with(key, |open| open.and_then(|open| open.message_id)))
@@ -659,7 +668,7 @@ fn project_targets(app: &AppWindow, targets: Vec<(String, String)>) {
     ui.set_target_index(i32::try_from(index).unwrap_or(0));
 }
 
-fn refresh() {
+pub(super) fn refresh() {
     ENV.with_borrow(|env| {
         let Some(env) = env else { return };
         let Some(core) = core(&env.state) else { return };

@@ -179,7 +179,7 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
         let (w, h) = email_viewport_size(&ReaderRef::main(&app));
         if let Some(frame) = renderer
             .borrow_mut()
-            .render_cpu_if_needed(w, h, 1.0)
+            .render_cpu(w, h, 1.0, renderer::PaintExtent::Everything)
             .unwrap()
         {
             apply_cpu_frame(&ReaderRef::main(&app), frame);
@@ -697,7 +697,7 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     let (width, height) = email_viewport_size(&ReaderRef::main(&app));
     let frame = renderer
         .borrow_mut()
-        .render_cpu_if_needed(width, height, 1.0)
+        .render_cpu(width, height, 1.0, renderer::PaintExtent::Everything)
         .unwrap()
         .unwrap();
     apply_cpu_frame(&ReaderRef::main(&app), frame);
@@ -714,8 +714,7 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     let tiles_before = renderer.borrow().tile_count;
     let layouts_before = renderer.borrow().layout_count;
     let scroll = |y: f32| {
-        app.global::<ReaderUi>()
-            .invoke_email_scroll(y, height as f32);
+        app.global::<ReaderUi>().invoke_email_scroll(y, height);
     };
     scroll(1500.0);
     let tiles_shown = renderer.borrow().tile_count;
@@ -980,13 +979,17 @@ fn mailto_links_open_without_losing_the_draft(
     let saved = Rc::new(RefCell::new(Vec::new()));
     let weak = app.as_weak();
     let recorded = saved.clone();
-    ui.on_save(move |_, to, _, _, subject, _, send| {
-        assert!(!send, "a link must never send");
-        recorded
-            .borrow_mut()
-            .push((to.to_string(), subject.to_string()));
-        weak.unwrap().global::<ComposerUi>().invoke_close();
-    });
+    let record_saves = || {
+        let (weak, recorded) = (weak.clone(), recorded.clone());
+        ui.on_save(move |_, to, _, _, subject, _, send| {
+            assert!(!send, "a link must never send");
+            recorded
+                .borrow_mut()
+                .push((to.to_string(), subject.to_string()));
+            weak.unwrap().global::<ComposerUi>().invoke_close();
+        });
+    };
+    record_saves();
     // The reader's link handler was replaced by a recorder above; open the
     // link the way it does.
     mailto_links::open(
@@ -1012,6 +1015,29 @@ fn mailto_links_open_without_losing_the_draft(
     );
     assert_eq!(ui.get_message().argument, "/etc/passwd");
     assert!(ui.get_attachments().row_count() == 0);
+
+    // What another app shares opens as a link does, and is never sent.
+    // The message that opened since connected its own way to save.
+    record_saves();
+    app.global::<AccountMailPreferences>()
+        .set_composer_sender_email("me@example.test".into());
+    mailto_links::open_from_share(
+        app,
+        mailto_links::Shared {
+            extras: flectar_mail_core::mailto::Extras {
+                subject: Some("Shared page".into()),
+                text: Some("https://example.com/page".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    frame();
+    assert_eq!(saved.borrow().len(), 2);
+    assert!(ui.get_open());
+    assert_eq!(ui.get_to(), "");
+    assert_eq!(ui.get_subject(), "Shared page");
+    assert!(ui.get_body().starts_with("https://example.com/page"));
 }
 
 /// The desktop mail view at scale 2, drawn by Slint's software renderer like
@@ -1119,7 +1145,12 @@ impl SoftwareReader {
         if let Some(frame) = self
             .renderer
             .borrow_mut()
-            .render_cpu_if_needed(width, height, self.app.window().scale_factor())
+            .render_cpu(
+                width,
+                height,
+                self.app.window().scale_factor(),
+                renderer::PaintExtent::Everything,
+            )
             .unwrap()
         {
             apply_cpu_frame(&ReaderRef::main(&self.app), frame);
@@ -1565,7 +1596,7 @@ fn an_unreported_reader_width_keeps_the_fallback_ratio() {
     view.render();
     sync_reader_metadata(&ReaderRef::main(app), &view.renderer);
     let (fallback, _) = email_viewport_size(&ReaderRef::main(app));
-    let expected = (view.renderer.borrow().layout_width / fallback as f32).max(1.0);
+    let expected = (view.renderer.borrow().layout_width / fallback).max(1.0);
     let ratio = app.global::<EmailReader>().get_width_ratio();
     assert!(
         (ratio - expected).abs() < 0.01,
