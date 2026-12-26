@@ -5,7 +5,7 @@
 //! language changes. This also prevents background workers from formatting
 //! user-facing English before an update reaches the UI thread.
 
-use crate::{AppWindow, ComposerUi, I18n, LocalizedMessage, Notice};
+use crate::{AccountFormStatus, AppWindow, ComposerUi, I18n, LocalizedMessage, Notice};
 use slint::{ComponentHandle, SharedString};
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -40,6 +40,13 @@ impl UiMessage {
             second_argument: String::new(),
             third_argument: String::new(),
         }
+    }
+
+    /// [`detail`](Self::detail) for a failure, which the log tells as well.
+    pub(crate) fn failed(key: &'static str, error: impl ToString) -> Self {
+        let message = Self::detail(key, error);
+        log_failure(key, &message.argument);
+        message
     }
 
     pub(crate) fn arguments(
@@ -84,6 +91,14 @@ impl UiMessage {
     }
 }
 
+/// Log what the window tells of a failure: `text` as it is in the source, so
+/// without what goes into it, and the kind of error. The log writes `text` as
+/// it is, so it is never anything but a text of the app's own.
+pub(crate) fn log_failure(text: &'static str, error: &str) {
+    let text = text.trim_end_matches(": {}").replace("{}", "...");
+    tracing::warn!(text = text.as_str(), error, "told in the window");
+}
+
 pub(crate) fn translated(app: &AppWindow, message: &UiMessage) -> SharedString {
     let message = message.as_slint();
     app.global::<I18n>().invoke_ui_message(
@@ -100,6 +115,9 @@ pub(crate) trait AppWindowMessages {
     fn set_contact_save_status(&self, message: UiMessage);
     fn set_render_status(&self, message: UiMessage);
     fn set_sync_status(&self, message: UiMessage);
+    /// A status that tells of something that worked. The next one is an error
+    /// again, or says what goes on.
+    fn set_sync_success(&self, message: UiMessage);
     fn set_mail_export_status(&self, message: UiMessage);
 }
 
@@ -108,6 +126,11 @@ impl ComposerUi<'_> {
     pub(crate) fn set_notice(&self, message: UiMessage, error: bool) {
         self.set_message(message.as_slint());
         self.set_notice_is_error(error);
+    }
+
+    /// Whether `message` is what the message's notice says now.
+    pub(crate) fn notice_is(&self, message: &UiMessage) -> bool {
+        self.get_message() == message.as_slint()
     }
 }
 
@@ -145,6 +168,12 @@ impl AppWindowMessages for AppWindow {
 
     fn set_sync_status(&self, message: UiMessage) {
         self.set_sync_message(message.as_slint());
+        self.global::<AccountFormStatus>().set_good(false);
+    }
+
+    fn set_sync_success(&self, message: UiMessage) {
+        self.set_sync_message(message.as_slint());
+        self.global::<AccountFormStatus>().set_good(true);
     }
 
     fn set_mail_export_status(&self, message: UiMessage) {
