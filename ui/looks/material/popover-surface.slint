@@ -1,16 +1,17 @@
+import { AppIcon } from "../../app-icon.slint";
 import { AppTheme } from "../../design-system.slint";
 import { M3 } from "m3.slint";
 
 // What floats over the window looks like in the Material look
 // (docs/design-system.md, Looks): Material 3's menu, the surface container
-// with extra small corners at elevation level 2 (MenuTokens), which a menu, a
-// select's list and the date and time pickers open in. Whoever opens it puts
-// the contents in.
+// used for menus, select lists and pickers. On Android the higher surface
+// tone distinguishes the floating layer from the screen behind it.
 export component PopoverSurface inherits Rectangle {
-    border-radius: M3.corner-extra-small;
-    background: AppTheme.popover-bg;
-    drop-shadow-blur: 8px;
-    drop-shadow-offset-y: 2px;
+    private property <bool> android: AppIcon.platform == "android";
+    border-radius: root.android ? M3.corner-large : M3.corner-extra-small;
+    background: root.android ? M3.surface-container-high : AppTheme.popover-bg;
+    drop-shadow-blur: root.android ? 16px : 8px;
+    drop-shadow-offset-y: root.android ? 4px : 2px;
     drop-shadow-color: AppTheme.popover-shadow;
     @children
 }

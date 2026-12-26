@@ -1,5 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
-import { AppTheme, ControlMetrics, LayoutMetrics } from "../design-system.slint";
+import { AppIcon } from "../app-icon.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, MotionSettings } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Icons, PopoverSurface } from "../look.slint";
 
@@ -62,7 +63,8 @@ component PopupMenuRow {
     callback hovered(bool);
     callback chosen();
 
-    private property <length> row-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
+    private property <bool> android: AppIcon.platform == "android";
+    private property <length> row-height: root.android || root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
     private property <length> line-room: root.line-above ? 9px : 0px;
     private property <bool> has-icon: root.entry.icon.width > 0;
     private property <bool> has-dot: root.entry.dot.alpha > 0;
@@ -71,7 +73,9 @@ component PopupMenuRow {
     private property <bool> leading: root.inset || root.entry.checkable || root.has-icon || root.has-dot;
     // With `check-column` the checks keep that column and the icons and dots
     // have the next one, so an entry shows its check beside its icon or dot.
-    private property <length> mark-x: root.check-column ? 32px : 8px;
+    private property <length> mark-size: root.android ? 22px : 16px;
+    private property <length> mark-x: root.android ? (root.check-column ? 42px : 12px)
+        : root.check-column ? 32px : 8px;
     private property <bool> shows-mark: root.check-column || !root.entry.checkable;
     // A look can fill the highlighted row with the accent. What stands on the
     // row then takes that look's ink.
@@ -84,10 +88,9 @@ component PopupMenuRow {
     preferred-width: root.shown ? content.preferred-width : 0px;
 
     if root.line-above && root.shown : Rectangle {
-        // Across the whole menu, through its padding.
-        x: -4px;
+        x: root.android ? 12px : -4px;
         y: 4px;
-        width: root.width + 8px;
+        width: root.android ? max(0px, root.width - 24px) : root.width + 8px;
         height: 1px;
         background: AppTheme.control-edge;
     }
@@ -97,20 +100,25 @@ component PopupMenuRow {
         width: root.width;
         height: root.row-height;
         visible: root.shown;
-        border-radius: LayoutMetrics.small-radius;
-        background: root.highlighted
+        border-radius: root.android ? (hit.pressed ? 12px : self.height / 2) : LayoutMetrics.small-radius;
+        animate border-radius { duration: 120ms; enabled: root.android && MotionSettings.movement; }
+        background: root.android && hit.pressed ? AppTheme.fill-pressed
+            : root.android && root.entry.checked && root.entry.checkable ? AppTheme.accent-soft
+            : root.highlighted
             ? (ControlMetrics.accent-menu-highlight ? AppTheme.accent : AppTheme.popover-hover) : transparent;
 
         content := HorizontalLayout {
-            padding-left: root.check-column ? 56px : root.leading ? 32px : 8px;
+            padding-left: root.android ? (root.check-column ? 76px : root.leading ? 48px : 12px)
+                : root.check-column ? 56px : root.leading ? 32px : 8px;
             padding-right: 16px;
-            spacing: 24px;
+            spacing: root.android ? 12px : 24px;
 
             Text {
                 horizontal-stretch: 1;
                 text: root.entry.title;
                 color: root.foreground;
-                font-size: TypeScale.body;
+                font-size: root.android ? TypeScale.body-large : TypeScale.body;
+                font-weight: root.android ? 500 : 400;
                 vertical-alignment: center;
                 overflow: elide;
                 accessible-role: none;
@@ -127,8 +135,8 @@ component PopupMenuRow {
 
             if root.entry.submenu != "" : Image {
                 y: (parent.height - self.height) / 2;
-                width: 16px;
-                height: 16px;
+                width: root.mark-size;
+                height: self.width;
                 source: Icons.chevron-right;
                 colorize: ControlMetrics.accent-menu-highlight && root.highlighted
                     ? ControlMetrics.menu-highlight-ink : AppTheme.secondary.with-alpha(root.entry.disabled ? 0.5 : 1);
@@ -148,10 +156,10 @@ component PopupMenuRow {
         }
 
         if root.entry.checkable && root.entry.checked : Image {
-            x: 8px;
+            x: root.android ? 12px : 8px;
             y: (parent.height - self.height) / 2;
-            width: 16px;
-            height: 16px;
+            width: root.mark-size;
+            height: self.width;
             source: Icons.check;
             colorize: root.foreground;
             image-fit: contain;
@@ -161,8 +169,8 @@ component PopupMenuRow {
         if root.has-icon && root.shows-mark : Image {
             x: root.mark-x;
             y: (parent.height - self.height) / 2;
-            width: 16px;
-            height: 16px;
+            width: root.mark-size;
+            height: self.width;
             source: root.entry.icon;
             colorize: (ControlMetrics.accent-menu-highlight && root.highlighted) || root.entry.destructive
                 ? root.foreground
@@ -172,7 +180,7 @@ component PopupMenuRow {
         }
 
         if root.has-dot && root.shows-mark : Rectangle {
-            x: root.mark-x + 3px;
+            x: root.mark-x + (root.mark-size - self.width) / 2;
             y: (parent.height - self.height) / 2;
             width: 10px;
             height: 10px;
@@ -181,7 +189,7 @@ component PopupMenuRow {
             accessible-role: none;
         }
 
-        TouchArea {
+        hit := TouchArea {
             enabled: !root.entry.disabled;
             accessible-role: button;
             accessible-label: root.accessible-name;
@@ -532,19 +540,20 @@ export component PopupMenu {
 
                     rows := VerticalLayout {
                         width: parent.width;
-                        padding: 4px;
+                        padding: AppIcon.platform == "android" ? 8px : 4px;
                         alignment: start;
 
                         if root.preview-title != "" && root.page == "" : VerticalLayout {
-                            padding-top: 12px;
-                            padding-left: 8px;
-                            padding-right: 8px;
+                            padding-top: AppIcon.platform == "android" ? 8px : 12px;
+                            padding-left: AppIcon.platform == "android" ? 12px : 8px;
+                            padding-right: AppIcon.platform == "android" ? 12px : 8px;
                             padding-bottom: 6px;
                             spacing: 4px;
                             Text {
                                 text: root.preview-byline;
                                 font-size: TypeScale.secondary;
-                                color: AppTheme.secondary;
+                                font-weight: AppIcon.platform == "android" ? 600 : 400;
+                                color: AppIcon.platform == "android" ? AppTheme.accent : AppTheme.secondary;
                                 overflow: elide;
                             }
                             Text {

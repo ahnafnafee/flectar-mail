@@ -1,3 +1,4 @@
+import { AppIcon } from "../../app-icon.slint";
 import { LayoutMetrics } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
 import { M3 } from "m3.slint";
@@ -92,7 +93,7 @@ export component SelectOptionFace inherits Rectangle {
 
     private property <color> content: root.current ? M3.on-secondary-container : M3.on-surface;
 
-    border-radius: M3.corner-extra-small;
+    border-radius: AppIcon.platform == "android" ? min(self.height / 2, M3.corner-large) : M3.corner-extra-small;
     background: root.current ? M3.with-layer(M3.secondary-container, root.content, root.highlighted, root.pressed)
         : M3.layer(root.content, root.highlighted, root.pressed);
 
