@@ -42,7 +42,6 @@ fn main() {
         // package holds beside Flectar Mail's (src/system_look.rs).
         system_look_windows: { target_os = "windows" },
         system_look_apple: { any(target_os = "macos", target_os = "ios") },
-        system_look_material: { target_os = "android" },
         // The program can start in the look of its system, which ships
         // beside it as a library: on Windows, macOS and iOS.
         look_host: { all(look_flectar, any(system_look_windows, system_look_apple)) },
@@ -54,11 +53,6 @@ fn main() {
                 all(feature = "look-apple", system_look_apple)
             )
         },
-        // The system starts the app from a library, and the package holds
-        // one for each look. Its host loads the one to start in before any
-        // of the app runs, and tells the app what it found
-        // (platform/android).
-        look_package: { target_os = "android" },
     }
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("ios") {

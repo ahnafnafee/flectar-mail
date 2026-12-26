@@ -29,25 +29,21 @@ class AndroidDevTests(unittest.TestCase):
         script = "build-android-libraries.sh"
         shutil.copyfile(SCRIPTS / script, self.root / "scripts" / script)
         self.tool("cargo", 'case "$*" in *"--profile android-dev"*) ;; *) exit 2 ;; esac')
-        self.tool("aarch64-linux-android26-clang",
-                  'while [ "$1" != "-o" ]; do shift; done; echo launcher > "$2"')
         built = self.root / "target/aarch64-linux-android/android-dev/libflectar_mail_android.so"
         built.parent.mkdir(parents=True)
         staged = self.root / "jni" / built.name
-        launcher = staged.with_name("libflectar_mail_entry.so")
 
         def run():
             subprocess.run([BASH if BASH.is_file() else "bash", "-c",
                             'unset CARGO_TARGET_DIR; export PATH="$PWD/bin:$PATH"; '
-                            'bash scripts/build-android-libraries.sh bin jni --debug --single-look'],
+                            'bash scripts/build-android-libraries.sh jni --local-debug'],
                            cwd=self.root, check=True)
 
         built.write_bytes(b"one")
         run()
         self.assertTrue(staged.samefile(built))
-        os.utime(launcher, (10000, 10000))
         run()
-        self.assertEqual(launcher.stat().st_mtime, 10000)
+        self.assertTrue(staged.samefile(built))
         for replacement in (b"two", b"new"):
             # Replace Cargo's output without changing its size or timestamps.
             tmp = built.with_suffix(".tmp")
@@ -86,7 +82,7 @@ class AndroidDevTests(unittest.TestCase):
             "(root / 'libpdfium.so').write_bytes(b'pdfium')\n"
             "with open('staged', 'a') as log: log.write('x')\n"
         )
-        library = out / "gradle-jni/arm64-v8a/libpdfium.so"
+        library = out / "material-jni/arm64-v8a/libpdfium.so"
 
         def run():
             subprocess.run(["pwsh", "-NoProfile", "-Command",

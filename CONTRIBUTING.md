@@ -137,13 +137,12 @@ matching compiler flags so they can share release dependencies. Add
 `-SkipLook` to package only the default look, or `-Install` to install it.
 
 On Windows, `pwsh -File scripts/build-android-dev.ps1` makes an ARM64
-debug APK with the default look. Add `-Abi x86_64` for an x86-64 emulator.
+debug APK with Material 3 Expressive. Add `-Abi x86_64` for an x86-64 emulator.
 Its `android-dev` Cargo profile keeps the desktop debug build lock free.
-On the same volume, the development script hard-links the native library
-into the Gradle staging directory. Release builds retain separate copies
-of the two looks.
+On the same volume, debug and release builds hard-link the native library
+into the Gradle staging directory.
 The APK is under `target/android/dev/<abi>/gradle/app/outputs/apk/debug/`.
-Use `scripts/build-android-universal.ps1` for both looks and architectures.
+Use `scripts/build-android-universal.ps1` for ARM64 and x86-64 release bundles.
 
 ### Full checks
 

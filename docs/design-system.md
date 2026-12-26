@@ -645,10 +645,10 @@ of its own, as the files' transfers do, has the tab in that color while it
 shows. The other looks have no such layers: `layered` is false in them, and
 each choice folds to what the view had.
 
-The Material-style look, `ui/looks/material`, is built in with the Cargo
-feature `look-material`. Its measures, colors and states are Material 3's,
-each named in a comment by the token it is. Its colors are Material 3's
-baseline scheme, light and dark, and don't follow the system's accent: on
+Android always uses Material 3 Expressive from `ui/looks/material`. Desktop
+previews can select it with the `look-material` Cargo feature. The look uses
+Expressive shapes for pressed and selected controls and a 64 dp bottom
+navigation bar. Its colors come from Material 3's baseline scheme. On
 Android, Slint gives the accent of the app's own theme, not the colors Android
 takes from the wallpaper. Its shapes and its icons of one color are Material's
 too, so Settings leaves the palette, the corners and the icon style out here
@@ -720,7 +720,6 @@ library beside the program:
 | Windows | Windows-style, `look-windows` | `flectar-mail-look.dll`, beside `flectar-mail.exe` |
 | macOS | Apple-style, `look-apple` | `libflectar-mail-look.dylib`, in the app's `Contents/Frameworks` |
 | iOS | Apple-style, `look-apple` | `FlectarMailLook.framework`, in the app's `Frameworks` |
-| Android | Material-style, `look-material` | `libflectar_mail_android_look.so`, with the package's other libraries |
 
 `src/system_look.rs` keeps the choice in `look.json` in the data folder. It is
 this device's and must be known before the window and the databases exist, as
@@ -755,25 +754,10 @@ the look's build, and the check fails when either binary defines a class
 from anywhere else. iOS gives an app no way to end itself, so a choice takes
 effect once the app was closed from the app switcher and opened again.
 
-Android has no program. It starts an app from a library of its package, so
-the package holds the app as two libraries, `libflectar_mail_android.so` and
-`libflectar_mail_android_look.so`, and its Java host stands in for the
-program. `FlectarApplication` reads `look.json` as a process starts and loads
-the one to start in, before any activity, job or receiver exists. A process
-so holds the app once, and a check for new mail in the background runs from
-the same library as the window. `NativeActivity` takes the name of the
-library it starts from the manifest, where every launcher entry names
-`libflectar_mail_entry.so`. That one passes the start on to whichever of the
-two is loaded (`platform/android/entry.c`). When the last window has closed
-and the saved look is not the one the process runs, the process ends, since
-only a new one loads the other library. The two come from one package, so no
-version is handed over. When the Material library doesn't load, the app
-starts in its own look and **Look** says that the other couldn't start.
-Android runs no `FlectarApplication` in a process it starts for a backup or
-a transfer to another device
-([restricted backup mode](https://developer.android.com/identity/data/autobackup)).
-So every class that Android starts asks for the app as the class loads
-(`loadIfNone`), and such a process gets Flectar Mail's own look.
+Android builds one `libflectar_mail_android.so` per ABI. NativeActivity
+starts it directly, and FlectarApplication loads the same library to register
+Java callbacks for the window and background jobs. Android ignores saved look
+choices from earlier installations.
 
 A look that ended the app as it starts would do so at every launch, and
 **Look**, where another is chosen, could not be reached. So a start in the
@@ -784,7 +768,7 @@ which the system releases when the process ends, however it ends. A launch
 that finds the file with nothing holding it knows that the last such start
 didn't get that far. It saves Flectar Mail's own look as the choice, with the
 look that stopped, and starts in its own look. The program does that on
-Windows, macOS and iOS, and `FlectarApplication` on Android. **Look** then
+Windows, macOS and iOS. **Look** then
 says that Flectar Mail didn't finish starting in that look, and choosing the
 look again tries it again. One such start is enough, where browsers count
 several before their safe mode, since going back takes nothing from the user.
@@ -805,8 +789,7 @@ system has no locks, since the file alone tells of the start there.
 
 An app that ends in order takes its guard along, and so does one that the
 user leaves for another app on a phone, which the system may end at any time
-from then on. Android says so on a thread of its own, and the guard goes from
-the window's thread, so a window that is stuck keeps it. A start without the
+from then on. A start without the
 window, in the background at sign-in or for a check for mail on iOS, guards
 the first time the window shows instead. iOS may also start the app ahead of
 its use and keep the process waiting where it hands its start to the event
@@ -814,13 +797,6 @@ loop, or end it there, which Apple calls prewarming. No guard is kept across
 that wait (`entering_event_loop`), and the guard is back on the loop's first
 turn. A look that `FLECTAR_LOOK` names for one start isn't guarded, and
 starts whatever became of the last one.
-
-On Android an error or a panic closes the window and keeps the process,
-which would start the same library the next time. `FlectarApplication`
-therefore ends a process in the Material look once its last window has
-closed with the guard still there, as it ends one whose saved look is no
-longer the one it runs, and the next start finds the guard as on the other
-systems.
 
 The guard can't tell of a look that runs and shows a window nobody can use,
 which only the person in front of it knows. On a desktop, starting the app
@@ -833,9 +809,7 @@ the look chosen again with a second launch beside it, and closed in order.
 
 Only the release jobs build the library, with `cargo rustc --lib
 --crate-type cdylib` and the look's feature. A crate of its own for it would
-have the workspace's checks and tests build the app in that look. On Android
-it is the Android crate built again with its `look-material` feature
-(`scripts/build-android-libraries.sh`). The iOS app takes hours to build
+have the workspace's checks and tests build the app in that look. The iOS app takes hours to build
 once, so its two builds are two jobs that run at once, and a third packages
 what they made. The Mac app is built the same way on Intel, where one job
 for both builds would come close to the six hours a job gets. On Apple
@@ -867,7 +841,7 @@ which the Windows job checks). With the default dictionary it is 98,763,702
 bytes. Setup then takes 9.0 s and 289 MiB of memory to install, where it took
 5.8 s and 41 MiB.
 
-A ZIP, a disk image, an Android package and an iOS package pack each file by
+A ZIP, a disk image and an iOS package pack each file by
 itself, so there the second build is stored in full:
 
 | Package | One look | Both |
@@ -878,14 +852,12 @@ itself, so there the second build is stored in full:
 | macOS ZIP, Intel | 63,123,333 bytes | 122,845,007 bytes |
 | macOS disk image, Intel | 70,199,625 bytes | 135,346,335 bytes |
 | macOS app, Intel | 151,231,143 bytes | 295,588,287 bytes |
-| Android package, arm64 | 60,388,311 bytes | 115,217,502 bytes |
-| Android libraries as installed, arm64 | 141,551,680 bytes | 277,587,760 bytes |
 | iOS package | 54,303,718 bytes | 107,163,660 bytes |
 | iOS app | 132,493,624 bytes | 263,335,816 bytes |
 
 The packages with both looks are the first such builds, of 2026-12-20. Those
-with one look are the builds of `main` before them, of 2026-12-18 for iOS, of
-2026-12-19 for macOS and of 2026-12-20 for Android.
+with one look are the builds of `main` before them, of 2026-12-18 for iOS and
+2026-12-19 for macOS.
 
 Google Play allows an app's base module 500 MB as it is downloaded
 ([Play Console Help](https://support.google.com/googleplay/android-developer/answer/9859372)).

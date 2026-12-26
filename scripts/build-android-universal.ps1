@@ -1,8 +1,8 @@
 # Local Windows driver for a universal Android release APK/AAB.
-# Builds the Rust cdylib pair + entry.c for every requested ABI into
-# target/android/gradle-jni/<abi>/, stages PDFium for each ABI, then runs
+# Builds the Material Rust library for every requested ABI into
+# target/android/material-jni/<abi>/, stages PDFium for each ABI, then runs
 # Gradle :app:assembleRelease :app:bundleRelease. Gradle packages every
-# jniLibs folder found under target/android/gradle-jni, so the resulting
+# jniLibs folder found under target/android/material-jni, so the resulting
 # APK contains all ABIs (arm64-v8a + x86_64 by default; armeabi-v7a and x86
 # are opt-in because skia-bindings has no prebuilt 32-bit binaries and
 # compiles Skia from source).
@@ -33,8 +33,6 @@ $env:FLECTAR_ANDROID_KEY_ALIAS = "androiddebugkey"
 $env:FLECTAR_ANDROID_KEY_PASSWORD = "android"
 
 $toolchain = "$ndk\toolchains\llvm\prebuilt\windows-x86_64\bin"
-$toolchainUnix = $toolchain -replace '\\', '/' -replace '^([A-Za-z]):', '/$1'
-$env:TOOLCHAIN = $toolchainUnix
 
 $abiMap = @{
     "arm64-v8a"   = @{ Rust = "aarch64-linux-android";  Pdfium = "android-arm64" }
@@ -47,7 +45,7 @@ foreach ($abi in $Abis) {
     if (-not $abiMap.ContainsKey($abi)) { throw "Unknown ABI: $abi" }
     $rustTarget = $abiMap[$abi].Rust
     $pdfiumTarget = $abiMap[$abi].Pdfium
-    $jniDir = "$root\target\android\gradle-jni\$abi"
+    $jniDir = "$root\target\android\material-jni\$abi"
     New-Item -ItemType Directory -Force -Path $jniDir | Out-Null
     $env:JNI_DIR = ($jniDir -replace '\\', '/' -replace '^([A-Za-z]):', '/$1')
 
@@ -61,7 +59,7 @@ foreach ($abi in $Abis) {
     Remove-Item "Env:CARGO_TARGET_$($rustTarget.ToUpper() -replace '-', '_')_LINKER" -ErrorAction SilentlyContinue
 
     Write-Host "== Rust release libraries ($abi / $rustTarget) =="
-    $bashCmd = "export PATH=/c/Users/ahnaf/.rustup/toolchains/1.99.1-x86_64-pc-windows-msvc/bin:`$PATH; bash scripts/build-android-libraries.sh `"`$TOOLCHAIN`" `"`$JNI_DIR`" --target $rustTarget"
+    $bashCmd = "export PATH=/c/Users/ahnaf/.rustup/toolchains/1.99.1-x86_64-pc-windows-msvc/bin:`$PATH; bash scripts/build-android-libraries.sh `"`$JNI_DIR`" --target $rustTarget"
     & $bash -c $bashCmd
     if ($LASTEXITCODE -ne 0) { throw "build-android-libraries.sh failed for $abi" }
 

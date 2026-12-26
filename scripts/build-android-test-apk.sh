@@ -85,8 +85,8 @@ fi
 export ANDROID_HOME="$android_sdk"
 export CARGO_TARGET_DIR="$target_dir"
 
-jni_dir="$target_dir/android/gradle-jni/arm64-v8a"
-bash "$project_dir/scripts/build-android-libraries.sh" "$toolchain" "$jni_dir"
+jni_dir="$target_dir/android/material-jni/arm64-v8a"
+bash "$project_dir/scripts/build-android-libraries.sh" "$jni_dir"
 python3 "$project_dir/scripts/stage-pdfium.py" android-arm64 "$jni_dir" \
   --cache "$target_dir/pdfium-downloads"
 

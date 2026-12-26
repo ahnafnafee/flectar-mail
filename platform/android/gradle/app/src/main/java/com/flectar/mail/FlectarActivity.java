@@ -31,9 +31,7 @@ import java.security.NoSuchAlgorithmException;
 /** NativeActivity host plus the supported Google AuthorizationClient bridge. */
 public final class FlectarActivity extends NativeActivity {
     static {
-        // FlectarApplication has loaded the app's library by now, in the
-        // look to start in. Only a process that Android started without it
-        // loads one here.
+        // Register JNI even when Android skips Application.onCreate.
         FlectarApplication.loadIfNone();
     }
 
@@ -69,7 +67,6 @@ public final class FlectarActivity extends NativeActivity {
         selectionMagnifier = null;
         // NativeActivity waits here until Rust has closed the window.
         super.onDestroy();
-        FlectarApplication.windowClosed(getApplicationContext());
     }
 
     /** A tap on a new-mail notification, which opens what it is about. */
@@ -407,7 +404,6 @@ public final class FlectarActivity extends NativeActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
-        FlectarApplication.windowOpened();
         super.onCreate(savedInstanceState);
         if (savedInstanceState != null) {
             pendingDocumentRequest=savedInstanceState.getLong("pendingDocumentRequest",-1);

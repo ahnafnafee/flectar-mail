@@ -108,8 +108,8 @@ export CXX_aarch64_linux_android="$toolchain/aarch64-linux-android26-clang++"
 export AR_aarch64_linux_android="$toolchain/llvm-ar"
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$toolchain/aarch64-linux-android26-clang"
 
-jni_dir="$target_dir/android/gradle-jni/arm64-v8a"
-bash "$project_dir/scripts/build-android-libraries.sh" "$toolchain" "$jni_dir"
+jni_dir="$target_dir/android/material-jni/arm64-v8a"
+bash "$project_dir/scripts/build-android-libraries.sh" "$jni_dir"
 python3 "$project_dir/scripts/stage-pdfium.py" android-arm64 "$jni_dir" \
   --cache "$target_dir/pdfium-downloads"
 

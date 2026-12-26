@@ -86,14 +86,8 @@ publish = false
 [lib]
 crate-type = ["cdylib"]
 
-[features]
-# The app in the Material look. The package holds it as a second library
-# beside the app in Flectar Mail's own look
-# (scripts/build-android-libraries.sh).
-look-material = ["flectar-mail/look-material"]
-
 [dependencies]
-flectar-mail = { path = "../..", default-features = false, features = ["remote-content"] }
+flectar-mail = { path = "../..", default-features = false, features = ["remote-content", "look-material"] }
 async-trait = "0.1"
 base64 = "0.23"
 jni = "0.21"

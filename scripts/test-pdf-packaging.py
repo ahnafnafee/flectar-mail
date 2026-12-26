@@ -323,14 +323,14 @@ class PackagingTests(unittest.TestCase):
             write(files)
             # This fixture only models load segments. JNI exports are exercised
             # with compiled shared libraries in test-android-jni.py.
-            with patch.object(native, "verify_app_libraries"):
+            with patch.object(native, "verify_soname"), patch.object(native, "verify_jni_exports"):
                 native.verify_apk(apk)
-            write({k: v for k, v in files.items() if not k.endswith("libpdfium.so")})
-            with self.assertRaisesRegex(ValueError, "missing bundled PDFium"):
-                native.verify_apk(apk)
-            write({**files, "lib/arm64-v8a/libpdfium.so": elf(4096)})
-            with self.assertRaisesRegex(ValueError, "not aligned"):
-                native.verify_apk(apk)
+                write({k: v for k, v in files.items() if not k.endswith("libpdfium.so")})
+                with self.assertRaisesRegex(ValueError, "missing bundled PDFium"):
+                    native.verify_apk(apk)
+                write({**files, "lib/arm64-v8a/libpdfium.so": elf(4096)})
+                with self.assertRaisesRegex(ValueError, "not aligned"):
+                    native.verify_apk(apk)
 
     def test_ios_framework_metadata_distinguishes_device_and_simulator(self):
         with tempfile.TemporaryDirectory() as directory:

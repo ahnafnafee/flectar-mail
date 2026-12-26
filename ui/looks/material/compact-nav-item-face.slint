@@ -1,11 +1,8 @@
-import { AppTheme, LayoutMetrics, MotionSettings } from "../../design-system.slint";
+import { LayoutMetrics, MotionSettings } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
+import { M3 } from "m3.slint";
 
-// What a destination looks like in the navigation at the bottom of a phone in
-// the Material look (docs/design-system.md, Looks): its icon on a mark that
-// shows while it is the open one or under the pointer, and its name below.
-// The open one's icon and name are the color of the text, on the active
-// indicator (NavigationBarTokens).
+// The vertical destination in Material 3 Expressive's short navigation bar.
 export component CompactNavItemFace inherits Rectangle {
     // The content.
     in property <string> label;
@@ -19,46 +16,40 @@ export component CompactNavItemFace inherits Rectangle {
     in property <bool> active: false;
     in property <bool> hovered;
 
-    min-width: 64px;
-    height: 64px;
+    min-width: LayoutMetrics.touch-target;
+    height: LayoutMetrics.compact-navigation-height;
     background: transparent;
 
-    // The selected destination uses a compact indicator behind the icon.
-    // Keeping the label outside it prevents the active item from looking like
-    // an oversized card at narrow window widths.
-    Rectangle {
-        x: (parent.width - 56px) / 2;
-        y: 6px;
-        width: 56px;
+    indicator := Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: max(0px, (parent.height - self.height - label-text.height - 4px) / 2);
+        width: min(parent.width - 4px, 56px);
         height: 32px;
-        border-radius: LayoutMetrics.corner-base * 1.6;
-        background: root.active || root.hovered ? root.active-background : transparent;
+        border-radius: self.height / 2;
+        background: root.active ? M3.secondary-container : M3.layer(M3.on-surface, root.hovered, false);
         animate background { duration: 140ms; easing: ease-out; enabled: MotionSettings.enabled; }
 
         Image {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
-            width: root.active ? 24px : 22px;
-            height: root.active ? 24px : 22px;
+            width: 24px;
+            height: 24px;
             source: root.active ? root.filled-icon : root.outline-icon;
-            colorize: root.active ? AppTheme.title : root.muted-color;
+            colorize: root.active ? M3.on-secondary-container : M3.on-surface-variant;
             animate colorize { duration: 140ms; easing: ease-out; enabled: MotionSettings.enabled; }
-            animate width, height { duration: 180ms; easing: spring(0.12); enabled: MotionSettings.movement; }
             image-fit: contain;
             accessible-role: none;
         }
     }
-    // The label may use the item's full width and bottom inset as the
-    // platform font grows.
-    Text {
+    label-text := Text {
         x: 0px;
-        y: 40px;
+        y: indicator.y + indicator.height + 4px;
         width: parent.width;
-        height: min(parent.height - self.y, max(18px, self.preferred-height));
+        height: clamp(self.preferred-height, 16px, parent.height - indicator.height - 4px);
         text: root.label;
-        color: root.active ? AppTheme.title : root.muted-color;
+        color: root.active ? M3.secondary : M3.on-surface-variant;
         font-size: TypeScale.caption;
-        font-weight: root.active ? 700 : 600;
+        font-weight: 500;
         animate color { duration: 140ms; easing: ease-out; enabled: MotionSettings.enabled; }
         horizontal-alignment: center;
         vertical-alignment: center;

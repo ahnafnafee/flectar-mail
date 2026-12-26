@@ -47,12 +47,9 @@ REQUIRED_EXPORTS = {
       for class_name, methods in NATIVE_METHODS.items() for method in methods),
 }
 
-# The app in Flectar Mail's own look and in the Material look. A process loads
-# one of the two (FlectarApplication), so each has every export.
-APP_LIBRARIES = ("libflectar_mail_android.so", "libflectar_mail_android_look.so")
-# What NativeActivity starts, which passes the start on to the loaded one of
-# those two (platform/android/entry.c).
-ENTRY_LIBRARY = "libflectar_mail_entry.so"
+# NativeActivity and Java both use the app's single Material Expressive library.
+APP_LIBRARY = "libflectar_mail_android.so"
+RETIRED_LIBRARIES = {"libflectar_mail_android_look.so", "libflectar_mail_entry.so"}
 
 
 def readelf(data, table):
@@ -89,28 +86,12 @@ def verify_jni_exports(data, name):
 
 
 def verify_soname(data, name):
-    # The entry asks Android's loader which of the app's libraries is loaded,
-    # by the names of their files. The loader knows a loaded library by its
-    # SONAME, and rustc gives a library none unless asked.
+    # Keep the identity of the library consistent for the activity and ART.
     expected = name.rsplit("/", 1)[-1]
     found = re.search(r"\(SONAME\).*\[(.*)\]", readelf(data, "--dynamic"))
     if not found or found[1] != expected:
         raise ValueError(
             f"{name}: SONAME is {found[1] if found else 'missing'}, expected {expected}")
-
-
-def verify_app_libraries(archive, abi):
-    names = {library: f"lib/{abi}/{library}" for library in (*APP_LIBRARIES, ENTRY_LIBRARY)}
-    missing = sorted(set(names.values()) - set(archive.namelist()))
-    if missing:
-        raise ValueError(f"{abi}: missing {', '.join(missing)}")
-    for library, name in names.items():
-        data = archive.read(name)
-        verify_soname(data, name)
-        if library == ENTRY_LIBRARY:
-            verify_exports(data, name, {NATIVE_ENTRY})
-        else:
-            verify_jni_exports(data, name)
 
 
 def verify_elf(data, name):
@@ -137,23 +118,32 @@ def verify_elf(data, name):
 def verify_apk(path):
     with zipfile.ZipFile(path) as archive:
         names = set(archive.namelist())
-        app_libraries = sorted(name for name in names if name.endswith("/libflectar_mail_android.so"))
-        if not app_libraries:
+        native_libraries = sorted(name for name in names
+                                  if name.startswith("lib/") and name.endswith(".so"))
+        if not native_libraries:
             raise ValueError("APK contains no Flectar native application")
-        for app in app_libraries:
-            abi = app.split("/")[1]
+        for name in native_libraries:
+            if name.rsplit("/", 1)[-1] in RETIRED_LIBRARIES:
+                raise ValueError(f"{name}: retired Android look library")
+        abis = sorted({name.split("/")[1] for name in native_libraries})
+        for abi in abis:
+            app = f"lib/{abi}/{APP_LIBRARY}"
+            if app not in names:
+                raise ValueError(f"{abi}: missing {app}")
             pdfium = f"lib/{abi}/libpdfium.so"
             provenance = f"assets/licenses/PDFium/{abi}/pdfium-licenses/build.json"
             license_name = f"assets/licenses/PDFium/{abi}/pdfium-licenses/LICENSE"
             if not {pdfium, provenance, license_name} <= names:
                 raise ValueError(f"{abi}: missing bundled PDFium runtime, provenance or license")
-        for name in sorted(names):
-            if name.startswith("lib/") and name.endswith(".so"):
+            data = archive.read(app)
+            verify_elf(data, app)
+            verify_soname(data, app)
+            verify_jni_exports(data, app)
+        for name in native_libraries:
+            if name.rsplit("/", 1)[-1] != APP_LIBRARY:
                 verify_elf(archive.read(name), name)
-        for app in app_libraries:
-            verify_app_libraries(archive, app.split("/")[1])
-    print("PASS: native libraries include both looks with their JNI exports, PDFium and licenses, "
-          "with 16 KiB ELF alignment")
+    print("PASS: each ABI includes one Flectar library with its native entry and JNI exports, "
+          "and PDFium with its licenses. All libraries support 16 KiB ELF alignment.")
 
 
 if __name__ == "__main__":

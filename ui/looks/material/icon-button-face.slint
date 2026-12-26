@@ -4,10 +4,9 @@ import { FocusRing } from "focus-ring.slint";
 import { M3 } from "m3.slint";
 
 // What an IconButton looks like in the Material look (docs/design-system.md,
-// Looks): Material 3's icon button, a full shape around the icon
-// (IconButtonTokens). A quiet button is the standard one, which only shows
-// its state layer; one that is given a fill stands on it, as a tonal one
-// does; the main action is the filled one. A button that floats is the
+// Looks): a Material 3 Expressive icon button. A quiet button shows its
+// state layer, a tonal button has a fill, and the main action is the filled
+// button. A button that floats is the
 // floating action button, and with a name the extended one
 // (FabBaselineTokens, ExtendedFabPrimaryTokens). Any other button with a name
 // is a destination: the pill of the active indicator around the icon and the
@@ -42,9 +41,8 @@ export component IconButtonFace inherits Rectangle {
     in property <bool> joined-before;
     in property <bool> joined-after;
     in property <length> group-spacing;
-    // How wide the button is with its name beside the icon: 16 px, the icon,
-    // 8 px, the name and 20 px (ExtendedFabPrimaryTokens).
-    out property <length> natural-width: root.extended ? 24px + 24px + name.preferred-width + 20px : root.height;
+    // The small extended FAB leaves room for its icon and label.
+    out property <length> natural-width: root.extended ? 48px + name.preferred-width + 20px : root.height;
 
     private property <bool> floating: root.shadow-blur > 0px;
     private property <bool> extended: root.floating && root.label != "";
@@ -71,9 +69,12 @@ export component IconButtonFace inherits Rectangle {
         y: root.shape-y;
         width: root.shape-width;
         height: root.shape-height;
-        // ContainerShapeRound: CornerFull. A floating action button's is
-        // CornerLarge.
-        border-radius: root.floating ? M3.corner-large : min(self.width, self.height) / 2;
+        // Round icon buttons become square when selected and tighten further
+        // during a press. The selected rail indicator keeps its full shape.
+        border-radius: root.floating ? M3.corner-large
+            : root.destination ? min(self.width, self.height) / 2
+            : root.enabled && root.pressed ? M3.button-pressed-corner
+            : root.active ? M3.button-square-corner : min(self.width, self.height) / 2;
         // Where the button asks for no fill, the state layer of its icon. The
         // current destination stands on ActiveIndicatorColor.
         background: !root.enabled ? (root.primary ? M3.disabled-container : root.fill)
@@ -86,6 +87,7 @@ export component IconButtonFace inherits Rectangle {
         drop-shadow-offset-y: root.shadow-offset-y;
         drop-shadow-color: root.shadow-color;
         animate background { duration: 100ms; enabled: MotionSettings.enabled; }
+        animate border-radius { duration: 180ms; easing: spring(0.15); enabled: MotionSettings.movement; }
 
         // The focus indicator follows the shape: the circle, a floating
         // button's corners or a destination's pill.
@@ -101,7 +103,7 @@ export component IconButtonFace inherits Rectangle {
         x: root.extended ? 16px : (parent.width - self.width) / 2;
         y: shape.y + (shape.height - self.height) / 2;
         // IconSize: 24 px in a 40 px container, and 20 px in a 32 px one.
-        width: root.destination || root.extended ? 24px : min(root.icon-size, max(parent.width, parent.height) - 12px);
+        width: root.destination || root.floating ? 24px : min(root.icon-size, max(0px, min(parent.width, parent.height) - 12px));
         height: self.width;
         source: root.icon;
         colorize: root.enabled ? root.content : M3.disabled-content;

@@ -1,8 +1,8 @@
 import { HorizontalBox } from "std-widgets.slint";
+import { M3 } from "m3.slint";
 
-// What the navigation at the bottom of a phone stands on in the Material look
-// (docs/design-system.md, Looks): a bar across the window in the color it is
-// given, with a line over it, and the destinations in a row along it.
+// Material 3 Expressive's short navigation bar. The shared shell handles
+// the space needed by the system navigation area.
 export component CompactNavSurface inherits Rectangle {
     // The colors the window gives the bar.
     in property <color> fill;
@@ -15,7 +15,7 @@ export component CompactNavSurface inherits Rectangle {
     // always has its own.
     in property <bool> grounded;
 
-    background: root.fill;
+    background: M3.surface-container;
 
     Rectangle {
         x: 0px;
@@ -26,13 +26,10 @@ export component CompactNavSurface inherits Rectangle {
     }
 
     HorizontalBox {
-        x: 4px;
-        y: 1px;
-        width: parent.width - 8px;
-        height: 79px;
-        padding-top: 7px;
-        padding-bottom: 8px;
-        spacing: 2px;
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
 
         @children
     }

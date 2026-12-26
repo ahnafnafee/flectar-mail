@@ -1,6 +1,6 @@
 # Quick local debug APK. Run with pwsh -File scripts/build-android-dev.ps1
 # for an arm64 phone or add -Abi x86_64 for an Intel/AMD emulator.
-# Use build-android-universal.ps1 for the Material look and release bundles.
+# Use build-android-universal.ps1 for release bundles.
 [CmdletBinding(SupportsShouldProcess)]
 param(
     [ValidateSet("arm64-v8a", "x86_64")]
@@ -25,9 +25,9 @@ $toolchain = "$ndk\toolchains\llvm\prebuilt\windows-x86_64\bin"
 $bash = "$env:ProgramFiles\Git\bin\bash.exe"
 $gradle = "$root\platform\android\gradle"
 $out = "$root\target\android\dev\$Abi"
-$jni = "$out\gradle-jni\$Abi"
+$jni = "$out\material-jni\$Abi"
 $apk = "$out\gradle\app\outputs\apk\debug\app-debug.apk"
-if (-not $PSCmdlet.ShouldProcess($apk, "Build $target --debug --single-look with $pdfium and :app:assembleDebug")) {
+if (-not $PSCmdlet.ShouldProcess($apk, "Build $target --local-debug with $pdfium and :app:assembleDebug")) {
     return
 }
 
@@ -57,7 +57,7 @@ function Get-PdfiumFingerprint {
 Push-Location $root
 try {
     & rustup run 1.99.1-x86_64-pc-windows-msvc $bash scripts/build-android-libraries.sh `
-        $toolchain.Replace("\", "/") $jni.Replace("\", "/") --target $target --debug --single-look
+        $jni.Replace("\", "/") --target $target --local-debug
     if ($LASTEXITCODE -ne 0) { throw "Native debug build failed for $Abi" }
     $stamp = "$out\pdfium.sha256"
     $state = Get-PdfiumFingerprint

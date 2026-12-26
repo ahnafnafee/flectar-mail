@@ -14,7 +14,7 @@ export global LayoutMetrics {
     out property <length> detail-pane-min-width: 300px;
     out property <length> pane-resize-hit-width: 9px;
     out property <length> pane-resize-keyboard-step: 16px;
-    out property <length> compact-navigation-height: 80px;
+    out property <length> compact-navigation-height: 64px;
     out property <length> compact-header-height: 64px;
     out property <length> touch-target: 48px;
     out property <length> desktop-icon-button-size: medium-control-height;
@@ -41,17 +41,14 @@ export global LayoutMetrics {
     out property <length> small-control-height: 32px;
     out property <length> medium-control-height: 40px;
     out property <length> control-height: 48px;
-    // Settings' Corners belongs to the default look. Material's shapes are
-    // fixed (ShapeTokens): small, 8 px, for what a view draws as a control,
-    // large, 16 px, for what holds controls, and extra small, 4 px, for
-    // small things. The faces of this look draw a button as a full shape and
-    // a field with extra small corners themselves. The base is the default
-    // look's, for the corners views work out from it.
+    // Use the Expressive shape scale for controls, containers and small
+    // elements. Component faces own the shapes that depend on interaction.
+    // The base is the default look's, for the corners views work out from it.
     in-out property <string> corners: "default";
     callback choose-corners(string);
     in-out property <length> corner-base: 10px;
     out property <length> corner-radius: 8px;
-    out property <length> container-radius: 16px;
+    out property <length> container-radius: M3.corner-large;
     out property <length> small-radius: 4px;
     out property <length> check-radius: M3.corner-check-box;
     // ButtonSmallTokens' LeadingSpace, and a text field's padding.
@@ -430,8 +427,8 @@ export global MailListMetrics {
     out property <int> chip-weight: 600;
     // An unread message's subject is as heavy as its sender.
     out property <float> unread-subject-weight: 700;
-    // A row has the small corners.
-    out property <bool> round-rows: false;
+    // A mail row stands on its own rounded surface.
+    out property <bool> round-rows: true;
     // A list's toolbar is its whole head: the button that shows the folders,
     // the search and the check for new mail in one row, with the main
     // action in the sidebar. A look that titles a pointer layout's list

@@ -5,7 +5,7 @@ import { FocusRing } from "focus-ring.slint";
 import { M3 } from "m3.slint";
 
 // What a Button looks like in the Material look (docs/design-system.md,
-// Looks): Material 3's button, a pill 40 px tall (ButtonSmallTokens). The main
+// Looks): the small Material 3 Expressive button. The main
 // action is the filled button, a destructive one the filled button in the
 // error colors, a toggle that's on the tonal button, and every other the
 // outlined button.
@@ -47,15 +47,14 @@ export component ButtonFace inherits Rectangle {
         : root.tonal ? M3.on-secondary-container : M3.on-surface-variant;
     private property <bool> held: root.pressed || root.focus-visible;
 
-    // The button hands its own corners to this box, which draws nothing: a
-    // Material button's shape is the pill in it. Filling the control by
-    // percentage is what makes Slint build the face into its control.
+    // This box holds the animated shape. Filling the control by percentage
+    // makes Slint build the face into its control.
     width: 100%;
     height: 100%;
 
     Rectangle {
-        // ContainerShapeRound: CornerFull.
-        border-radius: min(self.height, LayoutMetrics.touch-target) / 2;
+        border-radius: root.enabled && root.pressed ? M3.button-pressed-corner
+            : root.tonal ? M3.button-square-corner : self.height / 2;
         background: !root.enabled ? (root.contained ? M3.disabled-container : transparent)
             : root.contained ? M3.with-layer(root.container, root.content, root.hovered, root.held)
             : M3.layer(root.content, root.hovered, root.held);
@@ -68,8 +67,9 @@ export component ButtonFace inherits Rectangle {
         drop-shadow-offset-y: 1px;
         drop-shadow-color: root.filled && root.enabled && root.hovered && !root.pressed ? M3.shadow-1 : transparent;
         animate background, drop-shadow-color { duration: 100ms; enabled: MotionSettings.enabled; }
+        animate border-radius { duration: 180ms; easing: spring(0.15); enabled: MotionSettings.movement; }
 
-        // The focus indicator follows the pill.
+        // The focus indicator follows the shape.
         if root.focus-visible : FocusRing {
             radius: parent.border-radius;
             around-width: parent.width;

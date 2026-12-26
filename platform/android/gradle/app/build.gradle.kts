@@ -2,8 +2,7 @@ plugins {
     id("com.android.application")
 }
 
-// A local single-look build gets its own JNI, license and Gradle trees.
-// Never pick up other ABIs or Material libraries from a previous release.
+// Keep each local debug ABI and the local ARM64 release in separate trees.
 val devAbi = providers.gradleProperty("flectarDevAbi").orNull
 val androidTarget = rootProject.layout.projectDirectory.dir("../../../target/android")
 val localArm64Release = providers.gradleProperty("flectarLocalArm64Release").orNull == "true"
@@ -45,7 +44,9 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    sourceSets["main"].jniLibs.srcDir(repositoryAndroidTarget.dir("gradle-jni"))
+    // Use a new staging folder so existing workspaces cannot package the
+    // previous Flectar look or its forwarding library.
+    sourceSets["main"].jniLibs.srcDir(repositoryAndroidTarget.dir("material-jni"))
     // Rust embeds Slint's input view in its own DEX. Compile the same source
     // in the test APK so we can exercise its InputConnection without an account.
     sourceSets["androidTest"].java.srcDir("../../../../crates/i-slint-backend-android-activity/java")
@@ -102,20 +103,19 @@ val generateFlectarLicenseAssets by tasks.registering(Copy::class) {
 
 val generatePdfiumLicenseAssets by tasks.registering(Copy::class) {
     into(layout.buildDirectory.dir("generated/flectar-assets/licenses/PDFium"))
-    from(repositoryAndroidTarget.dir("gradle-jni")) {
+    from(repositoryAndroidTarget.dir("material-jni")) {
         include("*/pdfium-licenses/**")
     }
 }
 val verifyNativeLibraries by tasks.registering {
     doLast {
-        fileTree(repositoryAndroidTarget.dir("gradle-jni")).matching {
+        val libraries = fileTree(repositoryAndroidTarget.dir("material-jni")).matching {
             include("*/libflectar_mail_android.so")
-        }.forEach { appLibrary ->
-            // Every launcher entry in the manifest names this library, which
-            // starts the app's (entry.c).
-            check(appLibrary.resolveSibling("libflectar_mail_entry.so").isFile) {
-                "Missing the library NativeActivity starts for ${appLibrary.parentFile.name}; run scripts/build-android-libraries.sh."
-            }
+        }
+        check(!libraries.isEmpty) {
+            "Missing the Material app library. Run scripts/build-android-libraries.sh."
+        }
+        libraries.forEach { appLibrary ->
             check(appLibrary.resolveSibling("libpdfium.so").isFile) {
                 "Missing bundled PDFium for ${appLibrary.parentFile.name}; run scripts/stage-pdfium.py for this ABI."
             }

@@ -1,6 +1,5 @@
 # Local Windows driver for the Android release build.
-# Reuses scripts/build-android-libraries.sh (two Rust cdylib builds +
-# entry.c) and the Gradle wrapper, signing with the local test keystore
+# Builds the Material Rust library and runs the Gradle wrapper with the local test keystore
 # at ~/.local/share/flectar-mail/android/test-signing.keystore
 # (alias androiddebugkey, store/key password "android").
 # Produces target/android/release/flectar-mail.apk and .aab.
@@ -28,25 +27,13 @@ $env:FLECTAR_ANDROID_KEY_PASSWORD = "android"
 
 $toolchain = "$ndk\toolchains\llvm\prebuilt\windows-x86_64\bin"
 $staging = "$root\target\android\local-release\arm64-v8a"
-$jniDir = "$staging\gradle-jni\arm64-v8a"
+$jniDir = "$staging\material-jni\arm64-v8a"
 New-Item -ItemType Directory -Force -Path $jniDir | Out-Null
 
 # MSYS form for native .exe argv (bash converts /c/... for .exes).
-$toolchainUnix = $toolchain -replace '\\', '/' -replace '^([A-Za-z]):', '/$1'
 $jniDirUnix = $jniDir -replace '\\', '/' -replace '^([A-Za-z]):', '/$1'
-$env:TOOLCHAIN = $toolchainUnix
 $env:JNI_DIR = $jniDirUnix
 
-Write-Host "== Build NDK clang wrapper (real exe; NDK scripts fail as linkers) =="
-$wrapperDir = "$root\target\android\toolchain"
-New-Item -ItemType Directory -Force -Path $wrapperDir | Out-Null
-$wrapperExe = "$wrapperDir\cc-aarch64-linux-android26.exe"
-if (-not (Test-Path $wrapperExe)) {
-    cmd /c "call `"C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat`" >NUL && cl /O2 /Fe:`"$wrapperExe`" scripts\android-clang-wrapper.c"
-    if ($LASTEXITCODE -ne 0) { throw "clang wrapper build failed" }
-}
-# (No clang.exe beside the wrapper: cc-rs would use it instead of the
-# wrapper, and without its NDK sysroot it finds no stddef.h.)
 # cc-rs uses the NDK bash-script compilers; Rust's linker is the real
 # clang.exe via platform/android/.cargo/config.toml (linker-flavor clang).
 $env:CC_aarch64_linux_android = "$toolchain\aarch64-linux-android26-clang"
@@ -54,8 +41,8 @@ $env:CXX_aarch64_linux_android = "$toolchain\aarch64-linux-android26-clang++"
 $env:AR_aarch64_linux_android = "$toolchain\llvm-ar.exe"
 Remove-Item Env:CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER -ErrorAction SilentlyContinue
 
-Write-Host "== Rust release libraries (arm64-v8a) =="
-& $bash -c 'export PATH=/c/Users/ahnaf/.rustup/toolchains/1.99.1-x86_64-pc-windows-msvc/bin:$PATH; bash scripts/build-android-libraries.sh "$TOOLCHAIN" "$JNI_DIR"'
+Write-Host "== Rust Material release (arm64-v8a) =="
+& $bash -c 'export PATH=/c/Users/ahnaf/.rustup/toolchains/1.99.1-x86_64-pc-windows-msvc/bin:$PATH; bash scripts/build-android-libraries.sh "$JNI_DIR"'
 if ($LASTEXITCODE -ne 0) { throw "build-android-libraries.sh failed" }
 
 Write-Host "== Stage PDFium (cached) =="
