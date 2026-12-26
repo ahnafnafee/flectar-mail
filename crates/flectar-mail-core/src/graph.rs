@@ -31,7 +31,11 @@ pub(crate) mod mail;
 
 /// Requests always validate the destination before a test can substitute
 /// its loopback server. Production never follows HTTP redirects.
-fn transport(owner: Owner, url: url::Url, _token: &str) -> Result<(url::Url, reqwest::Client)> {
+pub(crate) fn transport(
+    owner: Owner,
+    url: url::Url,
+    _token: &str,
+) -> Result<(url::Url, reqwest::Client)> {
     #[cfg(test)]
     let (url, client) = match test_server::endpoint(_token) {
         Some(origin) => {

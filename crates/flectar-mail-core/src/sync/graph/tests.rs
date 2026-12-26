@@ -1,5 +1,6 @@
 use super::*;
 use crate::db::Db;
+use crate::graph::test_server::{MockGraph, Response as Reply, grant};
 use std::sync::Arc;
 
 #[tokio::test]
@@ -295,21 +296,12 @@ fn sync_context(directory: &tempfile::TempDir) -> SyncCtx {
     )
 }
 
-#[tokio::test]
-async fn category_refresh_uses_the_outlook_master_list() {
-    use crate::graph::test_server::{MockGraph, Response, grant};
-
-    let directory = tempfile::tempdir().unwrap();
-    let ctx = sync_context(&directory);
+async fn signed_in(ctx: &SyncCtx, mock: &MockGraph) -> AccountConfig {
     let config = ctx
         .db
         .write(|conn| Ok(crate::db::testutil::outlook_graph_account(conn)))
         .await
         .unwrap();
-    let mut mock = MockGraph::start(vec![Response::json(json!({
-        "value": [{"id": "c1", "displayName": "Project", "color": "preset1"}]
-    }))])
-    .await;
     let refresh = format!("refresh-{}", mock.token);
     grant(&refresh, MS_GRAPH_DEFAULT_SCOPE, Some(&mock.token));
     ctx.tokens
@@ -323,6 +315,18 @@ async fn category_refresh_uses_the_outlook_master_list() {
         )
         .await
         .unwrap();
+    config
+}
+
+#[tokio::test]
+async fn category_refresh_uses_the_outlook_master_list() {
+    let directory = tempfile::tempdir().unwrap();
+    let ctx = sync_context(&directory);
+    let mut mock = MockGraph::start(vec![Reply::json(json!({
+        "value": [{"id": "c1", "displayName": "Project", "color": "preset1"}]
+    }))])
+    .await;
+    let config = signed_in(&ctx, &mock).await;
     let categories =
         crate::graph::categories::sync_categories(&ctx.db, &ctx.tokens, config.id, config.provider)
             .await
@@ -332,6 +336,163 @@ async fn category_refresh_uses_the_outlook_master_list() {
     assert_eq!(requests[0].path, "/v1.0/me/outlook/masterCategories");
     assert_eq!(categories[0].display_name, "Project");
     assert_eq!(categories[0].color, "preset1");
+}
+
+async fn queue_read_change(api: &GraphMail<'_>, read: bool) -> i64 {
+    let account = api.account.id;
+    api.ctx
+        .db
+        .write(move |conn| {
+            let folder = Folder {
+                id: repo::folders::upsert(conn, account, "INBOX", None, Some(roles::INBOX))?,
+                remote: "inbox".into(),
+                role: Some(roles::INBOX.into()),
+            };
+            let resource = json!({"id":"mail/1","subject":"News","isRead": !read});
+            store_page(conn, account, &folder, vec![resource.clone()], None)?;
+            let id = conn.query_row(
+                "SELECT id FROM messages WHERE account_id=?1 AND graph_id='mail/1'",
+                [account],
+                |row| row.get(0),
+            )?;
+            repo::messages::set_read(conn, id, read)?;
+            let kind = if read { "mark_read" } else { "mark_unread" };
+            let action =
+                repo::actions::enqueue(conn, account, kind, Some(id), None, &json!({}), None)?;
+            // An older delta must not override the swipe before it is delivered.
+            store_page(conn, account, &folder, vec![resource], None)?;
+            assert_eq!(repo::messages::get_row(conn, id)?.unwrap().is_read, read);
+            Ok(action)
+        })
+        .await
+        .unwrap()
+}
+
+async fn action_state(ctx: &SyncCtx, id: i64) -> repo::actions::PendingAction {
+    ctx.db
+        .read(move |conn| Ok(repo::actions::get(conn, id)?.unwrap()))
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn worker_patches_both_read_states_and_releases_pending_flags() {
+    let directory = tempfile::tempdir().unwrap();
+    let ctx = sync_context(&directory);
+    let mut mock = MockGraph::start(vec![Reply::json(json!({})), Reply::json(json!({}))]).await;
+    let config = signed_in(&ctx, &mock).await;
+    let api = GraphMail {
+        ctx: &ctx,
+        account: &config,
+    };
+    for read in [true, false] {
+        let id = queue_read_change(&api, read).await;
+        assert!(!run_actions(&api, &mut None).await.unwrap());
+        let action = action_state(&ctx, id).await;
+        assert_eq!(action.state, "done");
+        ctx.db
+            .read(move |conn| {
+                assert!(!repo::actions::has_pending_for_message(
+                    conn,
+                    action.message_id.unwrap()
+                )?);
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+    let requests = mock.finish().await;
+    for request in &requests {
+        assert_eq!(request.method, "PATCH");
+        assert_eq!(request.path, "/v1.0/me/messages/mail%2F1");
+        assert!(request.headers.contains("IdType=\"ImmutableId\""));
+    }
+    assert_eq!(
+        requests[0].body,
+        json!({"isRead": true, "isReadReceiptRequested": false})
+    );
+    assert_eq!(requests[1].body, json!({"isRead": false}));
+}
+
+#[tokio::test]
+async fn queued_read_cannot_target_a_message_from_another_mailbox() {
+    let directory = tempfile::tempdir().unwrap();
+    let ctx = sync_context(&directory);
+    let config = ctx
+        .db
+        .write(|conn| {
+            crate::db::testutil::seed_account(conn);
+            let (_, id) =
+                crate::db::testutil::seed_message(conn, "sender@example.test", "News", false);
+            conn.execute("UPDATE messages SET graph_id='unrelated' WHERE id=?1", [id])?;
+            let config = crate::db::testutil::outlook_graph_account(conn);
+            repo::actions::enqueue(
+                conn,
+                config.id,
+                "mark_unread",
+                Some(id),
+                None,
+                &json!({}),
+                None,
+            )?;
+            Ok(config)
+        })
+        .await
+        .unwrap();
+    // There are no credentials. A request for the other mailbox would fail.
+    let api = GraphMail {
+        ctx: &ctx,
+        account: &config,
+    };
+    assert!(!run_actions(&api, &mut None).await.unwrap());
+}
+
+#[tokio::test]
+async fn a_deferred_read_cannot_undo_a_later_unread_and_rejections_finish() {
+    let directory = tempfile::tempdir().unwrap();
+    let ctx = sync_context(&directory);
+    let mut mock = MockGraph::start(vec![
+        Reply {
+            status: 500,
+            body: json!({}),
+        },
+        Reply::json(json!({})),
+        Reply {
+            status: 400,
+            body: json!({}),
+        },
+    ])
+    .await;
+    let config = signed_in(&ctx, &mock).await;
+    let api = GraphMail {
+        ctx: &ctx,
+        account: &config,
+    };
+    let old = queue_read_change(&api, true).await;
+    let mut inflight = None;
+    assert!(matches!(
+        run_actions(&api, &mut inflight).await,
+        Err(CoreError::Network(_))
+    ));
+    assert!(inflight.is_none());
+    let delayed = action_state(&ctx, old).await;
+    assert_eq!(delayed.state, "pending");
+    assert!(delayed.not_before.unwrap() > now_ms());
+    let latest = queue_read_change(&api, false).await;
+    run_actions(&api, &mut inflight).await.unwrap();
+    assert_eq!(action_state(&ctx, latest).await.state, "done");
+    ctx.db
+        .write(move |conn| repo::actions::defer_offline(conn, old, 0, "retry"))
+        .await
+        .unwrap();
+    run_actions(&api, &mut inflight).await.unwrap();
+    assert_eq!(action_state(&ctx, old).await.state, "done");
+    let refused = queue_read_change(&api, true).await;
+    run_actions(&api, &mut inflight).await.unwrap();
+    assert_eq!(action_state(&ctx, refused).await.state, "failed");
+    assert!(inflight.is_none());
+    let requests = mock.finish().await;
+    assert_eq!(requests[1].body, json!({"isRead": false}));
 }
 
 #[tokio::test]

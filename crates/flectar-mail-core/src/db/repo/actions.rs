@@ -216,9 +216,8 @@ pub fn due_sends(
     Ok(rows)
 }
 
-/// Due draft saves and deletions for one account, oldest first, for an
-/// account whose worker carries out only these and its sends.
-pub fn due_draft_changes(
+/// Only changes implemented by the Outlook Graph worker. Sends run separately.
+pub fn due_outlook_changes(
     conn: &Connection,
     account_id: i64,
     now: i64,
@@ -228,7 +227,8 @@ pub fn due_draft_changes(
         "SELECT id, account_id, kind, message_id, thread_id, payload, state,
                 attempts, not_before, created_at
          FROM pending_actions
-         WHERE account_id = ?1 AND state = 'pending' AND kind IN ('save_draft', 'delete_draft')
+         WHERE account_id = ?1 AND state = 'pending'
+           AND kind IN ('save_draft', 'delete_draft', 'mark_read', 'mark_unread')
            AND (not_before IS NULL OR not_before <= ?2)
          ORDER BY created_at ASC, id ASC LIMIT ?3",
     )?;

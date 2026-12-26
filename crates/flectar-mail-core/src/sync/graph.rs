@@ -19,7 +19,7 @@ use crate::{
     models::{
         AccountConfig, AccountSettings, Address, Importance, ServerSearchCursor, now_ms, roles,
     },
-    net::proxy::{Owner, SharedClient},
+    net::proxy::Owner,
     oauth::providers::MS_GRAPH_DEFAULT_SCOPE,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -112,19 +112,16 @@ impl GraphMail<'_> {
         body: Option<(&str, String)>,
     ) -> Result<Response> {
         self.check_pause()?;
-        static HTTP: SharedClient = SharedClient::new(|builder| {
-            builder
-                .user_agent("flectar-mail-graph/0.1")
-                .timeout(HTTP_TIMEOUT)
-                .redirect(reqwest::redirect::Policy::none())
-        });
-        let client = HTTP
-            .get(Owner::Account(self.account.id))
-            .map_err(crate::graph::send_error)?;
-        let mut request = client.request(method, target).bearer_auth(token).header(
-            "Prefer",
-            format!("IdType=\"ImmutableId\", odata.maxpagesize={PAGE_SIZE}"),
-        );
+        let (target, client) =
+            crate::graph::transport(Owner::Account(self.account.id), target, token)?;
+        let mut request = client
+            .request(method, target)
+            .timeout(HTTP_TIMEOUT)
+            .bearer_auth(token)
+            .header(
+                "Prefer",
+                format!("IdType=\"ImmutableId\", odata.maxpagesize={PAGE_SIZE}"),
+            );
         if let Some((mime, body)) = body {
             request = request
                 .header(reqwest::header::CONTENT_TYPE, mime)
@@ -1321,24 +1318,74 @@ async fn save_draft(api: &GraphMail<'_>, action: &repo::actions::PendingAction) 
     Ok(())
 }
 
-async fn draft_change(api: &GraphMail<'_>, action: &repo::actions::PendingAction) -> Result<()> {
+async fn change_read_state(
+    api: &GraphMail<'_>,
+    action: &repo::actions::PendingAction,
+) -> Result<()> {
+    let account = api.account.id;
+    let id = action.message_id;
+    let read = action.kind == "mark_read";
+    // A later swipe can overtake a change delayed by a network failure.
+    // Only send the optimistic value still present in this account.
+    let remote: Option<String> = api
+        .ctx
+        .db
+        .read(move |conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT graph_id FROM messages
+                     WHERE account_id = ?1 AND id = ?2 AND is_read = ?3 AND graph_id IS NOT NULL",
+                    params![account, id, read],
+                    |row| row.get(0),
+                )
+                .optional()?)
+        })
+        .await?;
+    let Some(remote) = remote else {
+        return Ok(());
+    };
+    if matches!(remote.as_str(), "" | "." | "..") {
+        return Err(CoreError::Other("Invalid Outlook message ID".into()));
+    }
+    let target = url(&["me", "messages", &remote])?;
+    // Like Graph mail, leave delivery of read receipts to the user's choice.
+    let body = if read {
+        json!({"isRead": true, "isReadReceiptRequested": false})
+    } else {
+        json!({"isRead": false})
+    };
+    let token = api.token().await?;
+    let response = api
+        .request(
+            Method::PATCH,
+            target,
+            &token,
+            Some(("application/json", body.to_string())),
+        )
+        .await?;
+    checked(response).await?;
+    Ok(())
+}
+
+async fn mail_change(api: &GraphMail<'_>, action: &repo::actions::PendingAction) -> Result<()> {
     match action.kind.as_str() {
+        "mark_read" | "mark_unread" => change_read_state(api, action).await,
         "save_draft" => save_draft(api, action).await,
         "delete_draft" => match action.payload["graphId"].as_str() {
             Some(id) => delete_remote_draft(api, id).await,
             None => Ok(()),
         },
-        _ => Ok(()),
+        _ => Err(unsupported(&action.kind)),
     }
 }
 
-/// Carries out the account's due draft saves and deletions.
-async fn run_draft_changes(api: &GraphMail<'_>, inflight: &mut Option<i64>) -> Result<bool> {
+/// Carries out the account's due draft and read-state changes.
+async fn run_mail_changes(api: &GraphMail<'_>, inflight: &mut Option<i64>) -> Result<bool> {
     let ctx = api.ctx;
     let account = api.account.id;
     let actions = ctx
         .db
-        .read(move |conn| repo::actions::due_draft_changes(conn, account, now_ms(), 20))
+        .read(move |conn| repo::actions::due_outlook_changes(conn, account, now_ms(), 20))
         .await?;
     for action in actions {
         let id = action.id;
@@ -1351,7 +1398,7 @@ async fn run_draft_changes(api: &GraphMail<'_>, inflight: &mut Option<i64>) -> R
             *inflight = None;
             continue;
         }
-        match draft_change(api, &action).await {
+        match mail_change(api, &action).await {
             Ok(()) => {
                 ctx.db
                     .write(move |conn| repo::actions::set_state(conn, id, "done", None))
@@ -1383,7 +1430,7 @@ async fn run_draft_changes(api: &GraphMail<'_>, inflight: &mut Option<i64>) -> R
                 return Err(error);
             }
             Err(error) => {
-                tracing::warn!(account, action_id = id, kind = %action.kind, %error, "Outlook: a draft change failed");
+                tracing::warn!(account, action_id = id, kind = %action.kind, %error, "Outlook: a mail change failed");
                 let message = error.to_string();
                 ctx.db
                     .write(move |conn| {
@@ -1401,15 +1448,15 @@ async fn run_draft_changes(api: &GraphMail<'_>, inflight: &mut Option<i64>) -> R
     }
     ctx.db
         .read(move |conn| {
-            Ok(!repo::actions::due_draft_changes(conn, account, now_ms(), 1)?.is_empty())
+            Ok(!repo::actions::due_outlook_changes(conn, account, now_ms(), 1)?.is_empty())
         })
         .await
 }
 
 async fn run_actions(api: &GraphMail<'_>, inflight: &mut Option<i64>) -> Result<bool> {
     let more_sends = run_send_actions(api, inflight).await?;
-    let more_drafts = run_draft_changes(api, inflight).await?;
-    Ok(more_sends || more_drafts)
+    let more_changes = run_mail_changes(api, inflight).await?;
+    Ok(more_sends || more_changes)
 }
 
 async fn run_send_actions(api: &GraphMail<'_>, inflight: &mut Option<i64>) -> Result<bool> {
