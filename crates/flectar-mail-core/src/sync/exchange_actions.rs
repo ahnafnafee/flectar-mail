@@ -19,7 +19,7 @@ use crate::sync::engine::SyncCtx;
 /// What Exchange answers for an item it doesn't have under the id given.
 pub(crate) const ITEM_NOT_FOUND: &str = "ErrorItemNotFound";
 /// What it answers for a folder it doesn't have.
-const FOLDER_NOT_FOUND: &str = "ErrorFolderNotFound";
+pub(crate) const FOLDER_NOT_FOUND: &str = "ErrorFolderNotFound";
 /// What it answers when a read receipt that was to be taken back was never
 /// asked for, or already went.
 const RECEIPT_NOT_PENDING: &str = "ErrorReadReceiptNotPending";
@@ -42,7 +42,7 @@ pub(crate) async fn execute(
         "mark_folder_read" => mark_folder_read(ctx, config, client, action).await,
         "read_receipt" => read_receipt(ctx, config, client, action).await,
         other => {
-            tracing::warn!("Exchange: unknown action kind {other}");
+            tracing::warn!(kind = other, "Exchange: unknown action kind");
             Ok(())
         }
     }
@@ -364,7 +364,16 @@ async fn create_folder_in(
     parent: Option<&str>,
     name: &str,
 ) -> Result<TreeFolder> {
-    let client = match Mailbox::open(ctx, config).await? {
+    make_folder(&Mailbox::open(ctx, config).await?, parent, name).await
+}
+
+/// [`create_folder`] over a connection that is open already.
+pub(crate) async fn make_folder(
+    client: &Mailbox,
+    parent: Option<&str>,
+    name: &str,
+) -> Result<TreeFolder> {
+    let client = match client {
         Mailbox::Graph(graph) => return graph.create_folder(parent, name).await,
         Mailbox::Ews(client) => client,
     };

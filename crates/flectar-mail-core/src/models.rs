@@ -671,6 +671,17 @@ pub struct AccountSettings {
     /// message as text to answer between its lines (#544).
     #[serde(default)]
     pub reply_below_quote: bool,
+    /// Archived mail goes to folders by its date, inside the Archive.
+    #[serde(default)]
+    pub archive_by: crate::archive_by_date::ArchiveBy,
+    /// Archived mail went to folders by its date at some time, so the Archive
+    /// lists what is in those too.
+    #[serde(default)]
+    pub archived_by_date: bool,
+    /// Why the server refused this device one of those folders, until it
+    /// makes one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_refused: Option<String>,
     /// A signature goes into a message under the standard `-- ` line, which
     /// lets mail apps tell it from the message and leave it out of quotes.
     #[serde(default = "signature_separator_default")]
@@ -802,6 +813,9 @@ impl AccountSettings {
             message_format: MessageFormat::Formatted,
             plain_text_replies: plain_text_replies_default(),
             reply_below_quote: false,
+            archive_by: Default::default(),
+            archived_by_date: false,
+            archive_refused: None,
             signature_separator: signature_separator_default(),
             request_read_receipts: false,
             subscribed_folders_only: false,
@@ -1439,6 +1453,14 @@ impl AccountConfig {
         }
     }
 
+    /// Whether an invitation in the account's mail can be answered without
+    /// its calendar server: by mail, or in the user's own calendar alone when
+    /// the account only receives mail (#252). An answer in the name of
+    /// someone whose mailbox the user can't send from would reach no one.
+    pub fn answers_alone(&self) -> bool {
+        self.sends_mail() || !self.jmap_shared_mailbox()
+    }
+
     /// Whose proxy settings the account's connections follow: its own once
     /// it's saved, the app's while it's being set up.
     pub fn proxy_owner(&self) -> crate::net::proxy::Owner {
@@ -1503,6 +1525,7 @@ impl From<&AccountConfig> for PortableAccountConfig {
             settings: {
                 let mut settings = config.settings.clone();
                 settings.company_directory = false;
+                settings.archive_refused = None;
                 // A proxy belongs to the network a device is on, so an
                 // account moving to another device leaves its own behind.
                 settings.connection.proxy = crate::net::proxy::AccountProxy::App;
@@ -1739,6 +1762,69 @@ pub enum ContactSync {
     Failed(String),
 }
 
+/// The parts of a contact's name, each as one text. Address books keep them
+/// apart from the full name, `ContactRecord::name`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ContactName {
+    pub prefix: String,
+    pub given: String,
+    pub middle: String,
+    pub surname: String,
+    /// Only of a card that keeps it apart from the surname (RFC 9554
+    /// section 2.2).
+    pub second_surname: String,
+    pub suffix: String,
+}
+
+impl ContactName {
+    /// `changes` between names that differ in every part.
+    pub const ALL_CHANGES: u8 = 0b1_1111;
+
+    pub fn is_empty(&self) -> bool {
+        self.parts().iter().all(|part| part.trim().is_empty())
+    }
+
+    /// The parts that differ, one bit for each that Outlook keeps: prefix,
+    /// given, middle, surnames and suffix.
+    pub fn changes(&self, other: &Self) -> u8 {
+        [
+            self.prefix != other.prefix,
+            self.given != other.given,
+            self.middle != other.middle,
+            self.surname != other.surname || self.second_surname != other.second_surname,
+            self.suffix != other.suffix,
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(bit, changed)| u8::from(changed) << bit)
+        .sum()
+    }
+
+    pub fn trimmed(&self) -> Self {
+        let [prefix, given, middle, surname, second_surname, suffix] =
+            self.parts().map(|part| part.trim().to_owned());
+        Self {
+            prefix,
+            given,
+            middle,
+            surname,
+            second_surname,
+            suffix,
+        }
+    }
+
+    fn parts(&self) -> [&String; 6] {
+        [
+            &self.prefix,
+            &self.given,
+            &self.middle,
+            &self.surname,
+            &self.second_surname,
+            &self.suffix,
+        ]
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ContactDetails {
     /// Changes whenever the stored contact changes. Saving or resolving a
@@ -1746,6 +1832,10 @@ pub struct ContactDetails {
     pub revision: i64,
     pub emails: Vec<ContactValue>,
     pub phones: Vec<ContactValue>,
+    /// None when they weren't read, as in lists. Saving then keeps the ones
+    /// the contact has.
+    #[serde(default)]
+    pub name_parts: Option<ContactName>,
     /// Address book name and account, or None for a contact stored only on
     /// this device.
     pub source: Option<String>,
@@ -1801,6 +1891,29 @@ impl ContactRecord {
         };
         self.email = primary(&self.details.emails).to_lowercase();
         self.phone = primary(&self.details.phones);
+    }
+
+    /// Whether an address or a number stands in for the name.
+    pub fn has_stand_in_name(&self) -> bool {
+        let details = &self.details;
+        details
+            .name_parts
+            .as_ref()
+            .is_none_or(ContactName::is_empty)
+            && details
+                .emails
+                .iter()
+                .chain(&details.phones)
+                .map(|value| &value.value)
+                .chain([&self.email, &self.phone])
+                .any(|value| *value == self.name)
+    }
+
+    /// Leave the name empty when an address or a number stands in for one.
+    pub fn clear_stand_in_name(&mut self) {
+        if self.has_stand_in_name() {
+            self.name.clear();
+        }
     }
 }
 
@@ -1924,7 +2037,8 @@ pub struct JmapAddressBook {
     pub may_write: bool,
     /// The user may delete it.
     pub may_delete: bool,
-    /// Others have access to it (RFC 9670).
+    /// Others have access to it (RFC 9670), such as whoever a shared mailbox
+    /// belongs to.
     pub shared: bool,
 }
 
@@ -1987,7 +2101,8 @@ pub struct JmapCalendar {
     pub may_write: bool,
     /// The user may delete it.
     pub may_delete: bool,
-    /// Others have access to it.
+    /// Others have access to it, such as whoever a shared mailbox belongs
+    /// to.
     pub shared: bool,
 }
 
@@ -2131,6 +2246,8 @@ pub struct ThreadSummary {
     /// How many files the thread holds.
     pub attachment_total: i64,
     pub rights: RowRights,
+    pub in_trash: InTrash,
+    pub archivable: Archivable,
 }
 
 /// What the user may do with the mail of a list row, as the folders it is in
@@ -2151,6 +2268,11 @@ pub struct RowRights {
     /// Edit a draft, which a shared mailbox the user can't send from only
     /// shows.
     pub edit_drafts: bool,
+    /// All of it, but for drafts in Trash, is drafts in Drafts. Nobody sent
+    /// those, so they go neither to Archive nor to Spam, whatever the folders
+    /// allow.
+    #[serde(default)]
+    pub unsent: bool,
 }
 
 impl RowRights {
@@ -2162,13 +2284,72 @@ impl RowRights {
         mark_read: true,
         set_keywords: true,
         edit_drafts: true,
+        unsent: false,
     };
+
+    /// Those of drafts in Drafts. A folder is a label in Gmail, and a draft
+    /// there has no other than Drafts (Gmail API, "Create and send drafts").
+    pub fn for_drafts(self, uses_labels: bool) -> Self {
+        Self {
+            archive: false,
+            spam: false,
+            remove: self.remove && !uses_labels,
+            unsent: true,
+            ..self
+        }
+    }
 }
 
 impl Default for RowRights {
     fn default() -> Self {
         Self::ALL
     }
+}
+
+/// How much of a list row's mail is in Trash. A conversation can have some of
+/// its messages there and the others elsewhere, and so can a JMAP message,
+/// which can be in several folders.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum InTrash {
+    #[default]
+    None,
+    Part,
+    /// Moving it to Trash would change nothing.
+    All,
+}
+
+/// What a list row has to archive. Mail in Trash, Spam, Sent or Archive is
+/// nothing of that, nor is a Gmail message without the Inbox label, which is
+/// archived already.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Archivable {
+    #[default]
+    None,
+    /// Mail in folders of the user's own, which are below none for Trash, Spam,
+    /// Sent or Archive, or, for a row that is one message, a draft.
+    Elsewhere,
+    /// Mail in the Inbox.
+    Inbox,
+    /// It is kept on this device, where no archive is.
+    Never,
+}
+
+/// The mail Archive takes from a conversation: that of the list it was chosen
+/// in. The rest of the conversation stays where it is. A message chosen on
+/// its own goes from the Inbox with any of these, and from Drafts unless it is
+/// a draft.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ArchiveFrom {
+    #[default]
+    Inbox,
+    /// A folder of the user's own.
+    Folder(i64),
+    /// From a list of no folder, such as a search: its mail in the Inbox or,
+    /// without any there, in folders of the user's own.
+    Wherever,
 }
 
 /// Whether mail lists show conversations or each message on its own, like
@@ -2191,12 +2372,14 @@ pub struct MessageSummary {
     pub account_id: i64,
     /// `None` for local mail, which has no address.
     pub account_email: Option<String>,
-    /// Verified addresses owned by this account, including send-as aliases.
-    pub account_addresses: Vec<String>,
     pub subject: String,
     pub snippet: String,
     pub from: Address,
     pub to: Vec<Address>,
+    /// Whom a message the account sent went to, or a draft is for: its To,
+    /// else its Cc, else its Bcc, without the account's own addresses. Empty
+    /// for mail from someone else and for mail to oneself.
+    pub sent_to: Vec<Address>,
     pub date: i64,
     pub is_read: bool,
     pub is_starred: bool,
@@ -2219,6 +2402,8 @@ pub struct MessageSummary {
     pub first_attachment: Option<AttachmentMeta>,
     pub attachment_total: i64,
     pub rights: RowRights,
+    pub in_trash: InTrash,
+    pub archivable: Archivable,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2341,6 +2526,8 @@ pub struct MessageDetail {
     /// Raw List-Unsubscribe-Post header; "List-Unsubscribe=One-Click" marks the
     /// HTTPS URI in `list_unsubscribe` as an RFC 8058 one-click endpoint.
     pub list_unsubscribe_post: Option<String>,
+    /// The address that takes mail for the mailing list the message came from.
+    pub list_post: Option<String>,
     /// Transmitting party (Sender:, Return-Path or DKIM d=) when its domain
     /// doesn't align with `from` - mailing lists, ESPs, spoofed From:.
     /// Email address or bare domain; the UI shows it as "via <domain>".
@@ -2359,6 +2546,8 @@ pub struct MessageDetail {
     pub send_error: Option<String>,
     /// It is in its account's spam folder, as a folder or a label.
     pub in_spam: bool,
+    /// It is in its account's drafts folder.
+    pub in_drafts: bool,
     /// Its account is a shared mailbox, whose mail blocking a sender leaves
     /// alone, as others use it too.
     pub in_shared_mailbox: bool,
@@ -2374,6 +2563,21 @@ pub struct MessageDetail {
     /// forward sent as an attachment or the messages of a digest (#455,
     /// #257). Their senders wrote those, not its own.
     pub shows_messages_inside: bool,
+    /// What can be done about the encoding of its text (#883).
+    pub text_repair: TextRepair,
+}
+
+/// What a message's menu offers for the encoding of its text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TextRepair {
+    /// Nothing: its text can't be read another way.
+    #[default]
+    None,
+    /// To repair it.
+    Offered,
+    /// To take the repair back.
+    Repaired,
 }
 
 /// A read receipt a received message asks for (RFC 8098), which this client
@@ -3116,12 +3320,12 @@ impl ActionKind {
             }
             ActionKind::Copy => "the folder does not allow adding mail to it",
             ActionKind::DeletePermanently => "the folder does not allow deleting its mail",
-            ActionKind::Archive
-            | ActionKind::Unarchive
-            | ActionKind::Trash
-            | ActionKind::Spam
-            | ActionKind::NotSpam
-            | ActionKind::Move => "the folders do not allow this move",
+            ActionKind::Archive | ActionKind::Spam | ActionKind::Move => {
+                "the folders do not allow this move, or it is a draft that stays in Drafts"
+            }
+            ActionKind::Unarchive | ActionKind::Trash | ActionKind::NotSpam => {
+                "the folders do not allow this move"
+            }
             ActionKind::Snooze | ActionKind::Unsnooze | ActionKind::Send => {
                 "the folder does not allow this"
             }
@@ -3159,7 +3363,13 @@ pub struct ActionParams {
     /// The folder whose list a move was made from, which a JMAP message in
     /// several leaves. Without one, it leaves the folder it is at home in.
     pub source_folder_id: Option<i64>,
+    /// What an archive takes of each conversation.
+    #[serde(default)]
+    pub archive_from: ArchiveFrom,
     pub label_id: Option<i64>,
+    /// The app does it by itself, as it marks a message read that was opened.
+    #[serde(default)]
+    pub automatic: bool,
 }
 
 /// A message to forward as an attachment, as the composer names it before its original is
@@ -3172,13 +3382,15 @@ pub struct ForwardedMessage {
     pub subject: String,
 }
 
-/// What an action applies to: whole conversations, or single messages, as a
-/// mail list without conversations shows them.
+/// What an action applies to: whole conversations, single messages, as a
+/// mail list without conversations shows them, or what Drafts has of
+/// conversations, given by their ids.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ActionTarget {
     Threads(Vec<i64>),
     Messages(Vec<i64>),
+    Drafts(Vec<i64>),
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -3210,8 +3422,10 @@ pub struct DraftAttachmentIn {
     pub mime_type: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+/// What an open message keeps is read by later versions too, so a field added
+/// here has its default where it was written without one.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct SaveDraftArgs {
     pub draft_id: Option<i64>,
     pub account_id: i64,
@@ -3243,6 +3457,42 @@ pub struct SaveDraftArgs {
     /// How important the message says it is.
     #[serde(default)]
     pub importance: Importance,
+}
+
+/// What was typed as a recipient of a draft and is no address yet, such as a
+/// name, in the order it was typed. A message goes out once there is none.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UnfinishedRecipients {
+    pub to: Vec<String>,
+    pub cc: Vec<String>,
+    pub bcc: Vec<String>,
+}
+
+impl UnfinishedRecipients {
+    pub fn is_empty(&self) -> bool {
+        self.to.is_empty() && self.cc.is_empty() && self.bcc.is_empty()
+    }
+}
+
+/// A file of the message a draft forwards that isn't here yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MissingFile {
+    /// The forwarded message, and its Message-ID as saves record it.
+    pub message_id: i64,
+    pub header_id: Option<String>,
+    /// The message's file, or with `None` the message itself, forwarded as
+    /// an attachment.
+    pub attachment_id: Option<i64>,
+    pub filename: Option<String>,
+    pub size: Option<i64>,
+}
+
+impl MissingFile {
+    pub fn name(&self) -> String {
+        self.filename.clone().unwrap_or_else(|| "attachment".into())
+    }
 }
 
 /// How important a message's sender marked it, from its Importance or
@@ -3301,6 +3551,15 @@ pub struct ScheduledSend {
     /// it, so it isn't sent again by itself.
     pub state: String,
     pub error: Option<String>,
+}
+
+/// A send that may have gone out, as the mail server never confirmed it. Its
+/// message is still in Drafts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UncertainSend {
+    pub action_id: i64,
+    pub draft_id: i64,
+    pub subject: String,
 }
 
 /// What stopping a draft's scheduled send did.
@@ -3638,7 +3897,8 @@ pub struct MailboxBadgeCounts {
     pub non_empty: NonEmptyMailboxes,
 }
 
-/// Items listed in these mailboxes but unread only in Spam or Trash.
+/// Items listed in these mailboxes but unread only in Spam or Trash, and all
+/// of those listed in the folders inside Spam and Trash.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SpamTrashOverlap {
     pub inbox: i64,
@@ -4864,8 +5124,8 @@ pub struct AiAnswer {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct TranslationSettings {
-    /// "deepl", "libretranslate" or "model", the AI server in `Settings::ai`,
-    /// or "" while none is set up.
+    /// "deepl", "microsoft", "libretranslate" or "model", the AI server in
+    /// `Settings::ai`, or "" while none is set up.
     pub service: String,
     /// The language messages are translated into, as a language tag such as
     /// "de" or "pt-BR". "" follows the app's language.
@@ -4879,6 +5139,9 @@ pub struct TranslationSettings {
     pub never: Vec<String>,
     /// The LibreTranslate server's address.
     pub libretranslate_url: String,
+    /// The Azure resource region for Microsoft Translator, or "" for a global
+    /// resource.
+    pub microsoft_region: String,
     /// The language a message being written was last translated into.
     pub compose_target: String,
 }
@@ -4892,6 +5155,7 @@ impl Default for TranslationSettings {
             always: Vec::new(),
             never: Vec::new(),
             libretranslate_url: String::new(),
+            microsoft_region: String::new(),
             compose_target: String::new(),
         }
     }
@@ -5253,6 +5517,20 @@ pub struct CalendarEvent {
     /// to answer. Set by [`crate::Core::list_events`].
     #[serde(default)]
     pub invited: bool,
+    /// An invitation the user may answer: in a shared mailbox, for its owner,
+    /// one that its server lets them answer and tells the organizer of, or
+    /// that they can answer by mail. Set by [`crate::Core::list_events`].
+    #[serde(default)]
+    pub answerable: bool,
+    /// An event that someone else cancelled, which the user may take out of
+    /// its calendar. Set by [`crate::Core::list_events`].
+    #[serde(default)]
+    pub removable: bool,
+    /// Someone else's private event, of which their server shows its time
+    /// alone (draft-ietf-calext-jscalendarbis, `privacy`). Set by
+    /// [`crate::Core::list_events`].
+    #[serde(default)]
+    pub private: bool,
     /// For one occurrence of a repeating event, as the calendar lists it: the
     /// start the series gives it, which names it (its RECURRENCE-ID).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5317,9 +5595,16 @@ pub struct Calendar {
     pub color: Option<String>,
     pub read_only: bool,
     /// Another's calendar, shared with the user, as its CalDAV server says
-    /// (see [`crate::caldav::discovery::Rights`]). The user's meetings there
-    /// are their guests' copies.
+    /// (see [`crate::caldav::discovery::Rights`]), or one of a shared
+    /// mailbox on a JMAP server. The user's own meetings there are their
+    /// guests' copies.
     pub shared_in: bool,
+    /// The user may write only events without guests there: in a shared
+    /// mailbox's calendar on a JMAP server that lets them write their own
+    /// events alone (`mayWriteOwn` without `mayWriteAll`,
+    /// draft-ietf-jmap-calendars section 4), as every meeting in it is its
+    /// owner's.
+    pub plain_events_only: bool,
     pub enabled: bool,
     pub is_default: bool,
     pub last_synced_at: Option<i64>,
@@ -5478,6 +5763,15 @@ pub struct InvitationCard {
     pub invited_as: Option<String>,
     /// The user organizes the event.
     pub organized: bool,
+    /// Whose invitation it is, in a shared mailbox: its owner's, by the name
+    /// the guest list has for them, or else by the mailbox's address. They
+    /// are then who is invited, organizes the event or answered it here.
+    pub owner: Option<Address>,
+    /// The user may answer it (see [`CalendarEvent::answerable`]).
+    pub answerable: bool,
+    /// The user may take the event out of the calendar that has it, once it
+    /// is cancelled.
+    pub removable: bool,
     /// The calendar has a newer version of the event than this message.
     pub out_of_date: bool,
     /// The message would change or cancel an event the calendar has, From
@@ -5492,7 +5786,9 @@ pub struct InvitationCard {
     /// The message is in Spam or Trash, or from a blocked sender. Its card
     /// shows, but nothing is answered from it until it is moved out.
     pub kept_out: bool,
-    /// The titles of the user's other events at the same time.
+    /// The titles of the other events at the same time of whoever is
+    /// invited: the user, or the owner of a shared mailbox on a JMAP server.
+    /// Empty for one that its owner keeps private.
     pub conflicts: Vec<String>,
     /// How many other events the message's calendar holds, such as the other
     /// tickets of an order. Adding the event adds them too.
@@ -5583,6 +5879,16 @@ pub mod roles {
     pub const SNOOZED: &str = "snoozed";
     /// Where a JMAP server keeps a message it holds to send later.
     pub const SCHEDULED: &str = "scheduled";
+
+    /// The names of the folder that is the archive of an account whose server
+    /// marks none, the one to make first.
+    pub const ARCHIVE_NAMES: [&str; 2] = ["Archive", "Archives"];
+
+    pub fn names_archive(name: &str) -> bool {
+        ARCHIVE_NAMES
+            .iter()
+            .any(|archive| name.eq_ignore_ascii_case(archive))
+    }
 }
 
 pub fn now_ms() -> i64 {
