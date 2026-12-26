@@ -52,6 +52,11 @@ impl Outage {
         Self { port, connections }
     }
 
+    /// How many connections it closed so far.
+    pub(crate) fn connections(&self) -> usize {
+        self.connections.load(Ordering::SeqCst)
+    }
+
     /// Waits for a connection after the first `seen`, which can take long on a
     /// busy machine. The clock stands still meanwhile.
     async fn next_try(&self, seen: usize, missing: &str) {
