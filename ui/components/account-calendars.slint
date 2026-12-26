@@ -1,9 +1,10 @@
+import { AppIcon } from "../app-icon.slint";
 import { AccountRow, CalendarConnectionRow } from "../models.slint";
 import { Button } from "button.slint";
 import { IconButton, Switch } from "controls.slint";
 import { CopyableDiagnostic } from "copyable-diagnostic.slint";
 import { TypeScale } from "../typography.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, SettingsMetrics } from "../design-system.slint";
 import { Icons } from "../look.slint";
 
 // Change or remove one connection. Google and Microsoft calendars sign in
@@ -271,6 +272,7 @@ export component AccountCalendars inherits VerticalLayout {
 
     // A shared mailbox opens for mail only: its Outlook calendar would be
     // the calendar of the account it opens with.
+    private property <bool> compact-android: root.compact && AppIcon.platform == "android";
     private property <bool> can-connect-provider: (root.account.provider == "gmail" || root.account.provider == "microsoft")
         && !root.account.provider-calendar-connected
         && root.account.opened-with == "";
@@ -283,20 +285,20 @@ export component AccountCalendars inherits VerticalLayout {
         spacing: 12px;
         VerticalLayout {
             horizontal-stretch: 1;
-            spacing: 1px;
+            spacing: root.compact-android ? 4px : 1px;
             Text {
                 height: max(20px, self.preferred-height);
                 text: @tr("Calendars");
                 color: root.title-color;
-                font-size: TypeScale.body;
-                font-weight: 600;
+                font-size: root.compact-android ? TypeScale.body-large : TypeScale.body;
+                font-weight: root.compact-android ? SettingsMetrics.row-title-weight : 600;
                 vertical-alignment: center;
             }
             Text {
                 height: max(18px, self.preferred-height);
                 text: @tr("Invitations for events you create here are sent from {}.", root.account.email);
                 color: root.description-color;
-                font-size: TypeScale.caption;
+                font-size: root.compact-android ? TypeScale.secondary : TypeScale.caption;
                 wrap: word-wrap;
             }
         }
@@ -330,7 +332,7 @@ export component AccountCalendars inherits VerticalLayout {
     if root.account.provider-calendar-error != "" && root.can-connect-provider : CopyableDiagnostic {
         text: @tr("Could not connect calendar: {}", root.account.provider-calendar-error);
         text-color: AppTheme.destructive;
-        font-size: TypeScale.caption;
+        font-size: root.compact-android ? TypeScale.secondary : TypeScale.caption;
     }
 
     for connection in root.account.calendar-connections : CalendarConnectionItem {
@@ -349,13 +351,17 @@ export component AccountCalendars inherits VerticalLayout {
     }
 
     if root.compact && root.can-connect-provider : Button {
-        height: LayoutMetrics.touch-target;
+        wrap-label: root.compact-android;
+        label-overflow: root.compact-android ? elide : clip;
+        height: root.compact-android ? max(LayoutMetrics.touch-target, self.label-height + 8px) : LayoutMetrics.touch-target;
         text: root.provider-label;
         enabled: root.provider-actions-enabled;
         clicked => { root.connect-provider(); }
     }
     if root.compact : Button {
-        height: LayoutMetrics.touch-target;
+        wrap-label: root.compact-android;
+        label-overflow: root.compact-android ? elide : clip;
+        height: root.compact-android ? max(LayoutMetrics.touch-target, self.label-height + 8px) : LayoutMetrics.touch-target;
         text: @tr("Add CalDAV calendar");
         clicked => { root.add-caldav(); }
     }

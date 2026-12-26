@@ -3600,6 +3600,8 @@ export component SettingsDialog inherits Rectangle {
                     }
 
                     accounts-scroll := ScrollView {
+                        // Android's faint token is an outline color. Use the secondary role for descriptions.
+                        private property <color> supporting-text: root.compact-android ? root.secondary-text : root.faint-text;
                         visible: root.settings_tab == "Accounts";
                         width: parent.width;
                         height: parent.height;
@@ -3640,7 +3642,7 @@ export component SettingsDialog inherits Rectangle {
                                     width: parent.width - 40px;
                                     height: max(root.compact ? 38px : 20px, self.preferred-height);
                                     text: @tr("Group accounts as Personal or Work and identify them by color in the mail list.");
-                                    color: root.faint-text;
+                                    color: accounts-scroll.supporting-text;
                                     font-size: TypeScale.caption;
                                     wrap: word-wrap;
                                     vertical-alignment: center;
@@ -3734,7 +3736,7 @@ export component SettingsDialog inherits Rectangle {
                                     text: profile.account_count == 0 ? @tr("No accounts")
                                         : profile.account_count == 1 ? @tr("1 account")
                                         : @tr("{} accounts", profile.account_count);
-                                    color: root.faint-text;
+                                    color: accounts-scroll.supporting-text;
                                     font-size: TypeScale.caption;
                                     vertical-alignment: center;
                                 }
@@ -3920,12 +3922,12 @@ export component SettingsDialog inherits Rectangle {
                                 // How far a row's texts sit below its top, and how far its
                                 // texts or control end above (or past) its bottom: select
                                 // and switch rows pad themselves.
-                                private property <length> select-top: root.compact ? 8px : 16px;
-                                private property <length> select-end: root.compact ? 8px : 5px;
-                                private property <length> switch-end: root.compact ? 9px : -4px;
+                                private property <length> select-top: root.compact-android ? 12px : root.compact ? 8px : 16px;
+                                private property <length> select-end: root.compact-android ? 12px : root.compact ? 8px : 5px;
+                                private property <length> switch-end: root.compact-android ? 12px : root.compact ? 9px : -4px;
                                 // Controls sit on their title's line, as select rows put
                                 // their selects.
-                                private property <length> switch-shift: 6px;
+                                private property <length> switch-shift: root.compact-android ? 0px : 6px;
                                 private property <length> plain-control-y: -2px;
                                 // Rows with their own texts and buttons: where their texts
                                 // start and end, as the eye finds them next to select and
@@ -4044,10 +4046,10 @@ export component SettingsDialog inherits Rectangle {
                                             spacing: 2px;
                                             account-name := Text { height: max(19px, self.preferred-height); text: account.name; color: root.heading; font-size: TypeScale.body-large; font-weight: SettingsMetrics.heading-weight; overflow: elide; }
                                             account-email := Text { height: max(16px, self.preferred-height); text: account.email; color: root.secondary-text; font-size: TypeScale.caption; overflow: elide; }
-                                            account-state := Text { height: max(16px, self.preferred-height); text: account.status == "offline" ? @tr("Couldn't check mail · Retrying automatically") : account.status == "throttled" ? (account.resume_at == "" ? AccountStatusText.problem(AccountProblem.waiting) : @tr("two parts of a status line" => "{0} · {1}", AccountStatusText.problem(AccountProblem.waiting), AccountStatusText.checks-again(account.resume_day, account.resume_at))) : account.status == "needs_reauth" ? @tr("Sign-in required") : account.status == "syncing" ? @tr("Checking for new mail…") : account.status == "idle" ? (account.opened_with != "" ? @tr("Connected · Shared mailbox") : account.mail_protocol == "gmail" ? @tr("Connected · Gmail") : account.mail_protocol == "jmap" ? @tr("Connected · JMAP") : account.mail_protocol == "graph" ? @tr("Connected · Microsoft Graph") : account.mail_protocol == "exchange" ? @tr("Connected · Exchange") : account.mail_protocol == "pop3" ? (account.receive_only ? (drop-target.unencrypted ? @tr("Connected without encryption · POP3") : @tr("Connected · POP3")) : drop-target.unencrypted ? @tr("Connected without encryption · POP3 + SMTP") : @tr("Connected · POP3 + SMTP")) : account.receive_only ? (drop-target.unencrypted ? @tr("Connected without encryption · IMAP") : @tr("Connected · IMAP")) : drop-target.unencrypted ? @tr("Connected without encryption · IMAP + SMTP") : @tr("Connected · IMAP + SMTP")) : @tr("Account status: {}", account.status); color: account.status == "needs_reauth" ? #c0392b : account.status == "idle" && drop-target.unencrypted ? AppTheme.destructive : root.faint-text; font-size: TypeScale.caption; overflow: elide; }
+                                            account-state := Text { height: max(16px, self.preferred-height); text: account.status == "offline" ? @tr("Couldn't check mail · Retrying automatically") : account.status == "throttled" ? (account.resume_at == "" ? AccountStatusText.problem(AccountProblem.waiting) : @tr("two parts of a status line" => "{0} · {1}", AccountStatusText.problem(AccountProblem.waiting), AccountStatusText.checks-again(account.resume_day, account.resume_at))) : account.status == "needs_reauth" ? @tr("Sign-in required") : account.status == "syncing" ? @tr("Checking for new mail…") : account.status == "idle" ? (account.opened_with != "" ? @tr("Connected · Shared mailbox") : account.mail_protocol == "gmail" ? @tr("Connected · Gmail") : account.mail_protocol == "jmap" ? @tr("Connected · JMAP") : account.mail_protocol == "graph" ? @tr("Connected · Microsoft Graph") : account.mail_protocol == "exchange" ? @tr("Connected · Exchange") : account.mail_protocol == "pop3" ? (account.receive_only ? (drop-target.unencrypted ? @tr("Connected without encryption · POP3") : @tr("Connected · POP3")) : drop-target.unencrypted ? @tr("Connected without encryption · POP3 + SMTP") : @tr("Connected · POP3 + SMTP")) : account.receive_only ? (drop-target.unencrypted ? @tr("Connected without encryption · IMAP") : @tr("Connected · IMAP")) : drop-target.unencrypted ? @tr("Connected without encryption · IMAP + SMTP") : @tr("Connected · IMAP + SMTP")) : @tr("Account status: {}", account.status); color: account.status == "needs_reauth" ? (root.compact-android ? AppTheme.destructive : #c0392b) : account.status == "idle" && drop-target.unencrypted ? AppTheme.destructive : accounts-scroll.supporting-text; font-size: TypeScale.caption; overflow: elide; }
                                             // A shared mailbox names the account whose sign-in opens it.
-                                            if account.opened_with != "" : Text { height: max(16px, self.preferred-height); text: @tr("Opened with {}", account.opened_with); color: root.faint-text; font-size: TypeScale.caption; overflow: elide; }
-                                            if account.checked_at != "" : Text { height: max(16px, self.preferred-height); text: AccountStatusText.last-checked(account.checked_day, account.checked_at); color: root.faint-text; font-size: TypeScale.caption; overflow: elide; }
+                                            if account.opened_with != "" : Text { height: max(16px, self.preferred-height); text: @tr("Opened with {}", account.opened_with); color: accounts-scroll.supporting-text; font-size: TypeScale.caption; overflow: elide; }
+                                            if account.checked_at != "" : Text { height: max(16px, self.preferred-height); text: AccountStatusText.last-checked(account.checked_day, account.checked_at); color: accounts-scroll.supporting-text; font-size: TypeScale.caption; overflow: elide; }
                                         }
                                         // Same-sized ghost buttons, the opening one last. On a phone
                                         // the account's actions show with its settings, so its name
@@ -4090,7 +4092,7 @@ export component SettingsDialog inherits Rectangle {
                                         text: account.sync_error == "" ? ""
                                             : account.status == "throttled" ? account.sync_error
                                             : @tr("Mail synchronization error: {}", account.sync_error);
-                                        text-color: account.status == "throttled" ? root.faint-text : AppTheme.destructive;
+                                        text-color: account.status == "throttled" ? accounts-scroll.supporting-text : AppTheme.destructive;
                                         font-size: TypeScale.caption;
                                     }
                                     // The account's settings, below the header. Clipped only
@@ -4152,7 +4154,7 @@ export component SettingsDialog inherits Rectangle {
                                             compact: root.compact;
                                             loaded: drop-target.mail-settings-loaded;
                                             title-color: root.body-text;
-                                            description-color: root.faint-text;
+                                            description-color: accounts-scroll.supporting-text;
                                             line-color: root.border-subtle;
                                         }
                                         // The account's own settings, under General.
@@ -4192,9 +4194,9 @@ export component SettingsDialog inherits Rectangle {
                                                 }
                                             }
                                             name-row := SettingsTextRow {
-                                                x: drop-target.content-x - (root.compact ? 8px : 16px);
+                                                x: root.compact-android ? drop-target.content-x : drop-target.content-x - (root.compact ? 8px : 16px);
                                                 y: drop-target.reauth-end + (root.compact ? 18px : 22px) - drop-target.select-top;
-                                                width: parent.width - self.x - 8px;
+                                                width: parent.width - self.x - (root.compact-android ? 16px : 8px);
                                                 compact: root.compact;
                                                 compact-description-height: 51px;
                                                 title: @tr("Account name");
@@ -4202,7 +4204,7 @@ export component SettingsDialog inherits Rectangle {
                                                 value: account.custom_name;
                                                 placeholder: account.default_name;
                                                 title-color: root.body-text;
-                                                description-color: root.faint-text;
+                                                description-color: accounts-scroll.supporting-text;
                                                 committed(name) => { root.save_account_name(account.id, name); }
                                             }
                                             history-row := SettingsSelectRow {
@@ -4222,7 +4224,7 @@ export component SettingsDialog inherits Rectangle {
                                                 choices: root.mail-history-options;
                                                 selected-index: root.mail-history-index(account.mail_history);
                                                 title-color: root.body-text;
-                                                description-color: root.faint-text;
+                                                description-color: accounts-scroll.supporting-text;
                                                 selected(index, value) => { root.select-mail-history(account.id, index); }
                                             }
                                             download-row := SettingsSelectRow {
@@ -4240,7 +4242,7 @@ export component SettingsDialog inherits Rectangle {
                                                 choices: root.download-options;
                                                 selected-index: account.download == "headers" ? 0 : account.download == "everything" ? 2 : 1;
                                                 title-color: root.body-text;
-                                                description-color: root.faint-text;
+                                                description-color: accounts-scroll.supporting-text;
                                                 selected(index, value) => {
                                                     root.save_account_download(account.id, index == 0 ? "headers" : index == 2 ? "everything" : "messages");
                                                 }
@@ -4257,14 +4259,14 @@ export component SettingsDialog inherits Rectangle {
                                                 choices: root.check-interval-options;
                                                 selected-index: root.check-interval-index(account.check_interval);
                                                 title-color: root.body-text;
-                                                description-color: root.faint-text;
+                                                description-color: accounts-scroll.supporting-text;
                                                 selected(index, value) => { root.select-check-interval(account.id, index); }
                                             }
                                             push-row := SettingsSwitchRow {
                                                 visible: drop-target.has-push;
-                                                x: drop-target.content-x - 16px;
-                                                y: drop-target.check-end + drop-target.gap - 16px;
-                                                width: parent.width - self.x - 8px;
+                                                x: root.compact-android ? drop-target.content-x : drop-target.content-x - 16px;
+                                                y: drop-target.check-end + drop-target.gap - (root.compact-android ? 12px : 16px);
+                                                width: parent.width - self.x - (root.compact-android ? 16px : 8px);
                                                 compact: root.compact;
                                                 title: @tr("Instant updates");
                                                 control-shift: drop-target.switch-shift;
@@ -4274,7 +4276,7 @@ export component SettingsDialog inherits Rectangle {
                                                 checked: account.push && account.check_interval != "manual";
                                                 enabled: account.check_interval != "manual";
                                                 title-color: root.body-text;
-                                                description-color: root.faint-text;
+                                                description-color: accounts-scroll.supporting-text;
                                                 toggled(checked) => { root.save_account_push(account.id, checked); }
                                             }
                                             timeout-row := SettingsSelectRow {
@@ -4288,7 +4290,7 @@ export component SettingsDialog inherits Rectangle {
                                                 choices: root.server-timeout-options;
                                                 selected-index: root.server-timeout-index(account.server_timeout);
                                                 title-color: root.body-text;
-                                                description-color: root.faint-text;
+                                                description-color: accounts-scroll.supporting-text;
                                                 selected(index, value) => { root.select-server-timeout(account.id, index); }
                                             }
                                             sent-copy-row := SettingsSelectRow {
@@ -4303,7 +4305,7 @@ export component SettingsDialog inherits Rectangle {
                                                 choices: [@tr("Provider default"), @tr("Server saves a copy"), @tr("Flectar Mail saves a copy")];
                                                 selected-index: account.sent_copy_policy == "server" ? 1 : account.sent_copy_policy == "client" ? 2 : 0;
                                                 title-color: root.body-text;
-                                                description-color: root.faint-text;
+                                                description-color: accounts-scroll.supporting-text;
                                                 selected(index, value) => {
                                                     root.save_account_sent_copy_policy(account.id, index == 1 ? "server" : index == 2 ? "client" : "auto");
                                                 }
@@ -4311,7 +4313,7 @@ export component SettingsDialog inherits Rectangle {
                                             subscribed-row := SettingsSwitchRow {
                                                 visible: drop-target.has-subscriptions;
                                                 x: push-row.x;
-                                                y: drop-target.sent-copy-end + drop-target.gap - 16px;
+                                                y: drop-target.sent-copy-end + drop-target.gap - (root.compact-android ? 12px : 16px);
                                                 width: push-row.width;
                                                 compact: root.compact;
                                                 compact-description-height: 51px;
@@ -4320,7 +4322,7 @@ export component SettingsDialog inherits Rectangle {
                                                 description: @tr("Show and sync only the folders you subscribed to on the server, plus Inbox and the folders mail is filed into.");
                                                 checked: account.subscribed_folders_only;
                                                 title-color: root.body-text;
-                                                description-color: root.faint-text;
+                                                description-color: accounts-scroll.supporting-text;
                                                 toggled(checked) => { root.save_account_subscribed_folders_only(account.id, checked); }
                                             }
                                             // Which folders Sent, Drafts and the rest are (#252).
@@ -4329,30 +4331,33 @@ export component SettingsDialog inherits Rectangle {
                                                 x: drop-target.content-x;
                                                 y: subscribed-row.y + subscribed-row.height - drop-target.switch-end + drop-target.gap - drop-target.plain-lead;
                                                 width: parent.width - self.x - 16px;
-                                                height: 12px + folders-label.height + folders-description.height;
+                                                height: root.compact-android ? folders-button.y + folders-button.height + drop-target.plain-end
+                                                    : 12px + folders-label.height + folders-description.height;
                                                 folders-label := Text {
                                                     x: 0px; y: drop-target.plain-top;
-                                                    width: parent.width - folders-button.width - 16px; height: max(20px, self.preferred-height);
+                                                    width: root.compact-android ? parent.width : parent.width - folders-button.width - 16px; height: max(20px, self.preferred-height);
                                                     text: @tr("Special folders");
                                                     color: root.body-text;
-                                                    font-size: TypeScale.body;
-                                                    font-weight: 600;
+                                                    font-size: root.compact-android ? TypeScale.body-large : TypeScale.body;
+                                                    font-weight: root.compact-android ? SettingsMetrics.row-title-weight : 600;
                                                     vertical-alignment: center;
                                                 }
                                                 folders-description := Text {
-                                                    x: 0px; y: folders-label.y + folders-label.height + 1px;
+                                                    x: 0px; y: folders-label.y + folders-label.height + (root.compact-android ? 4px : 1px);
                                                     width: folders-label.width; height: max(18px, self.preferred-height);
                                                     text: @tr("Sent, Drafts, Trash, Spam and Archive");
-                                                    color: root.faint-text;
-                                                    font-size: TypeScale.caption;
+                                                    color: accounts-scroll.supporting-text;
+                                                    font-size: root.compact-android ? TypeScale.secondary : TypeScale.caption;
                                                     wrap: word-wrap;
                                                     vertical-alignment: center;
                                                 }
                                                 folders-button := Button {
                                                     x: parent.width - self.width;
-                                                    y: drop-target.plain-control-y;
-                                                    width: 136px;
-                                                    height: LayoutMetrics.medium-control-height;
+                                                    y: root.compact-android ? folders-description.y + folders-description.height + 10px : drop-target.plain-control-y;
+                                                    width: root.compact-android ? parent.width : 136px;
+                                                    wrap-label: root.compact-android;
+                                                    label-overflow: root.compact-android ? elide : clip;
+                                                    height: root.compact-android ? max(LayoutMetrics.touch-target, self.label-height + 8px) : LayoutMetrics.medium-control-height;
                                                     text: @tr("Choose…");
                                                     clicked => { root.open-folder-roles(account, account-index); }
                                                 }
@@ -4372,7 +4377,7 @@ export component SettingsDialog inherits Rectangle {
                                                 choices: root.keep-on-server-options;
                                                 selected-index: root.keep-on-server-index(account.keep_on_server);
                                                 title-color: root.body-text;
-                                                description-color: root.faint-text;
+                                                description-color: accounts-scroll.supporting-text;
                                                 selected(index, value) => { root.select-keep-on-server(account.id, index); }
                                             }
                                             // The server's own rule wins over the account's choice.
@@ -4386,7 +4391,7 @@ export component SettingsDialog inherits Rectangle {
                                                     ? @tr("This server removes mail as soon as it's downloaded.")
                                                     : @tr("This server removes downloaded mail after one day." | "This server removes downloaded mail after {n} days." % account.server_keeps_mail_days);
                                                 color: AppTheme.destructive;
-                                                font-size: TypeScale.caption;
+                                                font-size: root.compact-android ? TypeScale.secondary : TypeScale.caption;
                                                 wrap: word-wrap;
                                             }
                                             server-copies-note := Text {
@@ -4396,8 +4401,8 @@ export component SettingsDialog inherits Rectangle {
                                                 width: server-rule.width;
                                                 height: self.visible ? self.preferred-height : 0px;
                                                 text: @tr("Mail removed from the server is kept only on this device. Database snapshots in Storage include it.");
-                                                color: root.faint-text;
-                                                font-size: TypeScale.caption;
+                                                color: accounts-scroll.supporting-text;
+                                                font-size: root.compact-android ? TypeScale.secondary : TypeScale.caption;
                                                 wrap: word-wrap;
                                             }
                                             // Which folders show in the sidebar (#253).
@@ -4406,30 +4411,33 @@ export component SettingsDialog inherits Rectangle {
                                                 x: drop-target.content-x;
                                                 y: drop-target.kind-end + drop-target.gap - drop-target.plain-lead;
                                                 width: parent.width - self.x - 16px;
-                                                height: 12px + shown-label.height + shown-description.height;
+                                                height: root.compact-android ? shown-button.y + shown-button.height + drop-target.plain-end
+                                                    : 12px + shown-label.height + shown-description.height;
                                                 shown-label := Text {
                                                     x: 0px; y: drop-target.plain-top;
-                                                    width: parent.width - shown-button.width - 16px; height: max(20px, self.preferred-height);
+                                                    width: root.compact-android ? parent.width : parent.width - shown-button.width - 16px; height: max(20px, self.preferred-height);
                                                     text: @tr("Folders");
                                                     color: root.body-text;
-                                                    font-size: TypeScale.body;
-                                                    font-weight: 600;
+                                                    font-size: root.compact-android ? TypeScale.body-large : TypeScale.body;
+                                                    font-weight: root.compact-android ? SettingsMetrics.row-title-weight : 600;
                                                     vertical-alignment: center;
                                                 }
                                                 shown-description := Text {
-                                                    x: 0px; y: shown-label.y + shown-label.height + 1px;
+                                                    x: 0px; y: shown-label.y + shown-label.height + (root.compact-android ? 4px : 1px);
                                                     width: shown-label.width; height: max(18px, self.preferred-height);
                                                     text: account.mail_protocol == "imap" || account.mail_protocol == "jmap" || account.mail_protocol == "exchange" || account.mail_protocol == "graph" ? @tr("Which folders show in the sidebar and sync") : @tr("Which folders show in the sidebar");
-                                                    color: root.faint-text;
-                                                    font-size: TypeScale.caption;
+                                                    color: accounts-scroll.supporting-text;
+                                                    font-size: root.compact-android ? TypeScale.secondary : TypeScale.caption;
                                                     wrap: word-wrap;
                                                     vertical-alignment: center;
                                                 }
                                                 shown-button := Button {
                                                     x: parent.width - self.width;
-                                                    y: drop-target.plain-control-y;
-                                                    width: 136px;
-                                                    height: LayoutMetrics.medium-control-height;
+                                                    y: root.compact-android ? shown-description.y + shown-description.height + 10px : drop-target.plain-control-y;
+                                                    width: root.compact-android ? parent.width : 136px;
+                                                    wrap-label: root.compact-android;
+                                                    label-overflow: root.compact-android ? elide : clip;
+                                                    height: root.compact-android ? max(LayoutMetrics.touch-target, self.label-height + 8px) : LayoutMetrics.medium-control-height;
                                                     text: @tr("Choose…");
                                                     clicked => { root.open-folders(account, account-index); }
                                                 }
@@ -4441,30 +4449,33 @@ export component SettingsDialog inherits Rectangle {
                                                 x: drop-target.content-x;
                                                 y: drop-target.shown-end + drop-target.gap - drop-target.plain-lead;
                                                 width: parent.width - self.x - 16px;
-                                                height: 12px + shared-label.height + shared-description.height;
+                                                height: root.compact-android ? shared-button.y + shared-button.height + drop-target.plain-end
+                                                    : 12px + shared-label.height + shared-description.height;
                                                 shared-label := Text {
                                                     x: 0px; y: drop-target.plain-top;
-                                                    width: parent.width - shared-button.width - 16px; height: max(20px, self.preferred-height);
+                                                    width: root.compact-android ? parent.width : parent.width - shared-button.width - 16px; height: max(20px, self.preferred-height);
                                                     text: @tr("Shared mailboxes");
                                                     color: root.body-text;
-                                                    font-size: TypeScale.body;
-                                                    font-weight: 600;
+                                                    font-size: root.compact-android ? TypeScale.body-large : TypeScale.body;
+                                                    font-weight: root.compact-android ? SettingsMetrics.row-title-weight : 600;
                                                     vertical-alignment: center;
                                                 }
                                                 shared-description := Text {
-                                                    x: 0px; y: shared-label.y + shared-label.height + 1px;
+                                                    x: 0px; y: shared-label.y + shared-label.height + (root.compact-android ? 4px : 1px);
                                                     width: shared-label.width; height: max(18px, self.preferred-height);
                                                     text: @tr("Mailboxes your organization shares with you, such as a team's");
-                                                    color: root.faint-text;
-                                                    font-size: TypeScale.caption;
+                                                    color: accounts-scroll.supporting-text;
+                                                    font-size: root.compact-android ? TypeScale.secondary : TypeScale.caption;
                                                     wrap: word-wrap;
                                                     vertical-alignment: center;
                                                 }
                                                 shared-button := Button {
                                                     x: parent.width - self.width;
-                                                    y: drop-target.plain-control-y;
-                                                    width: 136px;
-                                                    height: LayoutMetrics.medium-control-height;
+                                                    y: root.compact-android ? shared-description.y + shared-description.height + 10px : drop-target.plain-control-y;
+                                                    width: root.compact-android ? parent.width : 136px;
+                                                    wrap-label: root.compact-android;
+                                                    label-overflow: root.compact-android ? elide : clip;
+                                                    height: root.compact-android ? max(LayoutMetrics.touch-target, self.label-height + 8px) : LayoutMetrics.medium-control-height;
                                                     text: @tr("Add…");
                                                     accessible-label: @tr("Add a shared mailbox");
                                                     clicked => { root.open-shared-mailbox(account); }
@@ -4507,12 +4518,12 @@ export component SettingsDialog inherits Rectangle {
                                                     width: parent.width - contacts-controls.width - 16px; height: max(20px, self.preferred-height);
                                                     text: @tr("Contacts");
                                                     color: root.body-text;
-                                                    font-size: TypeScale.body;
-                                                    font-weight: 600;
+                                                    font-size: root.compact-android ? TypeScale.body-large : TypeScale.body;
+                                                    font-weight: root.compact-android ? SettingsMetrics.row-title-weight : 600;
                                                     vertical-alignment: center;
                                                 }
                                                 contacts-description := Text {
-                                                    x: 0px; y: contacts-label.y + contacts-label.height + 1px;
+                                                    x: 0px; y: contacts-label.y + contacts-label.height + (root.compact-android ? 4px : 1px);
                                                     width: root.compact ? parent.width : contacts-label.width; height: max(18px, self.preferred-height);
                                                     text: contacts-row.offers-provider ? (contacts-row.outlook
                                                             ? @tr("Sync personal contacts with Outlook and Microsoft 365.")
@@ -4525,9 +4536,9 @@ export component SettingsDialog inherits Rectangle {
                                                         : contacts-row.outlook ? @tr("Outlook Contacts")
                                                         : account.carddav_google ? @tr("Google Contacts")
                                                         : account.carddav_url;
-                                                    color: contacts-row.needs-sign-in ? AppTheme.destructive : root.faint-text;
-                                                    font-size: TypeScale.caption;
-                                                    wrap: contacts-row.offers-provider ? TextWrap.word-wrap : TextWrap.no-wrap;
+                                                    color: contacts-row.needs-sign-in ? AppTheme.destructive : accounts-scroll.supporting-text;
+                                                    font-size: root.compact-android ? TypeScale.secondary : TypeScale.caption;
+                                                    wrap: root.compact-android || contacts-row.offers-provider ? TextWrap.word-wrap : TextWrap.no-wrap;
                                                     overflow: elide;
                                                     vertical-alignment: center;
                                                 }
@@ -4593,7 +4604,7 @@ export component SettingsDialog inherits Rectangle {
                                                         : @tr("Could not connect Google Contacts: {}", contacts-row.connect-error))
                                                         : @tr("Contacts sync error: {}", contacts-row.sync-error);
                                                     text-color: AppTheme.destructive;
-                                                    font-size: TypeScale.caption;
+                                                    font-size: root.compact-android ? TypeScale.secondary : TypeScale.caption;
                                                 }
                                                 // Phones stack the buttons below the texts, as the
                                                 // calendars do.
@@ -4604,30 +4615,40 @@ export component SettingsDialog inherits Rectangle {
                                                     height: self.preferred-height;
                                                     spacing: 8px;
                                                     if contacts-row.asks-provider : Button {
-                                                        height: LayoutMetrics.touch-target;
+                                                        wrap-label: root.compact-android;
+                                                        label-overflow: root.compact-android ? elide : clip;
+                                                        height: root.compact-android ? max(LayoutMetrics.touch-target, self.label-height + 8px) : LayoutMetrics.touch-target;
                                                         text: contacts-row.connect-label;
                                                         enabled: contacts-row.sign-in-free;
                                                         clicked => { root.connect_provider_contacts(account.id, contacts-row.outlook); }
                                                     }
                                                     if contacts-row.connected-provider : Button {
-                                                        height: LayoutMetrics.touch-target;
+                                                        wrap-label: root.compact-android;
+                                                        label-overflow: root.compact-android ? elide : clip;
+                                                        height: root.compact-android ? max(LayoutMetrics.touch-target, self.label-height + 8px) : LayoutMetrics.touch-target;
                                                         text: @tr("Disconnect");
                                                         clicked => { root.disconnect_carddav(account.id); }
                                                     }
                                                     if !contacts-row.connected-provider && !contacts-row.jmap-syncs : Button {
-                                                        height: LayoutMetrics.touch-target;
+                                                        wrap-label: root.compact-android;
+                                                        label-overflow: root.compact-android ? elide : clip;
+                                                        height: root.compact-android ? max(LayoutMetrics.touch-target, self.label-height + 8px) : LayoutMetrics.touch-target;
                                                         text: contacts-row.offers-provider || contacts-row.jmap ? @tr("Connect CardDAV")
                                                             : !account.carddav_connected ? @tr("Connect")
                                                             : account.carddav_status == "" ? @tr("Manage") : @tr("Fix CardDAV");
                                                         clicked => { root.open-carddav-settings(account); }
                                                     }
                                                     if contacts-row.offers-jmap : Button {
-                                                        height: LayoutMetrics.touch-target;
+                                                        wrap-label: root.compact-android;
+                                                        label-overflow: root.compact-android ? elide : clip;
+                                                        height: root.compact-android ? max(LayoutMetrics.touch-target, self.label-height + 8px) : LayoutMetrics.touch-target;
                                                         text: @tr("Switch to JMAP");
                                                         clicked => { root.use_jmap_contacts(account.id); }
                                                     }
                                                     if contacts-row.jmap-syncs : Button {
-                                                        height: LayoutMetrics.touch-target;
+                                                        wrap-label: root.compact-android;
+                                                        label-overflow: root.compact-android ? elide : clip;
+                                                        height: root.compact-android ? max(LayoutMetrics.touch-target, self.label-height + 8px) : LayoutMetrics.touch-target;
                                                         text: @tr("Address books");
                                                         clicked => { root.open-address-books(account, account-index); }
                                                     }
@@ -4638,31 +4659,34 @@ export component SettingsDialog inherits Rectangle {
                                                 x: drop-target.content-x;
                                                 y: drop-target.contacts-end + drop-target.gap - drop-target.plain-lead;
                                                 width: parent.width - self.x - 16px;
-                                                height: 12px + directory-label.height + directory-description.height;
+                                                height: root.compact-android ? directory-button.y + directory-button.height + drop-target.plain-end
+                                                    : 12px + directory-label.height + directory-description.height;
                                                 directory-label := Text {
                                                     x: 0px; y: drop-target.plain-top;
-                                                    width: parent.width - directory-button.width - 16px; height: max(20px, self.preferred-height);
+                                                    width: root.compact-android ? parent.width : parent.width - directory-button.width - 16px; height: max(20px, self.preferred-height);
                                                     text: @tr("Company directory");
                                                     wrap: word-wrap;
                                                     color: root.body-text;
-                                                    font-size: TypeScale.body;
-                                                    font-weight: 600;
+                                                    font-size: root.compact-android ? TypeScale.body-large : TypeScale.body;
+                                                    font-weight: root.compact-android ? SettingsMetrics.row-title-weight : 600;
                                                     vertical-alignment: center;
                                                 }
                                                 directory-description := Text {
-                                                    x: 0px; y: directory-label.y + directory-label.height + 1px;
+                                                    x: 0px; y: directory-label.y + directory-label.height + (root.compact-android ? 4px : 1px);
                                                     width: directory-label.width; height: max(18px, self.preferred-height);
                                                     text: account.directory_enabled ? @tr("Search Microsoft 365 in Contacts and when addressing mail.") : @tr("Find people in your Microsoft 365 organization.");
-                                                    color: root.faint-text;
-                                                    font-size: TypeScale.caption;
+                                                    color: accounts-scroll.supporting-text;
+                                                    font-size: root.compact-android ? TypeScale.secondary : TypeScale.caption;
                                                     wrap: word-wrap;
                                                     vertical-alignment: center;
                                                 }
                                                 directory-button := Button {
                                                     x: parent.width - self.width;
-                                                    y: drop-target.plain-control-y;
-                                                    width: 136px;
-                                                    height: LayoutMetrics.medium-control-height;
+                                                    y: root.compact-android ? directory-description.y + directory-description.height + 10px : drop-target.plain-control-y;
+                                                    width: root.compact-android ? parent.width : 136px;
+                                                    wrap-label: root.compact-android;
+                                                    label-overflow: root.compact-android ? elide : clip;
+                                                    height: root.compact-android ? max(LayoutMetrics.touch-target, self.label-height + 8px) : LayoutMetrics.medium-control-height;
                                                     text: account.directory_enabled ? @tr("Manage…") : @tr("Set up…");
                                                     accessible-label: @tr("Manage company directory");
                                                     clicked => { CompanyDirectory.open-for(account.id); }
@@ -4672,41 +4696,45 @@ export component SettingsDialog inherits Rectangle {
                                                 x: drop-target.content-x;
                                                 y: drop-target.directory-end + drop-target.gap - (root.compact ? drop-target.plain-lead : 5px);
                                                 width: parent.width - self.x - 16px;
-                                                height: 12px + profile-label.height + profile-description.height;
+                                                height: root.compact-android ? profile-button.y + profile-button.height + drop-target.plain-end
+                                                    : 12px + profile-label.height + profile-description.height;
                                                 background: transparent;
                                                 profile-label := Text {
                                                     x: 0px; y: drop-target.plain-top;
-                                                    width: parent.width - 152px; height: max(20px, self.preferred-height);
+                                                    width: root.compact-android ? parent.width - 24px : parent.width - 152px; height: max(20px, self.preferred-height);
                                                     text: @tr("Profile");
                                                     color: root.body-text;
-                                                    font-size: TypeScale.body;
-                                                    font-weight: 600;
+                                                    font-size: root.compact-android ? TypeScale.body-large : TypeScale.body;
+                                                    font-weight: root.compact-android ? SettingsMetrics.row-title-weight : 600;
                                                     vertical-alignment: center;
                                                 }
                                                 profile-description := Text {
-                                                    x: 0px; y: profile-label.y + profile-label.height + 1px;
-                                                    width: parent.width - 152px; height: max(18px, self.preferred-height);
+                                                    x: 0px; y: profile-label.y + profile-label.height + (root.compact-android ? 4px : 1px);
+                                                    width: root.compact-android ? parent.width : parent.width - 152px; height: max(18px, self.preferred-height);
                                                     text: account.has_profile
                                                         ? @tr("Uses the {} color in the mail list", account.profile_name)
                                                         : account.has_account_color
                                                             ? @tr("Uses a custom account color")
                                                             : @tr("Uses a generated account color");
-                                                    color: root.faint-text;
-                                                    font-size: TypeScale.caption;
-                                                    overflow: elide;
+                                                    color: accounts-scroll.supporting-text;
+                                                    font-size: root.compact-android ? TypeScale.secondary : TypeScale.caption;
+                                                    wrap: root.compact-android ? word-wrap : no-wrap;
+                                                    overflow: root.compact-android ? clip : elide;
                                                     vertical-alignment: center;
                                                 }
-                                                Button {
+                                                profile-button := Button {
                                                     x: parent.width - self.width;
-                                                    y: drop-target.plain-control-y;
-                                                    width: 136px;
-                                                    height: LayoutMetrics.medium-control-height;
+                                                    y: root.compact-android ? profile-description.y + profile-description.height + 10px : drop-target.plain-control-y;
+                                                    width: root.compact-android ? parent.width : 136px;
+                                                    wrap-label: root.compact-android;
+                                                    label-overflow: root.compact-android ? elide : clip;
+                                                    height: root.compact-android ? max(LayoutMetrics.touch-target, self.label-height + 8px) : LayoutMetrics.medium-control-height;
                                                     text: account.has_profile ? account.profile_name : @tr("No profile");
                                                     clicked => { root.open-account-profile-picker(account, account-index); }
                                                 }
                                                 Rectangle {
-                                                    x: parent.width - 126px;
-                                                    y: drop-target.plain-control-y + 12px;
+                                                    x: root.compact-android ? parent.width - self.width : parent.width - 126px;
+                                                    y: root.compact-android ? profile-label.y + (profile-label.height - self.height) / 2 : drop-target.plain-control-y + 12px;
                                                     width: 10px; height: 10px;
                                                     border-radius: self.height / 2;
                                                     background: account.profile_color;
@@ -4722,7 +4750,7 @@ export component SettingsDialog inherits Rectangle {
                                                 compact: root.compact;
                                                 provider-actions-enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving;
                                                 title-color: root.body-text;
-                                                description-color: root.faint-text;
+                                                description-color: accounts-scroll.supporting-text;
                                                 line-color: root.border-subtle;
                                                 connect-provider => { root.connect_account_calendar(account.id); }
                                                 add-caldav => { root.add-caldav(account); }
@@ -4737,15 +4765,26 @@ export component SettingsDialog inherits Rectangle {
                                 }
                             }
                             Rectangle {
-                                height: root.custom_oauth_open ? oauth-fields.y + oauth-fields.height + 8px : oauth-card.content-y + 60px;
-                                oauth-card := SettingsCard { title: @tr("OAuth app credentials"); description: root.phone-app ? (root.custom_oauth_configured ? @tr("Your own app keys are set up on this device.") : root.google-keys-help ? @tr("Advanced: use your own Gmail or Microsoft app registration on this device.") : @tr("Advanced: use your own Microsoft app registration.")) : root.custom_oauth_configured ? @tr("Custom desktop app credentials are configured.") : @tr("Advanced: use your own Gmail or Microsoft desktop app registration."); surface: root.surface; card-border-color: root.border-subtle; heading: root.heading; secondary-text: root.faint-text; }
-                                Button { x: parent.width - self.width - 20px; y: oauth-card.content-y + 12px; width: max(110px, self.content-width); height: LayoutMetrics.small-control-height; enabled: !root.oauth_settings_saving; text: root.custom_oauth_open ? @tr("Hide") : @tr("Configure"); clicked => { root.configure-app-keys(); } }
+                                height: root.compact-android ? (root.custom_oauth_open ? oauth-fields.y + oauth-fields.height : oauth-toggle.y + oauth-toggle.height) + 16px
+                                    : root.custom_oauth_open ? oauth-fields.y + oauth-fields.height + 8px : oauth-card.content-y + 60px;
+                                oauth-card := SettingsCard { title: @tr("OAuth app credentials"); description: root.phone-app ? (root.custom_oauth_configured ? @tr("Your own app keys are set up on this device.") : root.google-keys-help ? @tr("Advanced: use your own Gmail or Microsoft app registration on this device.") : @tr("Advanced: use your own Microsoft app registration.")) : root.custom_oauth_configured ? @tr("Custom desktop app credentials are configured.") : @tr("Advanced: use your own Gmail or Microsoft desktop app registration."); surface: root.surface; card-border-color: root.border-subtle; heading: root.heading; secondary-text: accounts-scroll.supporting-text; }
+                                oauth-toggle := Button {
+                                    x: parent.width - self.width - 20px;
+                                    y: oauth-card.content-y + 12px;
+                                    width: root.compact-android ? parent.width - 40px : max(110px, self.content-width);
+                                    height: root.compact-android ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
+                                    enabled: !root.oauth_settings_saving;
+                                    text: root.custom_oauth_open ? @tr("Hide") : @tr("Configure");
+                                    clicked => { root.configure-app-keys(); }
+                                }
                                 oauth-fields := VerticalBox {
-                                    x: 20px; y: oauth-card.content-y + 58px; width: parent.width - 40px; height: self.preferred-height; spacing: 8px;
+                                    x: 20px;
+                                    y: root.compact-android ? oauth-toggle.y + oauth-toggle.height + 12px : oauth-card.content-y + 58px;
+                                    width: parent.width - 40px; height: self.preferred-height; spacing: 8px;
                                     if root.custom_oauth_open && !root.compact : HorizontalBox { spacing: 8px; LineEdit { enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving; text <=> root.google_client_id; placeholder-text: @tr("Gmail desktop client ID"); } LineEdit { enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving; text <=> root.google_client_secret; input-type: password; placeholder-text: @tr("Gmail client secret (optional)"); } Button { enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving; text: @tr("Save Gmail"); clicked => { root.save_oauth_app("gmail", root.google_client_id, root.google_client_secret); } } }
                                     if root.custom_oauth_open && root.compact : VerticalBox { spacing: 8px; LineEdit { enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving; text <=> root.google_client_id; placeholder-text: @tr("Gmail desktop client ID"); } LineEdit { enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving; text <=> root.google_client_secret; input-type: password; placeholder-text: @tr("Gmail client secret (optional)"); } Button { enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving; text: @tr("Save Gmail settings"); clicked => { root.save_oauth_app("gmail", root.google_client_id, root.google_client_secret); } } }
                                     if root.custom_oauth_open : HorizontalBox { spacing: 8px; LineEdit { enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving; text <=> root.ms_client_id; placeholder-text: @tr("Microsoft Entra desktop client ID"); } Button { enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving; text: @tr("Save Outlook"); clicked => { root.save_oauth_app("microsoft", root.ms_client_id, ""); } } }
-                                    if root.custom_oauth_open : Text { text: @tr("Outlook public desktop clients use PKCE and do not need a client secret."); color: root.faint-text; font-size: TypeScale.caption; wrap: word-wrap; }
+                                    if root.custom_oauth_open : Text { text: @tr("Outlook public desktop clients use PKCE and do not need a client secret."); color: accounts-scroll.supporting-text; font-size: TypeScale.caption; wrap: word-wrap; }
                                 }
                             }
                         }
@@ -5537,7 +5576,7 @@ export component SettingsDialog inherits Rectangle {
                 leading-icon: Icons.sliders-filled;
                 leading-tooltip: @tr("Settings sections");
                 leading-accessible-id: "settings-menu-button";
-                background-color: root.sidebar-bg;
+                background-color: root.compact-android ? root.page-bg : root.sidebar-bg;
                 leading-clicked => { root.compact-nav-open = true; }
                 if TabsUi.enabled && TabsUi.compact : TabSwitcherButton { compact: true; }
                 IconButton {
