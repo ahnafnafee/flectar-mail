@@ -1289,7 +1289,7 @@ async fn synced_draft(core: &Core, folder_id: i64) -> i64 {
 
 /// The mailboxes of a server with that draft in `holder`.
 fn with_draft_in(holder: &str) -> Mailboxes {
-    ["Drafts", "Trash", "Projects", "Junk"]
+    ["Drafts", "Trash", "Trash/Old", "Projects", "Junk"]
         .map(|name| {
             let mail = vec![stored(5, "monday@mail.example", &["\\Draft"])];
             let mail = if name == holder { mail } else { Vec::new() };
@@ -1313,6 +1313,7 @@ async fn a_draft_to_go_on_with_leaves_trash_and_spam_only() {
     for (holder, folder_id, moves) in [
         ("Trash", 3, true),
         ("Junk", 6, true),
+        ("Trash/Old", 7, true),
         ("Projects", 5, false),
         ("Drafts", 2, false),
     ] {
@@ -1320,8 +1321,8 @@ async fn a_draft_to_go_on_with_leaves_trash_and_spam_only() {
         core.db
             .write(|conn| {
                 conn.execute(
-                    "INSERT INTO folders (id, account_id, path, role, uidvalidity)
-                     VALUES (6, 1, 'Junk', 'spam', 7)",
+                    "INSERT INTO folders (id, account_id, path, role, uidvalidity, parent_id)
+                     VALUES (6, 1, 'Junk', 'spam', 7, NULL), (7, 1, 'Trash/Old', NULL, 7, 3)",
                     [],
                 )?;
                 Ok(())

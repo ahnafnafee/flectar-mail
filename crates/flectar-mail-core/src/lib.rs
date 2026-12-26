@@ -9027,10 +9027,10 @@ impl Core {
             .await
     }
 
-    /// Put draft `draft_id` back into Drafts if it is in Trash or Spam, for
-    /// the user to go on with it. The message itself moves, here and then on
-    /// its server, so there is always one of it. A draft anywhere else stays
-    /// where it is.
+    /// Put draft `draft_id` back into Drafts if it is in Trash or Spam, or in
+    /// a folder inside them, for the user to go on with it. The message itself
+    /// moves, here and then on its server, so there is always one of it. A
+    /// draft anywhere else stays where it is.
     pub async fn take_draft_back(&self, draft_id: i64) -> Result<()> {
         let route = self
             .db
@@ -9043,9 +9043,10 @@ impl Core {
                     )
                     .optional()?
                     .ok_or_else(|| CoreError::NotFound("draft".into()))?;
+                let thrown_away = repo::folders::trash_and_spam(conn)?;
                 let from = repo::messages::filed_in(conn, draft_id)?
                     .into_iter()
-                    .find(|(_, role)| matches!(role.as_deref(), Some(roles::TRASH | roles::SPAM)));
+                    .find(|(folder, _)| thrown_away.contains(folder));
                 let Some((from, _)) = from else {
                     return Ok(None);
                 };
