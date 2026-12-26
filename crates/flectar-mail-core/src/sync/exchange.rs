@@ -1133,9 +1133,7 @@ fn placed_folders(tree: &[TreeFolder], known: &WellKnown) -> Vec<PlacedFolder> {
             if role.is_none()
                 && !archive_found
                 && parent == known.root
-                && ["archive", "archives"]
-                    .iter()
-                    .any(|name| folder.name.eq_ignore_ascii_case(name))
+                && roles::names_archive(&folder.name)
             {
                 archive_found = true;
                 role = Some(roles::ARCHIVE);
@@ -1574,9 +1572,13 @@ async fn apply_page(
                                     text: None,
                                     // The server says whether it has files.
                                     attachments_known: true,
+                                    keywords: Vec::new(),
                                 },
                             )?,
-                            None => Default::default(),
+                            None => {
+                                crate::ignored_mail::found(&tx, imported.message_id)?;
+                                Default::default()
+                            }
                         };
                         if !sorted.unwanted {
                             importer.learn_contacts(&tx, &headers, &imported)?;
@@ -1588,7 +1590,7 @@ async fn apply_page(
                             && role.as_deref() == Some(roles::INBOX)
                             && item.received_ms.is_some_and(|at| at >= live_since);
                         if sorted.waiting {
-                            importer.hold(&tx, &imported, arrived)?;
+                            importer.hold(&tx, &imported, arrived && !sorted.ignored)?;
                             waiting.push(imported.message_id);
                         } else {
                             importer.announce(&tx, &imported, arrived && !sorted.silent())?;

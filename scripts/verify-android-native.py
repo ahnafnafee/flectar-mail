@@ -28,6 +28,7 @@ NATIVE_METHODS = {
         "nativeNotificationPermissionAnswered",
     ),
     "GoogleAuthorization": ("nativeResult",),
+    "Incoming": ("nativeOpen",),
     "JoinActivity": ("nativeJoin",),
     "NetworkWatch": ("nativeChanged",),
     "MailCheckJob": ("nativeCheck", "nativeStop"),
