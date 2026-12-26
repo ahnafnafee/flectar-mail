@@ -1,6 +1,7 @@
 //! Many changes that wait at once, and what becomes of each (#1335).
 
 use super::*;
+use crate::events::ChangeFailure;
 
 /// A mailbox with `count` messages in its Inbox, from `m-1` on.
 fn full(count: usize) -> Mailbox {
@@ -103,8 +104,8 @@ async fn a_change_that_failed_for_good_says_so() {
     let mut failures = || {
         let mut failures = Vec::new();
         while let Ok(event) = events.try_recv() {
-            if let CoreEvent::ChangeFailed { action_id, error } = event {
-                failures.push((action_id, error));
+            if let CoreEvent::ChangeFailed { action_id, why } = event {
+                failures.push((action_id, why));
             }
         }
         failures
@@ -121,7 +122,8 @@ async fn a_change_that_failed_for_good_says_so() {
         fixture.actions().await;
         let failures = failures();
         assert_eq!(failures.len(), 1, "{kind:?}: {failures:?}");
-        assert!(failures[0].1.contains("ErrorAccessDenied"), "{failures:?}");
+        // This server gives only a code, which isn't for the user to read.
+        assert_eq!(failures[0].1, ChangeFailure::Unsaid, "{kind:?}");
     }
 
     // Sends and drafts have their own way to tell.
@@ -149,11 +151,11 @@ async fn a_change_that_failed_for_good_says_so() {
             kind: kind.into(),
             ..action.clone()
         };
-        crate::queue::fail_action(&fixture.ctx, &action, "No.".into())
+        crate::queue::fail_action(&fixture.ctx, &action, &crate::error::CoreError::Offline)
             .await
             .unwrap();
         let told = if tells {
-            vec![(action.id, "No.".to_owned())]
+            vec![(action.id, ChangeFailure::Unanswered)]
         } else {
             Vec::new()
         };
@@ -301,6 +303,57 @@ async fn mail_sent_here_is_found_in_sent_items_before_it_changes() {
     assert_eq!(waiting[0].0, 1);
 }
 
+/// A message as Outlook files it in Sent Items, which is read there.
+fn in_sent(id: &str, subject: &str, days: i64) -> Mail {
+    Mail {
+        is_read: true,
+        ..Mail::message(id, "f-sent", subject, &ago(days))
+    }
+}
+
+/// The server filed a message in Sent Items whose send ended without an
+/// answer. Its draft goes, with the copy Outlook keeps of it, and the send
+/// ends (#1621).
+#[tokio::test]
+async fn a_copy_in_sent_items_ends_a_send_that_may_be_out() {
+    let mailbox = Mailbox::new();
+    mailbox.add_item(Mail {
+        is_draft: true,
+        ..Mail::message("d-1", "f-drafts", "Plans", &ago(1))
+    });
+    let mut fixture = fixture(&mailbox).await;
+    fixture.pass().await;
+    let draft = fixture.message_id("d-1").await.unwrap();
+    let account_id = fixture.config.id;
+    mailbox.add_item(in_sent("s-1", "Plans", 0));
+    let copy_id = mailbox.item("s-1").unwrap().message_id;
+    let sent = fixture.ctx.db.write(move |conn| {
+        conn.execute(
+            "UPDATE messages SET message_id = ?2 WHERE id = ?1",
+            rusqlite::params![draft, copy_id.trim_matches(['<', '>'])],
+        )?;
+        let payload = serde_json::json!({ "draftId": draft });
+        let send =
+            repo::actions::enqueue(conn, account_id, "send", Some(draft), None, &payload, None)?;
+        repo::sent_drafts::note_started(conn, send)?;
+        repo::actions::fail_uncertain(conn, send, "no reply")?;
+        Ok(send)
+    });
+    let send = sent.await.unwrap();
+    fixture.pass().await;
+    assert_eq!(
+        fixture.messages().await,
+        [kept("Sent Items", "Plans", true, false)]
+    );
+    let state = fixture
+        .ctx
+        .db
+        .read(move |conn| repo::actions::get(conn, send));
+    assert_eq!(state.await.unwrap().unwrap().state, "done");
+    fixture.actions().await;
+    assert!(mailbox.items_in("f-drafts").is_empty());
+}
+
 #[tokio::test]
 async fn emptying_trash_keeps_its_place_among_the_changes() {
     let mailbox = full(2);
@@ -355,6 +408,56 @@ async fn a_draft_written_on_here_outlives_its_copy() {
         [kept("Drafts", "Local", false, false)]
     );
     assert_eq!(fixture.message_id("d-1").await, None);
+}
+
+/// What a server said of a change reaches the user in its own words, whether
+/// it turned the change down or stayed in trouble until the last try. Only a
+/// server that said nothing didn't answer (#1602).
+#[tokio::test]
+async fn the_words_of_the_server_on_a_failed_change_are_told() {
+    let said = |words: &str| ChangeFailure::Said(words.into());
+    let refusals = [
+        (
+            "ErrorQuotaExceeded: The mailbox is full.",
+            said("The mailbox is full."),
+        ),
+        ("ErrorAccessDenied", ChangeFailure::Unsaid),
+        (
+            "ErrorMailboxStoreUnavailable: The mailbox database is offline.",
+            said("The mailbox database is offline."),
+        ),
+        ("ErrorConnectionFailed", ChangeFailure::Unsaid),
+    ];
+    let mailbox = full(refusals.len() + 2);
+    let mut fixture = fixture(&mailbox).await;
+    let ids = fixture.all(refusals.len() + 2).await;
+    let mut events = fixture.ctx.bus.subscribe();
+    let mut told = async |id| {
+        fixture.act(id, ActionKind::Star, None).await;
+        // It has failed all but once.
+        let tried = fixture.ctx.db.write(|conn| {
+            let sql = "UPDATE pending_actions SET attempts = ?1 WHERE state = 'pending'";
+            Ok(conn.execute(sql, [crate::queue::MAX_ATTEMPTS - 1])?)
+        });
+        assert_eq!(tried.await.unwrap(), 1);
+        fixture.actions().await;
+        let mut told = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            if let CoreEvent::ChangeFailed { why, .. } = event {
+                told.push(why);
+            }
+        }
+        told
+    };
+    for (at, (refusal, why)) in refusals.into_iter().enumerate() {
+        mailbox.refuse_item(&format!("m-{}", at + 1), refusal);
+        assert_eq!(told(ids[at]).await, [why], "{refusal}");
+    }
+    mailbox.go_away_for(&["UpdateItem"]);
+    assert_eq!(told(ids[4]).await, [ChangeFailure::Unsaid]);
+    mailbox.go_away_for(&[]);
+    mailbox.hang_up_on("UpdateItem");
+    assert_eq!(told(ids[5]).await, [ChangeFailure::Unanswered]);
 }
 
 /// A draft in Deleted Items, here after a sync.

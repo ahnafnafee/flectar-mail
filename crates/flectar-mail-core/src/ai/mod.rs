@@ -1650,6 +1650,7 @@ mod tests {
             attachments: vec![],
             list_unsubscribe: None,
             list_unsubscribe_post: None,
+            list_post: None,
             via: None,
             sender_verification: Default::default(),
             send_state: None,
@@ -1661,6 +1662,7 @@ mod tests {
             receipt_request: None,
             returned_receipts: Vec::new(),
             shows_messages_inside: false,
+            text_repair: Default::default(),
         }
     }
 
