@@ -445,7 +445,7 @@ pub(super) fn picker_rows_of(
     id: i32,
 ) -> Vec<MailMessage> {
     if source == "open" {
-        let Some(row) = crate::reader_host::row(state, reader) else {
+        let Some(mut row) = crate::reader_host::row(state, reader) else {
             return Vec::new();
         };
         // A draft shown outside Drafts moves by itself, not with the mail
@@ -453,10 +453,13 @@ pub(super) fn picker_rows_of(
         let draft = crate::reader_host::shown_message(state, reader)
             .filter(MailMessage::is_draft_elsewhere)
             .and_then(|_| crate::reader_host::shown_conversation_message(state, reader));
-        return vec![MailMessage {
-            message_id: draft.or(row.message_id),
-            ..row
-        }];
+        if draft.is_some() {
+            row.message_id = draft;
+            // The row's own drafts can be in Drafts, which this one is not.
+            row.rights.unsent = false;
+            row.rights.remove |= row.account_uses_labels;
+        }
+        return vec![row];
     }
     let state = state.borrow();
     picker_ids(&state, source, id)
