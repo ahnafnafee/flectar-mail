@@ -266,6 +266,22 @@ impl<T> Fixture<T> {
             .unwrap()
     }
 
+    /// The user writes the draft `id` on this device.
+    async fn write_draft(&self, id: i64, subject: &'static str) {
+        self.ctx
+            .db
+            .write(move |conn| {
+                conn.execute("INSERT INTO drafts_meta (message_id) VALUES (?1)", [id])?;
+                conn.execute(
+                    "UPDATE messages SET subject = ?2 WHERE id = ?1",
+                    params![id, subject],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+
     /// Takes `kind` on the message `message_id` as the user does: here at
     /// once, and queued for the server.
     async fn act(&self, message_id: i64, kind: ActionKind, folder: Option<i64>) {
@@ -1340,6 +1356,30 @@ async fn an_exchange_account_is_back_soon_after_its_server() {
     );
     server
         .passes(|| commands.try_send(SyncCmd::RunActions).unwrap())
+        .await;
+    for task in tasks {
+        task.abort();
+    }
+}
+
+#[tokio::test]
+async fn an_exchange_account_tries_once_the_network_is_back() {
+    let server = crate::sync::outage::Outage::start().await;
+    let fixture = fixture(&Mailbox::new()).await;
+    let config = at_port(&fixture.config, server.port);
+    let (commands, rx) = mpsc::channel(8);
+    let (_bodies, body_rx) = mpsc::channel(8);
+    let (_settings, settings_rx) = watch::channel(config.settings.clone());
+    let tasks = spawn(
+        fixture.ctx.clone(),
+        config,
+        rx,
+        body_rx,
+        settings_rx,
+        FolderChecks::default(),
+    );
+    server
+        .is_tried_once_the_network_is_back(|| commands.try_send(SyncCmd::NetworkBack).unwrap())
         .await;
     for task in tasks {
         task.abort();

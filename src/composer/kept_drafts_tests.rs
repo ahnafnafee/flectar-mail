@@ -1,7 +1,7 @@
 //! What a message being written keeps when it's saved half done.
 
 use super::kept::Upload;
-use super::tests::{Setup, setup};
+use super::tests::{Setup, setup, setup_on};
 use super::*;
 use flectar_mail_core::accounts::credentials::DevelopmentFileCredentialStore;
 use flectar_mail_core::models::MissingFile;
@@ -9,7 +9,20 @@ use std::sync::Arc;
 
 /// [`setup`] with a core of its own, whose account 1 is the one composers send from.
 fn setup_with_core() -> (Setup, CoreMailSource) {
-    let setup = setup();
+    with_core(setup())
+}
+
+/// [`setup_with_core`] on a runtime like the app's, whose threads load a draft while the
+/// window waits for it.
+fn setup_that_loads_drafts() -> (Setup, CoreMailSource) {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build();
+    with_core(setup_on(runtime.unwrap()))
+}
+
+fn with_core(setup: Setup) -> (Setup, CoreMailSource) {
     let data = setup._dir.path().join("data");
     let core = setup
         ._runtime
@@ -74,6 +87,118 @@ fn quitting_keeps_a_message_with_half_a_recipient() {
     setup.composers.show_draft(&setup.app, draft);
     let ui = setup.app.global::<ComposerUi>();
     assert_eq!(ui.get_to(), "ben@example.test, anna");
+}
+
+/// The composer of a draft that may have been sent says so, where it can be
+/// sent again (#1621).
+#[test]
+fn a_draft_that_may_be_out_says_so_when_it_opens() {
+    let (setup, core) = setup_with_core();
+    setup.app.invoke_open_compose("ben@example.test".into());
+    let session = setup.composers.in_app().unwrap();
+    session.host().unwrap().ui().set_subject("Plans".into());
+    save_open_messages();
+    let draft_id = drafts(&setup, &core)[0];
+    let opened = |uncertain: bool| {
+        setup
+            ._runtime
+            .block_on(core.file_core().db.write(move |conn| {
+                conn.execute("DELETE FROM pending_actions", [])?;
+                conn.execute(
+                    "INSERT INTO pending_actions
+                         (account_id, kind, message_id, payload, state, created_at)
+                     VALUES (1, 'send', ?1, json_object('uncertain', json(?2)), 'failed', 1)",
+                    (draft_id, uncertain.to_string()),
+                )?;
+                Ok(())
+            }))
+            .unwrap();
+        let (draft, _hold) = setup
+            ._runtime
+            .block_on(core.draft_to_edit(draft_id))
+            .unwrap();
+        if let Some(open) = setup.composers.in_app() {
+            open.dispose();
+        }
+        setup.composers.show_draft(&setup.app, draft);
+        let ui = setup.app.global::<ComposerUi>();
+        (ui.get_message().key.to_string(), ui.get_notice_is_error())
+    };
+    let asks = "This message may already have been sent. If you send it again, it may arrive twice. Your draft is kept.";
+    assert_eq!(opened(true), (asks.to_owned(), true));
+    assert_ne!(opened(false).0, asks);
+}
+
+/// The notice of a message that may have been sent ends once its draft is
+/// open. Why one doesn't open is said, and the user counts as told only of
+/// what they could read (#1621).
+#[test]
+fn the_notice_of_a_message_that_may_be_out_ends_with_its_draft_open() {
+    let (setup, core) = setup_with_core();
+    crate::undo::install(
+        &setup.app,
+        &setup.composers.state,
+        setup._runtime.handle(),
+        crate::ExternalUrlOpener::default(),
+    );
+    let write = |sql: &'static str| {
+        setup
+            ._runtime
+            .block_on(
+                core.file_core()
+                    .db
+                    .write(move |conn| Ok(conn.execute_batch(sql)?)),
+            )
+            .unwrap()
+    };
+    let told = || {
+        setup
+            ._runtime
+            .block_on(core.file_core().db.read(|conn| {
+                Ok(conn.query_row(
+                    "SELECT json_extract(payload, '$.uncertainTold') IS 1
+                     FROM pending_actions WHERE id = 21",
+                    [],
+                    |row| row.get::<_, bool>(0),
+                )?)
+            }))
+            .unwrap()
+    };
+    write(
+        "INSERT INTO messages (id, account_id, subject, from_addr, date, is_draft)
+         VALUES (11, 1, 'Plans', 'me@example.test', 1, 1);
+         INSERT INTO pending_actions (id, account_id, kind, message_id, payload, state, created_at)
+         VALUES (21, 1, 'send', 11, '{\"uncertain\":true}', 'failed', 1);",
+    );
+    let notice = setup.app.global::<Notice>();
+    crate::undo::sends_uncertain(&setup.app);
+    assert!(notice.get_shown() && !told());
+    // Gone since, as on another device.
+    write(
+        "UPDATE pending_actions SET message_id = NULL;
+         DELETE FROM messages WHERE id = 11;",
+    );
+    notice.invoke_act();
+    assert!(notice.get_shown());
+    assert_eq!(notice.get_message().key, "Could not open draft: {}");
+    assert!(!told());
+    notice.invoke_dismiss();
+
+    write(
+        "INSERT INTO messages (id, account_id, subject, from_addr, date, is_draft)
+         VALUES (11, 1, 'Plans', 'me@example.test', 1, 1);
+         INSERT INTO message_bodies (message_id, text_body) VALUES (11, 'Hello.');
+         UPDATE pending_actions SET message_id = 11;",
+    );
+    crate::undo::sends_uncertain(&setup.app);
+    assert_eq!(notice.get_action(), "open-draft");
+    notice.invoke_act();
+    assert!(!notice.get_shown() && told());
+    assert_eq!(
+        setup.app.global::<ComposerUi>().get_subject(),
+        "Plans",
+        "the draft is open"
+    );
 }
 
 #[test]
@@ -702,7 +827,7 @@ fn a_discard_that_fails_is_told() {
         &setup.app,
         &setup.composers.state,
         setup._runtime.handle(),
-        ExternalUrlOpener::default(),
+        crate::ExternalUrlOpener::default(),
     );
     on_a_server(&setup, &core);
     setup.app.invoke_open_compose("ben@example.test".into());
@@ -819,4 +944,88 @@ fn a_phone_keeps_messages_at_once_and_uploads_them_when_it_is_hidden() {
     });
     assert_eq!(session.upload_when_hidden(false), Upload::Now);
     assert_eq!(session.upload_when_hidden(true), Upload::No);
+}
+
+/// A draft whose text is still on the server opens once it is here, and the user reads why if
+/// it doesn't come. The draft asked for last is the one that opens, beside a message that was
+/// started meanwhile.
+#[test]
+fn a_draft_opens_once_its_text_came_from_the_server() {
+    let (setup, core) = setup_that_loads_drafts();
+    crate::undo::install(
+        &setup.app,
+        &setup.composers.state,
+        setup._runtime.handle(),
+        crate::ExternalUrlOpener::default(),
+    );
+    let sql = |sql: &'static str| {
+        let store = core.file_core();
+        let ran = store.db.write(move |conn| Ok(conn.execute_batch(sql)?));
+        setup._runtime.block_on(ran).unwrap();
+    };
+    sql(
+        "INSERT INTO folders (id, account_id, path, role) VALUES (65, 1, 'Drafts', 'drafts');
+         INSERT INTO threads (id, account_id, subject_norm, last_message_at, message_count)
+           VALUES (60, 1, 'plans', 5, 2);
+         INSERT INTO messages (id, account_id, thread_id, folder_id, subject, from_addr, to_json,
+                               date, is_read, is_outgoing, is_draft)
+           VALUES (61, 1, 60, 65, 'Plans', 'me@example.test',
+                   '[{\"email\":\"ben@example.test\"}]', 4, 1, 1, 1),
+                  (62, 1, 60, 65, 'More plans', 'me@example.test', '[]', 5, 1, 1, 1);",
+    );
+    let row = |id| MailMessage {
+        message_id: Some(id),
+        thread_id: Some(60),
+        account_id: 1,
+        label: "DRAFT".into(),
+        ..Default::default()
+    };
+    let composers = &setup.composers;
+    let told = || {
+        let notice = setup.app.global::<Notice>();
+        notice.get_shown().then(|| notice.get_message().key)
+    };
+
+    composers.load_draft(&setup.app, &core, &row(61), ReaderKey::Main);
+    assert_eq!(
+        told().unwrap(),
+        "This message couldn't be downloaded. Check the connection and try again."
+    );
+    sql("UPDATE accounts SET sync_state = 'needs_reauth'");
+    composers.load_draft(&setup.app, &core, &row(61), ReaderKey::Main);
+    assert_eq!(
+        told().unwrap(),
+        "Sign in again on this device to keep getting mail."
+    );
+    assert!(composers.in_app().is_none());
+
+    sql("INSERT INTO message_bodies (message_id, text_body)
+         VALUES (61, 'See you there'), (62, 'And then')");
+    let loaded = |id| {
+        let loaded = setup._runtime.block_on(core.load_draft(&row(id)));
+        assert!(loaded.is_ok());
+        loaded
+    };
+    let asked = composers.drafts_asked.get();
+    let arrived = |asked, loaded| {
+        composers.draft_arrived(&setup.app, asked, loaded, ReaderKey::Main);
+    };
+    crate::undo::loading(&setup.app);
+    arrived(asked - 1, loaded(62));
+    assert!(composers.in_app().is_none(), "another one was asked for");
+    assert_eq!(told().unwrap(), "Loading message…");
+    arrived(asked - 1, Err(DraftRefused::NotDownloaded));
+    assert_eq!(told().unwrap(), "This message couldn't be downloaded.");
+
+    crate::undo::loading(&setup.app);
+    arrived(asked, loaded(61));
+    assert_eq!(told(), None);
+    let open = composers.in_app().unwrap();
+    assert_eq!(open.intent.borrow().draft_id, Some(61));
+
+    arrived(asked, loaded(62));
+    let still = composers.in_app().unwrap();
+    assert!(Rc::ptr_eq(&open, &still));
+    let beside = composers.holding_draft(62).unwrap();
+    assert!(!beside.is_in_app());
 }

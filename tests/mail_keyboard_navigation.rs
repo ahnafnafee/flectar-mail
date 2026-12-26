@@ -26,6 +26,7 @@ slint::slint! {
     export { LabelKey, Shortcut, Shortcuts } from "../ui/shortcuts.slint";
     export { DigitKey, LabelKeys } from "../ui/label-keys.slint";
     export { KeyChord, KeyboardKeys } from "../ui/components/kbd.slint";
+    export { AppIcon } from "../ui/app-icon.slint";
     export { TabsUi } from "../ui/components/tabs-ui.slint";
     export { WholeListUi } from "../ui/whole-list.slint";
     import { AppTheme } from "../ui/design-system.slint";
@@ -108,7 +109,7 @@ slint::slint! {
         in-out property <bool> reader-empty: false;
         in-out property <bool> replacing: false;
         in-out property <string> query;
-        out property <string> page: view.compact-page;
+        in-out property <string> page <=> view.compact-page;
         out property <bool> list-ring: view.list-focus-visible;
         callback selected(int);
         callback closed();
@@ -1063,6 +1064,18 @@ fn mail_shortcuts_act_on_what_has_focus() {
     chord(ui.window(), Key::Shift, "A");
     assert!(take().is_empty(), "Shift+A is not Archive");
 
+    // Mail with nothing to archive keeps the cursor, and that isn't refused.
+    let refused = Rc::new(Cell::new(false));
+    let told = refused.clone();
+    ui.global::<MailLimitsUi>()
+        .on_refused(move |_, _| told.set(true));
+    archives_nothing(&ui, true);
+    key(ui.window(), "a");
+    assert!(take().is_empty());
+    assert_eq!(selected.get(), 2);
+    assert!(!refused.get());
+    archives_nothing(&ui, false);
+
     put_in_trash(&ui, true);
     selected.set(-1);
     key(ui.window(), Key::Delete);
@@ -1135,6 +1148,16 @@ fn mail_shortcuts_act_on_what_has_focus() {
     assert_eq!(searched.borrow().as_str(), "d");
 }
 
+fn archives_nothing(ui: &MailViewKeyboardHarness, nothing: bool) {
+    let entries = ui.get_entries();
+    let entries = entries.iter().map(|mut entry| {
+        entry.email.limits.archives_nothing = nothing;
+        entry.email.limits.no_archive = nothing;
+        entry
+    });
+    ui.set_entries(ModelRc::new(VecModel::from_iter(entries)));
+}
+
 /// Whether the listed mail is in Trash.
 fn put_in_trash(ui: &MailViewKeyboardHarness, in_trash: bool) {
     let entries = ui.get_entries();
@@ -1179,7 +1202,7 @@ fn keys_leave_mail_where_its_folder_keeps_it() {
     let refused = Rc::new(Cell::new(0));
     let count = refused.clone();
     ui.global::<MailLimitsUi>()
-        .on_refused(move || count.set(count.get() + 1));
+        .on_refused(move |_, _| count.set(count.get() + 1));
     let take = || std::mem::take(&mut *acted.borrow_mut());
     ui.show().unwrap();
     ui.invoke_focus_list();
@@ -1468,6 +1491,7 @@ fn number_keys_label_what_has_focus() {
 
 #[test]
 fn the_label_menu_shows_each_labels_key_as_a_shortcut() {
+    use slint::platform::Key;
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
     let ui = MailViewKeyboardHarness::new().unwrap();
@@ -1496,37 +1520,67 @@ fn the_label_menu_shows_each_labels_key_as_a_shortcut() {
     render(&window, 1200, 600, "label-menu");
 
     // What screen readers say after each label's name, which is the key the
-    // menu draws.
+    // menu draws. A narrow window has a card in the menu's place.
     let described = || {
         render(&window, 1200, 600, "label-menu");
-        let popups = WindowInner::from_pub(ui.window()).active_popups();
-        let menu = ItemRc::new_root(popups.last().expect("the label menu").component.clone());
-        ["Family", "Travel", "Receipts"].map(|name| {
-            let found = menu.visit_descendants(|item| {
-                if item
-                    .accessible_string_property(AccessibleStringProperty::Checkable)
-                    .is_some()
-                    && item
-                        .accessible_string_property(AccessibleStringProperty::Label)
-                        .as_deref()
-                        == Some(name)
-                {
-                    std::ops::ControlFlow::Break(
-                        item.accessible_string_property(AccessibleStringProperty::Description)
-                            .unwrap_or_default()
-                            .to_string(),
-                    )
-                } else {
-                    std::ops::ControlFlow::Continue(())
-                }
-            });
-            found.unwrap_or_else(|| panic!("no {name} in the menu"))
-        })
+        let inner = WindowInner::from_pub(ui.window());
+        let popups = inner.active_popups();
+        let menu = ItemRc::new_root(match popups.last() {
+            Some(popup) => popup.component.clone(),
+            None => inner.component(),
+        });
+        ["Family", "Travel", "Receipts"]
+            .map(|name| {
+                let found = menu.visit_descendants(|item| {
+                    if item
+                        .accessible_string_property(AccessibleStringProperty::Checkable)
+                        .is_some()
+                        && item
+                            .accessible_string_property(AccessibleStringProperty::Label)
+                            .as_deref()
+                            == Some(name)
+                    {
+                        std::ops::ControlFlow::Break(item.clone())
+                    } else {
+                        std::ops::ControlFlow::Continue(())
+                    }
+                });
+                found.unwrap_or_else(|| panic!("no {name} in the menu"))
+            })
+            .map(|row| {
+                row.accessible_string_property(AccessibleStringProperty::Description)
+                    .unwrap_or_default()
+                    .to_string()
+            })
     };
-    assert_eq!(
-        described(),
-        ["Keyboard shortcut, 1", "Keyboard shortcut, 2", ""]
-    );
+    let keys = ["Keyboard shortcut, 1", "Keyboard shortcut, 2", ""];
+    assert_eq!(described(), keys);
+
+    // Phones and tablets don't show them.
+    let system = ui.global::<AppIcon>();
+    for (platform, expected) in [("ohos", ["", "", ""]), ("linux", keys)] {
+        system.set_platform(platform.into());
+        assert_eq!(described(), expected, "{platform}");
+    }
+
+    // The card of a narrow window does, but not that of a phone.
+    let inner = WindowInner::from_pub(ui.window());
+    key(ui.window(), Key::Escape);
+    assert!(inner.active_popups().is_empty(), "Escape closes the menu");
+    ui.set_compact(true);
+    ui.set_page("message".into());
+    render(&window, 1200, 600, "label-menu");
+    shown(
+        ui.window(),
+        AccessibleStringProperty::Id,
+        "message-label-button",
+    )
+    .accessible_action(&AccessibilityAction::Default);
+    for (platform, expected) in [("ohos", ["", "", ""]), ("linux", keys)] {
+        system.set_platform(platform.into());
+        assert_eq!(described(), expected, "{platform}, in the card");
+    }
+    assert!(inner.active_popups().is_empty(), "the card is no popup");
 
     // Settings can give a label another key, and take its key away.
     let shortcuts = ui.global::<Shortcuts>();
@@ -1537,11 +1591,8 @@ fn the_label_menu_shows_each_labels_key_as_a_shortcut() {
     shortcuts.set_label_2(ModelRc::default());
     assert_eq!(described(), ["Keyboard shortcut, W", "", ""]);
 
-    // A key that is off, or that a phone doesn't have, isn't shown.
+    // A key that is off isn't shown.
     shortcuts.set_single_keys(false);
-    assert_eq!(described(), ["", "", ""]);
-    shortcuts.set_single_keys(true);
-    ui.set_compact(true);
     assert_eq!(described(), ["", "", ""]);
 }
 

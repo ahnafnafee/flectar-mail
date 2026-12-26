@@ -1219,3 +1219,102 @@ async fn undo_of_a_mark_reaches_the_server_after_a_lost_answer() {
     let plain = [1, 2].map(|uid| stored(uid, &name(uid), &[]));
     assert_eq!(world.server.mailbox("INBOX"), plain);
 }
+
+/// `$muted` goes to the folders that keep it. Elsewhere the choice stays this
+/// device's, whether the UIDs are known or not.
+#[tokio::test]
+async fn mute_goes_where_the_folder_keeps_it() {
+    for (permanent, kept) in [
+        (Some("\\Seen \\*"), true),
+        (Some("\\Seen $Muted"), true),
+        (Some("\\Seen"), false),
+        (None, false),
+    ] {
+        for uid_validity in [7, 8] {
+            let ways = Ways {
+                permanent,
+                uid_validity,
+                ..Default::default()
+            };
+            let mut world = World::new(1..=1, ways).await;
+            let threads = world.core.db.read(|conn| {
+                let mut threads = conn.prepare("SELECT id FROM threads WHERE id = 1")?;
+                let threads = threads.query_map([], |row| row.get(0))?;
+                Ok(threads.collect::<rusqlite::Result<Vec<i64>>>()?)
+            });
+            let threads = threads.await.unwrap();
+            let done = world.core.ignore_threads(threads).await.unwrap();
+            world.run().await;
+            let flags = |world: &World| world.server.mailbox("INBOX")[0].flags.clone();
+            let case = format!("{permanent:?} {uid_validity}");
+            let there: &[&str] = if kept { &["$muted"] } else { &[] };
+            assert_eq!(flags(&world), there, "{case}");
+            world.core.undo_ignore(done).await.unwrap();
+            world.run().await;
+            assert!(flags(&world).is_empty(), "{case}");
+            let outcomes = world.outcomes().await;
+            assert!(
+                outcomes.iter().all(|(_, state, _)| state == "done"),
+                "{case} {outcomes:?}"
+            );
+            let commands = world.server.commands();
+            let stored = commands.iter().any(|command| command.contains("STORE"));
+            assert_eq!(stored, kept, "{case} {commands:?}");
+        }
+    }
+}
+
+/// Undo of labels changes just what they changed: mail that had one keeps
+/// it, and so does mail that got another one since. One that was deleted
+/// since stays off, and the rest comes back.
+#[tokio::test]
+async fn undo_of_labels_gives_each_message_what_it_had() {
+    let mut world = World::new(1..=3, Ways::default()).await;
+    let labels = world.core.db.write(|conn| {
+        let save = |name| -> Result<i64> {
+            Ok(repo::labels::save(conn, None, name, "#123456", 0, Some(1))?.id)
+        };
+        Ok([save("Work")?, save("Trip")?, save("Later")?])
+    });
+    let [work, trip, later] = labels.await.unwrap();
+    let label = |id| ActionParams {
+        label_id: Some(id),
+        ..Default::default()
+    };
+    let (add, remove) = (ActionKind::AddLabel, ActionKind::RemoveLabel);
+    let on_server = |world: &World| {
+        let inbox = world.server.mailbox("INBOX");
+        inbox.into_iter().map(|mail| mail.flags).collect::<Vec<_>>()
+    };
+    world.perform_with(add, [2], label(work)).await;
+    world.perform_with(add, [3], label(trip)).await;
+    world.run().await;
+
+    let added = world.perform_with(add, 1..=3, label(work)).await;
+    assert_eq!(added.len(), 2);
+    world.run().await;
+    world.perform_with(add, [1], label(later)).await;
+    assert!(world.core.undo_actions(added).await.unwrap());
+    world.run().await;
+    assert_eq!(
+        on_server(&world),
+        [vec!["later"], vec!["work"], vec!["trip"]]
+    );
+
+    let mut removed = world.perform_with(remove, 1..=3, label(work)).await;
+    removed.extend(world.perform_with(remove, 1..=3, label(trip)).await);
+    assert_eq!(removed.len(), 2);
+    world.run().await;
+    let deleted = world
+        .core
+        .db
+        .write(move |conn| repo::labels::delete(conn, trip));
+    deleted.await.unwrap();
+    let undone = world.core.undo_actions(removed).await;
+    assert!(
+        matches!(&undone, Err(CoreError::NotFound(why)) if why == repo::labels::GONE),
+        "{undone:?}"
+    );
+    world.run().await;
+    assert_eq!(on_server(&world), [vec!["later"], vec!["work"], vec![]]);
+}
