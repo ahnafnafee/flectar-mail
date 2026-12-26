@@ -557,8 +557,8 @@ component MailRowSwipe inherits Rectangle {
 export component MailListPane inherits FocusScope {
     enabled: false;
     in property <bool> compact: false;
-    // Phones check mail by pulling the list down.
-    private property <bool> pull-refreshes: root.compact && PullRefresh.native;
+    // Touch gestures are specific to phones, not narrow desktop windows.
+    private property <bool> mobile: root.compact && PullRefresh.native;
     // Single-surface navigation is also used by the desktop Minimal layout;
     // keep it separate from compact sizing so desktop controls stay dense.
     in property <bool> single-pane-navigation: root.compact;
@@ -1240,7 +1240,7 @@ export component MailListPane inherits FocusScope {
                                 clear-accessible-id: "mail-clear-search-button";
                                 show-save-search: true;
                                 show-search-tips: true;
-                                show-refresh: MailListMetrics.titled-head ? root.compact && !root.pull-refreshes : !root.pull-refreshes;
+                                show-refresh: MailListMetrics.titled-head ? root.compact && !root.mobile : !root.mobile;
                                 refresh-enabled: !root.sync_in_progress;
                                 refresh-tooltip: root.sync_in_progress ? @tr("Synchronizing mail") : @tr("Check for new mail");
                                 refresh-accessible-id: "mail-refresh-button";
@@ -1456,7 +1456,7 @@ export component MailListPane inherits FocusScope {
                     clip: true;
 
                     list-swipe := MailListSwipe {
-                        enabled: root.compact && PullRefresh.native && !root.selection-mode && !root.loading;
+                        enabled: root.mobile && !root.selection-mode && !root.loading;
                         entries: root.list_entries;
                         // Never expose a permanent deletion as a swipe.
                         can-trash: !root.trash_view && !root.spam_view;
@@ -1645,8 +1645,9 @@ export component MailListPane inherits FocusScope {
                                     : self.hovered ? root.muted-control-bg
                                     : mail-data.unread && !entry.is_header ? (TabStripMetrics.layered ? root.accent.with-alpha(0.08) : root.surface.mix(root.accent, 0.92))
                                     : TabStripMetrics.layered ? transparent : root.surface;
-                                private property <bool> touch-pending: false;
-                                private property <bool> long-press-triggered: false;
+                                private property <int> touch-id: -1;
+                                private property <bool> touch-pending: self.touch-id >= 0 && self.touch-id == mail-data.id;
+                                changed touch-pending => { if !self.touch-pending { self.touch-id = -1; } }
                                 // The latest press checked messages or opened the menu, so
                                 // the double-click it may complete opens no window.
                                 private property <bool> modified-press: false;
@@ -1704,13 +1705,17 @@ export component MailListPane inherits FocusScope {
                                 }
 
                                 Timer {
-                                    interval: 1s;
+                                    interval: root.mobile ? 450ms : 1s;
                                     running: !entry.is_header && mail-row.touch-pending;
                                     triggered => {
-                                        mail-row.touch-pending = false;
-                                        mail-row.long-press-triggered = true;
-                                        root.set_email_checked(mail-data.id, true);
-                                        root.anchor-at(mail-data.id);
+                                        mail-row.touch-id = -1;
+                                        if list-swipe.swiping { return; }
+                                        if root.mobile && !root.selection-mode {
+                                            root.open-preview(mail-data);
+                                        } else {
+                                            root.set_email_checked(mail-data.id, true);
+                                            root.anchor-at(mail-data.id);
+                                        }
                                     }
                                 }
 
@@ -1798,12 +1803,11 @@ export component MailListPane inherits FocusScope {
                                                         root.toggle-check(mail-data.id);
                                                     } else if KeyboardKeys.apple && event.modifiers.meta {
                                                         // Control-click is a Mac's secondary click.
-                                                        root.open-row-menu(mail-data.id, mail-data.starred, mail-data.unread, mail-row.local-mail, row-hit.absolute-position.x + row-hit.mouse-x, row-hit.absolute-position.y + row-hit.mouse-y);
+                                                        root.open-row-menu(mail-data, row-hit.absolute-position.x + row-hit.mouse-x, row-hit.absolute-position.y + row-hit.mouse-y, false);
                                                     } else if root.compact {
                                                         mail-row.touch-start-x = row-hit.mouse-x;
                                                         mail-row.touch-start-y = row-hit.mouse-y;
-                                                        mail-row.long-press-triggered = false;
-                                                        mail-row.touch-pending = true;
+                                                        mail-row.touch-id = mail-data.id;
                                                     } else {
                                                         root.pointer-focus(mail-data.id);
                                                         root.anchor-at(mail-data.id);
@@ -1815,14 +1819,12 @@ export component MailListPane inherits FocusScope {
                                                     && mail-row.touch-pending
                                                     && (abs(row-hit.mouse-x - mail-row.touch-start-x) > 8px
                                                         || abs(row-hit.mouse-y - mail-row.touch-start-y) > 8px)) {
-                                                    mail-row.touch-pending = false;
+                                                    mail-row.touch-id = -1;
                                                 }
                                                 if (root.compact
                                                     && (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel)) {
-                                                    let activate = event.kind == PointerEventKind.up
-                                                        && mail-row.touch-pending
-                                                        && !mail-row.long-press-triggered;
-                                                    mail-row.touch-pending = false;
+                                                    let activate = event.kind == PointerEventKind.up && mail-row.touch-pending;
+                                                    mail-row.touch-id = -1;
                                                     if activate && abs(row-hit.mouse-x - mail-row.touch-start-x) <= 8px
                                                         && abs(row-hit.mouse-y - mail-row.touch-start-y) <= 8px {
                                                         root.pointer-focus(mail-data.id);
@@ -1833,10 +1835,9 @@ export component MailListPane inherits FocusScope {
                                                             root.select_email(mail-data.id);
                                                         }
                                                     }
-                                                    mail-row.long-press-triggered = false;
                                                 }
                                                 if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
-                                                    root.open-row-menu(mail-data.id, mail-data.starred, mail-data.unread, mail-row.local-mail, row-hit.absolute-position.x + row-hit.mouse-x, row-hit.absolute-position.y + row-hit.mouse-y);
+                                                    root.open-row-menu(mail-data, row-hit.absolute-position.x + row-hit.mouse-x, row-hit.absolute-position.y + row-hit.mouse-y, false);
                                                 }
                                             }
                                             // A double-click opens the conversation in a window
@@ -2165,7 +2166,7 @@ export component MailListPane inherits FocusScope {
                                                                     root.copy-code(mail-data.id, mail-data.verification_code, mail-data.verification_code_spelled);
                                                                 }
                                                                 context-menu-requested(x, y) => {
-                                                                    root.open-row-menu(mail-data.id, mail-data.starred, mail-data.unread, mail-row.local-mail, x, y);
+                                                                    root.open-row-menu(mail-data, x, y, false);
                                                                 }
                                                                 open-in-tab-requested(background) => {
                                                                     if TabsUi.enabled { TabsUi.open-conversation(mail-data.id, background); }
@@ -2205,7 +2206,7 @@ export component MailListPane inherits FocusScope {
                                                                         mail-data.attachment.id);
                                                                 }
                                                                 context-menu-requested(x, y) => {
-                                                                    root.open-row-menu(mail-data.id, mail-data.starred, mail-data.unread, mail-row.local-mail, x, y);
+                                                                    root.open-row-menu(mail-data, x, y, false);
                                                                 }
                                                                 open-in-tab-requested(background) => {
                                                                     if TabsUi.enabled { TabsUi.open-conversation(mail-data.id, background); }
@@ -2348,7 +2349,8 @@ export component MailListPane inherits FocusScope {
                                             row-check := SelectionCheckBox {
                                                 // Keep the control in the keyboard focus order even before hover.
                                                 opacity: mail-data.checked || root.selection-mode || (!root.compact && (row-hit.has-hover || self.focus-visible)) ? 1 : 0;
-                                                enabled: !root.compact || root.selection-mode || mail-data.checked;
+                                                enabled: !root.compact || root.selection-mode || mail-data.checked
+                                                    || (root.mobile && root.show-avatars);
                                                 x: root.show-avatars ? MailListMetrics.avatar-x : 0px;
                                                 // Over the avatar, in every list density.
                                                 y: root.show-avatars ? root.avatar-top : (parent.height - self.height) / 2;
@@ -2521,23 +2523,48 @@ export component MailListPane inherits FocusScope {
                     }
                 }
 
-    // The right-click menu of the list's rows, one for them all.
+    // Right-click and mobile preview share one action menu across all rows.
     private property <int> row-menu-id: -1;
     private property <bool> row-menu-starred: false;
     private property <bool> row-menu-unread: false;
     // Local mail has no archive or spam.
     private property <bool> row-menu-local: false;
+    private property <bool> previewing: false;
+    private property <string> preview-title;
+    private property <string> preview-byline;
+    private property <string> preview-text;
+    private property <length> preview-width: clamp(root.width - 32px, 1px, 360px);
 
-    function open-row-menu(id: int, starred: bool, unread: bool, local: bool, x: length, y: length) {
-        root.row-menu-id = id;
-        root.row-menu-starred = starred;
-        root.row-menu-unread = unread;
-        root.row-menu-local = local;
+    // Preview the cached list snippet without opening or marking the mail.
+    function open-preview(email: EmailRow) {
+        root.preview-title = email.subject == "" ? @tr("(No subject)") : email.subject;
+        root.preview-byline = email.sender == "" ? email.address : email.sender;
+        root.preview-text = email.preview;
+        root.open-row-menu(email,
+            root.absolute-position.x + (root.width - root.preview-width) / 2, root.absolute-position.y + 16px, true);
+    }
+
+    function open-row-menu(email: EmailRow, x: length, y: length, preview: bool) {
+        root.previewing = preview;
+        root.row-menu-id = email.id;
+        root.row-menu-starred = email.starred;
+        root.row-menu-unread = email.unread;
+        root.row-menu-local = email.account_id == LocalMailUi.account-id;
         row-menu.open-at(x, y, false);
     }
 
     row-menu := PopupMenu {
+        compact: root.previewing;
+        min-menu-width: root.previewing ? root.preview-width : 128px;
+        max-menu-width: root.previewing ? root.preview-width : 360px;
+        max-menu-height: root.previewing ? max(1px, root.height - 32px) : 600px;
+        label: root.previewing ? @tr("Message preview") : "";
+        preview-title: root.previewing ? root.preview-title : "";
+        preview-byline: root.preview-byline;
+        preview-text: root.preview-text;
         entries: [
+            { id: "open", title: @tr("Open message"), hidden: !root.previewing },
+            { id: "select", title: @tr("Select"), hidden: !root.previewing },
             { id: "open-tab", title: @tr("Open in new tab"), hidden: !TabsUi.enabled },
             { id: "open-window", title: @tr("Open in new window"), shortcut: Shortcuts.menu-text(Shortcuts.open-message-in-window), hidden: !ReaderWindows.available },
             {
@@ -2567,7 +2594,12 @@ export component MailListPane inherits FocusScope {
             },
         ];
         activated(id, index) => {
-            if id == "open-tab" {
+            if id == "open" {
+                root.select_email(root.row-menu-id);
+            } else if id == "select" {
+                root.set_email_checked(root.row-menu-id, true);
+                root.anchor-at(root.row-menu-id);
+            } else if id == "open-tab" {
                 TabsUi.open-conversation(root.row-menu-id, true);
             } else if id == "open-window" {
                 ReaderWindows.open(root.row-menu-id);

@@ -233,6 +233,11 @@ export component PopupMenu {
     // such as the address of a link pressed on a phone, in three lines at
     // most, as shadcn's DropdownMenuLabel heads a menu.
     in property <string> header;
+    // A preview shares the menu's scroll area, so the actions stay reachable
+    // even on a short screen or at a large text size.
+    in property <string> preview-title;
+    in property <string> preview-byline;
+    in property <string> preview-text;
     in property <length> min-menu-width: 128px;
     in property <length> max-menu-width: 360px;
     in property <length> max-menu-height: 600px;
@@ -529,6 +534,41 @@ export component PopupMenu {
                         width: parent.width;
                         padding: 4px;
                         alignment: start;
+
+                        if root.preview-title != "" && root.page == "" : VerticalLayout {
+                            padding-top: 12px;
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            padding-bottom: 6px;
+                            spacing: 6px;
+                            Text {
+                                text: root.preview-byline;
+                                font-size: TypeScale.secondary;
+                                color: AppTheme.secondary;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: root.preview-title;
+                                font-size: TypeScale.subtitle;
+                                font-weight: 600;
+                                color: AppTheme.title;
+                                wrap: word-wrap;
+                                max-lines: 2;
+                                overflow: elide;
+                            }
+                            if root.preview-text != "" : Text {
+                                text: root.preview-text;
+                                font-size: TypeScale.body;
+                                color: AppTheme.body;
+                                wrap: word-wrap;
+                                max-lines: 4;
+                                overflow: elide;
+                            }
+                            Rectangle {
+                                height: 1px;
+                                background: AppTheme.control-edge;
+                            }
+                        }
 
                         if root.header != "" && root.page == "" : Rectangle {
                             // As wide as the header on one line, so the menu

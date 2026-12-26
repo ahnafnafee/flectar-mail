@@ -38,6 +38,7 @@ slint::slint! {
         in-out property <bool> trash-view: false;
         in-out property <int> refreshes: 0;
         in-out property <int> compositions: 0;
+        in-out property <int> checked-id: -1;
         callback selected(int);
         callback row-action(int, string);
         init => { MotionSettings.enabled = false; }
@@ -63,6 +64,7 @@ slint::slint! {
             border-subtle: #303030;
             accent: #5ca3ff;
             select_email(id) => { root.selected(id); }
+            set_email_checked(id, checked) => { root.checked-id = checked ? id : 0; }
             check_mail_in_view => { root.refreshes += 1; }
             open_compose => { root.compositions += 1; }
             message_action_for_email(id, action) => { root.row-action(id, action); }
@@ -461,19 +463,28 @@ fn labelled_where(
     matches: impl Fn(&ItemRc) -> bool,
 ) -> Option<ItemRc> {
     let inner = WindowInner::from_pub(window);
-    ItemRc::new_root(inner.component()).visit_descendants(|item| {
-        if item.is_visible()
-            && role.is_none_or(|role| item.accessible_role() == role)
-            && item
-                .accessible_string_property(AccessibleStringProperty::Label)
-                .as_deref()
-                == Some(label)
-            && matches(item)
-        {
-            ControlFlow::Break(item.clone())
-        } else {
-            ControlFlow::Continue(())
-        }
+    let mut roots = vec![ItemRc::new_root(inner.component())];
+    roots.extend(
+        inner
+            .active_popups()
+            .iter()
+            .map(|popup| ItemRc::new_root(popup.component.clone())),
+    );
+    roots.into_iter().find_map(|root| {
+        root.visit_descendants(|item| {
+            if item.is_visible()
+                && role.is_none_or(|role| item.accessible_role() == role)
+                && item
+                    .accessible_string_property(AccessibleStringProperty::Label)
+                    .as_deref()
+                    == Some(label)
+                && matches(item)
+            {
+                ControlFlow::Break(item.clone())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
     })
 }
 
@@ -633,6 +644,115 @@ fn scrollable_mobile_list() -> DesktopList {
     list.ui.set_entries(ModelRc::new(VecModel::from(entries)));
     settle(&list.window, Duration::from_millis(20));
     list
+}
+
+#[test]
+fn mobile_avatar_taps_toggle_selection_without_opening() {
+    let mut email = EmailRow {
+        id: 7,
+        sender: "Sender".into(),
+        initials: "QZ".into(),
+        ..Default::default()
+    };
+    let list = desktop_list(email.clone());
+    list.ui.global::<AppIcon>().set_platform("android".into());
+    list.ui.set_compact(true);
+    settle(&list.window, Duration::from_millis(20));
+    let avatar = labelled(list.ui.window(), "QZ", Some(AccessibleRole::Text)).unwrap();
+    let (x, y) = center(&avatar);
+    touch(&list, TouchPhase::Started, x, y);
+    touch(&list, TouchPhase::Ended, x, y);
+    assert_eq!(list.ui.get_checked_id(), 7);
+    email.checked = true;
+    show_row(&list.ui, email);
+    list.ui.set_selection_count(1);
+    settle(&list.window, Duration::from_millis(20));
+    let check = labelled(
+        list.ui.window(),
+        "Deselect Sender",
+        Some(AccessibleRole::Checkbox),
+    )
+    .unwrap();
+    let (x, y) = center(&check);
+    touch(&list, TouchPhase::Started, x, y);
+    touch(&list, TouchPhase::Ended, x, y);
+    assert_eq!(list.ui.get_checked_id(), 0);
+    assert_eq!(list.opened.get(), -1);
+}
+
+#[test]
+fn mobile_dragging_a_row_or_avatar_cancels_selection_and_preview() {
+    let list = scrollable_mobile_list();
+    let window = list.ui.window();
+    window.set_size(slint::PhysicalSize::new(397, 480));
+    settle(&list.window, Duration::from_millis(20));
+    for (dx, dy) in [(60.0, 2.0), (3.0, -68.0)] {
+        let row = with_id(window, "mail-row-8").unwrap();
+        let (x, y) = center(&row);
+        touch(&list, TouchPhase::Started, x, y);
+        settle(&list.window, Duration::from_millis(150));
+        touch(&list, TouchPhase::Moved, x + dx, y + dy);
+        settle(&list.window, Duration::from_millis(600));
+        touch(&list, TouchPhase::Ended, x + dx, y + dy);
+        assert!(WindowInner::from_pub(window).active_popups().is_empty());
+    }
+    let row = with_id(window, "mail-row-9").unwrap();
+    let (_, y) = center(&row);
+    touch(&list, TouchPhase::Started, 40.0, y);
+    touch(&list, TouchPhase::Moved, 40.0, y - 75.0);
+    touch(&list, TouchPhase::Ended, 40.0, y - 75.0);
+    assert!(center(&row).1 < y - 35.0);
+    assert_eq!(list.opened.get(), -1);
+    assert_eq!(list.ui.get_checked_id(), -1);
+    assert!(list.row_actions.borrow().is_empty());
+}
+
+#[test]
+fn mobile_hold_previews_without_opening_and_actions_target_the_held_message() {
+    let snippet = "The city library is closing early next Friday. Please collect any books on hold before 3 PM, or ask for an extension.";
+    let list = desktop_list(EmailRow {
+        id: 7,
+        sender: "City Library".into(),
+        subject: "Reminder about next Friday’s opening hours".into(),
+        preview: snippet.into(),
+        ..Default::default()
+    });
+    let window = list.ui.window();
+    list.ui.global::<AppIcon>().set_platform("android".into());
+    list.ui.set_compact(true);
+    window.set_size(slint::PhysicalSize::new(320, 480));
+    settle(&list.window, Duration::from_millis(20));
+    let row = with_id(window, "mail-row-7").unwrap();
+    let (x, y) = center(&row);
+    touch(&list, TouchPhase::Started, x, y);
+    settle(&list.window, Duration::from_millis(150));
+    settle(&list.window, Duration::from_millis(500));
+    assert_eq!(WindowInner::from_pub(window).active_popups().len(), 1);
+    touch(&list, TouchPhase::Ended, x, y);
+    assert_eq!(WindowInner::from_pub(window).active_popups().len(), 1);
+    assert!(labelled(window, "Message preview", None).is_some());
+    assert!(labelled(window, "Open message", None).is_some());
+    assert!(labelled(window, "Select", None).is_some());
+    if let Some(dir) = std::env::var_os("FLECTAR_MAIL_TEST_SCREENSHOTS") {
+        let pixels = window.take_snapshot().unwrap();
+        image::save_buffer(
+            std::path::Path::new(&dir).join("row-preview.png"),
+            pixels.as_bytes(),
+            pixels.width(),
+            pixels.height(),
+            image::ColorType::Rgba8,
+        )
+        .unwrap();
+    }
+    let action = labelled(window, "Mark as unread", None).expect("the held row is read");
+    let (x, y) = center(&action);
+    assert!(x < 320.0 && y < 480.0);
+    touch(&list, TouchPhase::Started, x, y);
+    touch(&list, TouchPhase::Ended, x, y);
+    assert_eq!(*list.row_actions.borrow(), vec![(7, "mark_unread".into())]);
+    assert_eq!(list.opened.get(), -1);
+    assert_eq!(list.ui.get_checked_id(), -1);
+    assert!(WindowInner::from_pub(window).active_popups().is_empty());
 }
 
 #[test]
