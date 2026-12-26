@@ -32,7 +32,8 @@ export component SelectionCheckBoxFace inherits Rectangle {
         width: root.avatar-overlay ? 28px : min(parent.width, parent.height);
         height: self.width;
         border-radius: self.height / 2;
-        background: root.avatar-overlay ? AppTheme.surface.with-alpha(0.72)
+        // The unchecked outline needs an opaque backing over sender initials.
+        background: root.avatar-overlay ? AppTheme.surface
             : !root.enabled ? transparent
             : M3.layer(root.marked ? M3.primary : M3.on-surface, root.hovered, root.held);
         drop-shadow-blur: root.avatar-overlay ? 7px : 0px;

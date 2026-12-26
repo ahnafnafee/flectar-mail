@@ -1099,15 +1099,24 @@ export component FunctionalCalendarView inherits Rectangle {
             bars-opacity: bars-scroll.bars-opacity;
             background: root.surface-color;
 
+        // Leave room for the year when a larger interface font is chosen.
+        // Each trailing action also consumes one title-row spacing.
+        month-label := Text {
+            visible: false;
+            text: root.month-title;
+            font-weight: 700;
+            font-size: TypeScale.title-small;
+        }
         CompactPageHeader {
             x: 0px;
             y: 0px;
             width: parent.width;
             title: root.month-title;
-            // Line the month up with the view switcher below. Narrow phones
-            // also fit the tab switcher by setting the month a size smaller.
             leading-inset: 16px;
-            title-font-size: TabsUi.enabled && root.width < 390px ? TypeScale.heading : TypeScale.title-small;
+            private property <length> title-room: self.width - self.leading-inset - LayoutMetrics.compact-inset
+                - (TabsUi.enabled && TabsUi.compact ? 3 : 2) * (LayoutMetrics.touch-target + 6px);
+            title-font-size: month-label.preferred-width <= self.title-room ? TypeScale.title-small
+                : month-label.preferred-width * 0.75 <= self.title-room ? TypeScale.subtitle : TypeScale.body;
             background-color: root.surface-color;
             IconButton { width: LayoutMetrics.touch-target; height: LayoutMetrics.touch-target; icon: Icons.chevron-left; icon-color: root.secondary-color; idle-background: root.control-color; hover-background: root.control-hover-color; tooltip-text: @tr("Previous month"); accessible-id: "calendar-previous-month"; clicked => { root.navigate("compact-month", -1); } changed focus-visible => { if self.focus-visible { bars-scroll.show(); } } }
             IconButton { width: LayoutMetrics.touch-target; height: LayoutMetrics.touch-target; icon: Icons.chevron-right; icon-color: root.secondary-color; idle-background: root.control-color; hover-background: root.control-hover-color; tooltip-text: @tr("Next month"); accessible-id: "calendar-next-month"; clicked => { root.navigate("compact-month", 1); } changed focus-visible => { if self.focus-visible { bars-scroll.show(); } } }
