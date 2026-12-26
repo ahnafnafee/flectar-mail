@@ -38,6 +38,7 @@ pub struct GoogleCalendar {
     pub primary: bool,
     pub data_owner: Option<String>,
     pub resource: bool,
+    pub manager: bool,
     pub read_only: bool,
     /// Mirrors whether Google Calendar currently displays this calendar.
     pub selected: bool,
@@ -64,6 +65,8 @@ impl GoogleCalendar {
             } else {
                 "shared"
             }
+        } else if self.manager {
+            "mine"
         } else if !id.ends_with("@group.calendar.google.com") && id.contains('@') {
             "shared"
         } else {
@@ -192,8 +195,9 @@ pub fn reconcile_calendars(
         )?;
         let group = calendar.sidebar_group(primary);
         conn.execute(
-            "UPDATE calendars SET google_group = ?1 WHERE id = ?2 AND google_group IS NOT ?1",
-            rusqlite::params![group, id],
+            "UPDATE calendars SET google_group = ?1, color = COALESCE(?3, color)
+             WHERE id = ?2 AND (google_group IS NOT ?1 OR (?3 IS NOT NULL AND color IS NOT ?3))",
+            rusqlite::params![group, id, calendar.color],
         )?;
         if calendar.primary {
             primary_id.get_or_insert(id);
@@ -626,13 +630,18 @@ fn parse_calendar(value: &serde_json::Value) -> Option<GoogleCalendar> {
         name: value
             .get("summaryOverride")
             .and_then(|v| v.as_str())
+            .filter(|name| !name.trim().is_empty())
             .or_else(|| value.get("summary").and_then(|v| v.as_str()))
             .filter(|name| !name.trim().is_empty())
             .map(str::to_owned),
         color: value
             .get("backgroundColor")
             .and_then(|v| v.as_str())
-            .filter(|color| color.starts_with('#'))
+            .filter(|color| {
+                color
+                    .strip_prefix('#')
+                    .is_some_and(|hex| hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+            })
             .map(str::to_owned),
         primary,
         data_owner: value
@@ -641,6 +650,7 @@ fn parse_calendar(value: &serde_json::Value) -> Option<GoogleCalendar> {
             .map(str::trim)
             .filter(|v| !v.is_empty())
             .map(str::to_owned),
+        manager: access_role == "owner",
         resource: value
             .get("autoAcceptInvitations")
             .is_some_and(|v| v.is_boolean()),
@@ -790,6 +800,22 @@ mod tests {
     }
 
     #[test]
+    fn explicit_owner_takes_priority_over_manager_access() {
+        let mut entry = serde_json::json!({"id":"custom@group.calendar.google.com", "accessRole":"owner", "summary":"Original", "summaryOverride":"Work", "backgroundColor":"#AC482B"});
+        let calendar = parse_calendar(&entry).unwrap();
+        assert_eq!(calendar.sidebar_group(Some("me@test")), "mine");
+        assert_eq!(calendar.name.as_deref(), Some("Work"));
+        assert_eq!(calendar.color.as_deref(), Some("#AC482B"));
+        entry["dataOwner"] = "someone@test".into();
+        entry["summaryOverride"] = "  ".into();
+        entry["backgroundColor"] = "#invalid".into();
+        let shared = parse_calendar(&entry).unwrap();
+        assert_eq!(shared.sidebar_group(Some("me@test")), "shared");
+        assert_eq!(shared.name.as_deref(), Some("Original"));
+        assert_eq!(shared.color, None);
+    }
+
+    #[test]
     fn groups_are_independent_of_titles_and_edit_access() {
         for (id, owner, group) in [
             ("a@group.calendar.google.com", "ME@test", "mine"),
@@ -827,6 +853,7 @@ mod tests {
                 color: Some("#f6bf26".into()),
                 data_owner: None,
                 resource: false,
+                manager: false,
                 primary: false,
                 read_only: true,
                 selected: true,
@@ -837,6 +864,7 @@ mod tests {
                 color: Some("#4285f4".into()),
                 data_owner: None,
                 resource: false,
+                manager: false,
                 primary: true,
                 read_only: false,
                 selected: true,
@@ -858,6 +886,18 @@ mod tests {
                 .contains("%23contacts@group.v.calendar.google.com")
         );
 
+        let mut changed = calendars.clone();
+        changed[1].color = Some("#deab01".into());
+        let refreshed = reconcile_calendars(&conn, &google, &changed).unwrap();
+        assert_eq!(
+            refreshed
+                .iter()
+                .find(|c| c.is_default)
+                .unwrap()
+                .color
+                .as_deref(),
+            Some("#deab01")
+        );
         // A calendar that left the list is forgotten.
         let stored = reconcile_calendars(&conn, &google, &calendars[1..]).unwrap();
         assert_eq!(stored.len(), 1);
@@ -888,6 +928,7 @@ mod tests {
                 color: None,
                 data_owner: None,
                 resource: false,
+                manager: false,
                 primary: true,
                 read_only: false,
                 selected: true,
@@ -898,6 +939,7 @@ mod tests {
                 color: None,
                 data_owner: None,
                 resource: false,
+                manager: false,
                 primary: false,
                 read_only: false,
                 selected: true,

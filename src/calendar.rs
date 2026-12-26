@@ -506,6 +506,28 @@ pub(crate) fn choose_editor_account(app: &AppWindow, account_id: i64) {
     form.set_most_reminders(if microsoft { 1 } else { 5 });
 }
 
+fn sidebar_section(source: &LocalCalendarSource) -> &'static str {
+    if source.provider != "gmail" {
+        return "";
+    }
+    match source.google_group.as_deref() {
+        Some("mine" | "birthdays") => "mine",
+        None if source.is_default => "mine",
+        _ => "other",
+    }
+}
+
+fn display_color(value: &str, fallback: i64) -> slint::Color {
+    let rgb = value
+        .strip_prefix('#')
+        .filter(|v| v.len() == 6 && v.bytes().all(|b| b.is_ascii_hexdigit()))
+        .and_then(|v| u32::from_str_radix(v, 16).ok())
+        .unwrap_or_else(|| {
+            [0x3478f6, 0x8b5cf6, 0xe87924, 0x26a269][calendar_color_index(value, fallback) as usize]
+        });
+    slint::Color::from_rgb_u8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
+}
+
 /// Map arbitrary provider colors onto the four event palettes currently used
 /// by the Slint calendar. This keeps Google's Birthdays/holiday colors
 /// visually consistent instead of assigning colors from database row ids.
@@ -513,7 +535,7 @@ pub(crate) fn calendar_color_index(color: &str, fallback_id: i64) -> i32 {
     let parsed = color
         .strip_prefix('#')
         .filter(|hex| hex.len() >= 6)
-        .and_then(|hex| u32::from_str_radix(&hex[..6], 16).ok());
+        .and_then(|hex| u32::from_str_radix(hex.get(..6)?, 16).ok());
     let Some(rgb) = parsed else {
         return i32::try_from(fallback_id.rem_euclid(4)).unwrap_or_default();
     };
@@ -883,6 +905,7 @@ pub(crate) fn apply_agenda(
     }
     let mut filters = vec![CalendarAgendaFilterRow {
         id: -1,
+        display_color: display_color("", 0),
         name: local_calendar_label(app),
         checked: !state.agenda_hidden.contains(&-1),
         ..Default::default()
@@ -911,7 +934,7 @@ pub(crate) fn apply_agenda(
                     .map(|account| account.email.clone())
                     .unwrap_or_default()
                     .into(),
-                color_index: calendar_color_index(&source.color, source.id),
+                display_color: display_color(&source.color, source.id),
                 checked: !state.agenda_hidden.contains(&source.id),
             }),
     );
@@ -996,9 +1019,9 @@ fn event_row(
         },
         iso_date: event.date.format("%Y-%m-%d").to_string().into(),
         date_label: formats.date(DateStyle::WeekdayMedium, event.date).into(),
-        color_index: source
-            .map(|source| calendar_color_index(&source.color, source.id))
-            .unwrap_or(event.color_index),
+        display_color: source
+            .map(|s| display_color(&s.color, s.id))
+            .unwrap_or_else(|| display_color("", event.color_index.into())),
         all_day: event.all_day,
         provider: source
             .map(|source| source.provider)
@@ -1259,18 +1282,16 @@ pub(crate) fn apply_calendar(app: &AppWindow, state: &LocalCalendarState, today:
         .collect();
     let mut previous_source_account_id = None;
     let mut sidebar: Vec<_> = state.sources.iter().collect();
-    sidebar.sort_by_key(|s| {
+    sidebar.sort_by_cached_key(|s| {
+        let group = sidebar_section(s);
         (
             s.account_id,
-            match s.google_group.as_deref() {
-                Some("mine") => 0,
-                Some("birthdays") => 1,
-                Some("shared") => 2,
-                Some("holidays") => 3,
-                Some("subscriptions") => 4,
-                Some("resources") => 5,
-                Some(_) => 6,
-                None => 7,
+            group,
+            group != "" && !s.is_default,
+            if group.is_empty() {
+                String::new()
+            } else {
+                s.name.to_lowercase()
             },
         )
     });
@@ -1287,7 +1308,7 @@ pub(crate) fn apply_calendar(app: &AppWindow, state: &LocalCalendarState, today:
                 account_id: i32::try_from(source.account_id).unwrap_or(i32::MAX),
                 group_start,
                 category: {
-                    let group = source.google_group.as_deref();
+                    let group = Some(sidebar_section(source));
                     let label = if group_start || group != previous_group {
                         group.unwrap_or_default()
                     } else {
@@ -1315,7 +1336,7 @@ pub(crate) fn apply_calendar(app: &AppWindow, state: &LocalCalendarState, today:
                 avatar_tone: account_row.map_or(-1, |row| row.avatar_tone),
                 provider: source.provider.into(),
                 color: source.color.clone().into(),
-                color_index: calendar_color_index(&source.color, source.id),
+                display_color: display_color(&source.color, source.id),
                 read_only: source.read_only,
                 enabled: source.enabled,
                 is_default: source.is_default,
@@ -2282,6 +2303,11 @@ mod tests {
 
     #[test]
     fn provider_colors_map_to_the_nearest_calendar_palette() {
+        assert_eq!(
+            display_color("#eAC432", 0),
+            slint::Color::from_rgb_u8(234, 196, 50)
+        );
+        assert_eq!(display_color("#12345é", 0), display_color("", 0));
         assert_eq!(calendar_color_index("#4285f4", 9), 0);
         assert_eq!(calendar_color_index("#f6bf26", 9), 2);
         assert_eq!(calendar_color_index("#33b679", 9), 3);

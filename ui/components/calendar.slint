@@ -175,13 +175,6 @@ export component FunctionalCalendarSidebar inherits CollapsibleWorkspaceSidebar 
     callback source-clicked(CalendarSourceRow);
     callback source-toggled(int, bool);
 
-    pure function calendar-color(index: int) -> color {
-        return index == 0 ? #3478f6
-            : index == 1 ? #8b5cf6
-            : index == 2 ? #e87924
-            : #26a269;
-    }
-
     divider-color: root.subtle-border-color;
 
     if root.active && !root.collapsed: Rectangle {
@@ -360,11 +353,6 @@ export component FunctionalCalendarSidebar inherits CollapsibleWorkspaceSidebar 
                     font-size: SidebarStyle.label-size;
                     font-weight: SidebarStyle.selected-weight;
                     text: calendar.category == "mine" ? @tr("My calendars")
-                        : calendar.category == "birthdays" ? @tr("Birthdays")
-                        : calendar.category == "shared" ? @tr("Shared with me")
-                        : calendar.category == "holidays" ? @tr("Holidays")
-                        : calendar.category == "subscriptions" ? @tr("Subscriptions")
-                        : calendar.category == "resources" ? @tr("Rooms and resources")
                         : @tr("Other calendars");
                 }
                 // The last row keeps clear of the system's bar at the screen's end.
@@ -404,7 +392,7 @@ export component FunctionalCalendarSidebar inherits CollapsibleWorkspaceSidebar 
                     SidebarColorToggle {
                         x: SidebarStyle.icon-left;
                         y: (parent.height - self.height) / 2;
-                        calendar-color: root.calendar-color(calendar.color-index);
+                        calendar-color: calendar.display-color;
                         checked: calendar.enabled;
                     }
 
@@ -853,14 +841,11 @@ export component FunctionalCalendarView inherits Rectangle {
 
     pure function event-fill(event: CalendarEventRow) -> color {
         return ControlMetrics.contrast || root.pending(event) ? root.surface-color
-            : event.color-index == 0 ? (root.dark-mode ? #1b2e46 : #e9f3ff)
-            : event.color-index == 1 ? (root.dark-mode ? #31234b : #f2eaff)
-            : event.color-index == 2 ? (root.dark-mode ? #352518 : #fff1df)
-            : (root.dark-mode ? #173528 : #e7f8ef);
+            : root.surface-color.mix(event.display-color, root.dark-mode ? 0.80 : 0.90);
     }
 
     pure function event-color(event: CalendarEventRow) -> color {
-        return event.color-index == 0 ? #3478f6 : event.color-index == 1 ? #8b5cf6 : event.color-index == 2 ? #e87924 : #26a269;
+        return event.display-color;
     }
 
     calendar-sidebar := FunctionalCalendarSidebar {
