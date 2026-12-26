@@ -154,6 +154,7 @@ fn marks_of(actions: &[PendingAction]) -> Marks {
 /// kind, which keeps its place among them.
 fn plan(conn: &rusqlite::Connection, account_id: i64, on_graph: bool) -> Result<Plan> {
     let due = repo::actions::due_except_send(conn, account_id, now_ms(), PLANNED_MOST)?;
+    let due = archive_by_date::without_waiting(due);
     let mut plan = Plan::default();
     // The actions on each message, in order.
     let mut messages = Vec::<(i64, Vec<PendingAction>)>::new();
@@ -267,6 +268,9 @@ impl OnExchange<'_> {
         };
         loop {
             let before = self.turn.processed;
+            let server = archive_by_date::Server::Exchange(self.client);
+            archive_by_date::make_folders(self.turn.ctx, self.turn.config, server, self.turn.ends)
+                .await?;
             let plan = db.read(move |conn| plan(conn, account_id, on_graph));
             let plan = plan.await?;
             let nothing = self.turn.claim_each(plan.nothing).await?;
@@ -507,9 +511,9 @@ impl OnExchange<'_> {
         });
         let undos = undos.await?;
         self.misplaced |= !undos.is_empty();
-        let error = CoreError::NotFound("the message to move back".into()).to_string();
+        let error = CoreError::NotFound(repo::actions::MOVED_ON.into());
         for undo in &undos {
-            fail_action(self.turn.ctx, undo, error.clone()).await?;
+            fail_action(self.turn.ctx, undo, &error).await?;
         }
         Ok(undos.into_iter().map(|undo| undo.id).collect())
     }
@@ -752,11 +756,6 @@ impl OnExchange<'_> {
 /// `action` goes out.
 fn looks_first(action: &PendingAction) -> bool {
     action.payload["lookFirst"].as_bool() == Some(true)
-}
-
-/// Whether `action` takes a move back.
-fn undoes(action: &PendingAction) -> bool {
-    action.payload["undoes"].as_bool() == Some(true)
 }
 
 /// Whether `item` is the message `sought`. Exchange writes times to the second.
