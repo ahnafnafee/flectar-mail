@@ -581,6 +581,7 @@ component ThemeSectionLabel inherits Text {
 }
 
 export component ThemeEditor inherits Rectangle {
+    in property <bool> offers-palette: SettingsMetrics.offers-palette;
     in property <bool> compact: false;
     in-out property <string> theme-mode: "system";
     callback save-theme-mode(string);
@@ -692,7 +693,7 @@ export component ThemeEditor inherits Rectangle {
     ];
 
     vertical-stretch: 0;
-    height: max(SettingsMetrics.offers-palette ? 200px : 0px, editor-content.preferred-height);
+    height: max(root.offers-palette ? 200px : 0px, editor-content.preferred-height);
     border-radius: LayoutMetrics.corner-radius;
     border-width: SettingsMetrics.card-edge-width;
     // A box on the page where the look's cards are boxes, as the cards
@@ -840,7 +841,7 @@ export component ThemeEditor inherits Rectangle {
     editor-content := VerticalBox {
         padding-top: 16px;
         padding-right: 18px;
-        padding-bottom: SettingsMetrics.offers-palette ? 16px : 0px;
+        padding-bottom: root.offers-palette ? 16px : 0px;
         padding-left: 18px;
         spacing: 10px;
 
@@ -866,10 +867,10 @@ export component ThemeEditor inherits Rectangle {
         // out. The rule and the caption stay, with no height, so the default
         // look's box is what it was; the gaps around them make up the room
         // under the color scheme.
-        Rectangle { height: SettingsMetrics.offers-palette ? 1px : 0px; background: AppTheme.border-subtle; }
-        ThemeSectionLabel { height: SettingsMetrics.offers-palette ? max(18px, self.preferred-height) : 0px; text: SettingsMetrics.offers-palette ? @tr("Palette") : ""; }
+        Rectangle { height: root.offers-palette ? 1px : 0px; background: AppTheme.border-subtle; }
+        ThemeSectionLabel { height: root.offers-palette ? max(18px, self.preferred-height) : 0px; text: root.offers-palette ? @tr("Palette") : ""; }
 
-        if SettingsMetrics.offers-palette : ThemePresetGrid {
+        if root.offers-palette : ThemePresetGrid {
             items: ThemeCatalog.flectar;
             columns: root.preset-columns;
             selected: AppTheme.preset;
@@ -878,8 +879,8 @@ export component ThemeEditor inherits Rectangle {
             custom-colors: AppTheme.dark ? root.custom-dark : root.custom-light;
             chosen(id) => { root.choose-preset(id); }
         }
-        if SettingsMetrics.offers-palette : ThemeSectionLabel { text: @tr("Material"); }
-        if SettingsMetrics.offers-palette : ThemePresetGrid {
+        if root.offers-palette : ThemeSectionLabel { text: @tr("Material"); }
+        if root.offers-palette : ThemePresetGrid {
             items: ThemeCatalog.material;
             columns: root.preset-columns;
             selected: AppTheme.preset;
@@ -887,8 +888,8 @@ export component ThemeEditor inherits Rectangle {
             seed: AppTheme.system-accent;
             chosen(id) => { root.choose-preset(id); }
         }
-        if SettingsMetrics.offers-palette : ThemeSectionLabel { text: @tr("Accessibility"); }
-        if SettingsMetrics.offers-palette : ThemePresetGrid {
+        if root.offers-palette : ThemeSectionLabel { text: @tr("Accessibility"); }
+        if root.offers-palette : ThemePresetGrid {
             items: ThemeCatalog.accessibility;
             columns: root.preset-columns;
             selected: AppTheme.preset;
@@ -896,8 +897,8 @@ export component ThemeEditor inherits Rectangle {
             seed: AppTheme.system-accent;
             chosen(id) => { root.choose-preset(id); }
         }
-        if SettingsMetrics.offers-palette : ThemeSectionLabel { text: @tr("Community"); }
-        if SettingsMetrics.offers-palette : ThemePresetGrid {
+        if root.offers-palette : ThemeSectionLabel { text: @tr("Community"); }
+        if root.offers-palette : ThemePresetGrid {
             items: ThemeCatalog.community;
             columns: root.preset-columns;
             selected: AppTheme.preset;
@@ -905,7 +906,7 @@ export component ThemeEditor inherits Rectangle {
             seed: AppTheme.system-accent;
             chosen(id) => { root.choose-preset(id); }
         }
-        if SettingsMetrics.offers-palette && AppTheme.preset != "custom" : HorizontalBox {
+        if root.offers-palette && AppTheme.preset != "custom" : HorizontalBox {
             height: 32px;
             padding: 0px;
             Text {
@@ -920,9 +921,9 @@ export component ThemeEditor inherits Rectangle {
         }
 
         // Adjustments apply over every palette.
-        if SettingsMetrics.offers-palette : Rectangle { height: 1px; background: AppTheme.border-subtle; }
-        if SettingsMetrics.offers-palette : ThemeSectionLabel { text: @tr("Accent color"); }
-        if SettingsMetrics.offers-palette : swatch-grid := Rectangle {
+        if root.offers-palette : Rectangle { height: 1px; background: AppTheme.border-subtle; }
+        if root.offers-palette : ThemeSectionLabel { text: @tr("Accent color"); }
+        if root.offers-palette : swatch-grid := Rectangle {
             property <int> columns: root.compact ? 6 : 11;
             property <int> count: ThemeCatalog.accent-swatches.length + 2;
             property <length> step: 38px;
@@ -964,14 +965,14 @@ export component ThemeEditor inherits Rectangle {
                 }
             }
         }
-        if SettingsMetrics.offers-palette && root.accent-picker-open : RuntimeColorPicker {
+        if root.offers-palette && root.accent-picker-open : RuntimeColorPicker {
             height: 222px;
             value: AppTheme.accent-override.alpha > 0 ? AppTheme.accent-override : AppTheme.primary;
             edited(value) => { root.set-accent(value); }
         }
 
-        if SettingsMetrics.offers-palette : ThemeSectionLabel { text: @tr("Contrast"); }
-        if SettingsMetrics.offers-palette : HorizontalBox {
+        if root.offers-palette : ThemeSectionLabel { text: @tr("Contrast"); }
+        if root.offers-palette : HorizontalBox {
             height: 26px;
             padding: 0px;
             spacing: 16px;
@@ -981,8 +982,8 @@ export component ThemeEditor inherits Rectangle {
             Rectangle { horizontal-stretch: 1; }
         }
 
-        if SettingsMetrics.offers-palette : ThemeSectionLabel { text: @tr("Surface tint"); }
-        if SettingsMetrics.offers-palette : HorizontalBox {
+        if root.offers-palette : ThemeSectionLabel { text: @tr("Surface tint"); }
+        if root.offers-palette : HorizontalBox {
             height: 26px;
             padding: 0px;
             spacing: 16px;
@@ -992,10 +993,10 @@ export component ThemeEditor inherits Rectangle {
             Rectangle { horizontal-stretch: 1; }
         }
 
-        if SettingsMetrics.offers-palette && AppTheme.preset == "custom" : Rectangle { height: 1px; background: AppTheme.border-subtle; }
+        if root.offers-palette && AppTheme.preset == "custom" : Rectangle { height: 1px; background: AppTheme.border-subtle; }
         // A phone row only fits the mode choice, so the heading and the save
         // state get their own lines there.
-        if SettingsMetrics.offers-palette && AppTheme.preset == "custom" && root.compact : Text {
+        if root.offers-palette && AppTheme.preset == "custom" && root.compact : Text {
             text: @tr("Custom palette");
             color: AppTheme.heading;
             font-size: TypeScale.body;
@@ -1004,7 +1005,7 @@ export component ThemeEditor inherits Rectangle {
         }
         // The radio buttons set the row height; vertical padding would leave
         // the texts beside them too short to show.
-        if SettingsMetrics.offers-palette && AppTheme.preset == "custom" : HorizontalBox {
+        if root.offers-palette && AppTheme.preset == "custom" : HorizontalBox {
             height: max(26px, self.preferred-height);
             padding-top: 0px;
             padding-bottom: 0px;
@@ -1037,14 +1038,14 @@ export component ThemeEditor inherits Rectangle {
                 vertical-alignment: center;
             }
         }
-        if SettingsMetrics.offers-palette && AppTheme.preset == "custom" && root.compact : Text {
+        if root.offers-palette && AppTheme.preset == "custom" && root.compact : Text {
             text: ThemeDraft.dirty ? @tr("Unsaved changes") : @tr("Saved");
             color: ThemeDraft.dirty ? AppTheme.accent : AppTheme.secondary;
             font-size: TypeScale.caption;
             wrap: word-wrap;
         }
 
-        if SettingsMetrics.offers-palette && AppTheme.preset == "custom" : slot-grid := Rectangle {
+        if root.offers-palette && AppTheme.preset == "custom" : slot-grid := Rectangle {
             property <int> columns: root.compact ? 2 : 5;
             property <length> gap: 8px;
             property <length> cell-width: (self.width - (self.columns - 1) * self.gap) / self.columns;
@@ -1062,12 +1063,12 @@ export component ThemeEditor inherits Rectangle {
             }
         }
 
-        if SettingsMetrics.offers-palette && AppTheme.preset == "custom" : RuntimeColorPicker {
+        if root.offers-palette && AppTheme.preset == "custom" : RuntimeColorPicker {
             value: root.current-value;
             edited(value) => { root.set-current-value(value); }
         }
 
-        if SettingsMetrics.offers-palette && AppTheme.preset == "custom" && root.current-optional : HorizontalBox {
+        if root.offers-palette && AppTheme.preset == "custom" && root.current-optional : HorizontalBox {
             height: 32px;
             padding: 0px;
             Text {
@@ -1088,7 +1089,7 @@ export component ThemeEditor inherits Rectangle {
             }
         }
 
-        if SettingsMetrics.offers-palette && AppTheme.preset == "custom" : contrast-status := Rectangle {
+        if root.offers-palette && AppTheme.preset == "custom" : contrast-status := Rectangle {
             height: max(root.compact ? 54px : 34px, warning-layout.preferred-height);
             border-radius: LayoutMetrics.small-radius;
             private property <color> fill-color: root.contrast-valid ? AppTheme.accent-soft : AppTheme.destructive.mix(AppTheme.surface, 0.12);
@@ -1123,7 +1124,7 @@ export component ThemeEditor inherits Rectangle {
         }
 
         // A phone row may be too narrow for three long translated labels.
-        if SettingsMetrics.offers-palette && AppTheme.preset == "custom" : HorizontalBox {
+        if root.offers-palette && AppTheme.preset == "custom" : HorizontalBox {
             height: 32px;
             spacing: 8px;
             Button { text: root.compact ? @tr("Reset") : @tr("Reset this palette"); label-overflow: elide; clicked => { root.reset-current-palette(); } }

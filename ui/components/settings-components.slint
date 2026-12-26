@@ -1,5 +1,6 @@
 import { HorizontalBox, StyleMetrics, VerticalBox } from "std-widgets.slint";
 import { AppTheme, LayoutMetrics, MailIconPalette, SettingsMetrics, SidebarMetrics } from "../design-system.slint";
+import { AppIcon } from "../app-icon.slint";
 import { MailboxWords } from "../mailbox-words.slint";
 import { MailboxRole, SidebarViewChoice, SidebarVisibility } from "../models.slint";
 import { SidebarViewsUi } from "../sidebar-views.slint";
@@ -28,7 +29,7 @@ export component SettingsNavItem inherits SidebarRowSurface {
     in property <bool> touch: false;
     callback clicked;
 
-    height: root.touch ? LayoutMetrics.touch-target : SidebarStyle.row-height;
+    height: root.touch ? (AppIcon.platform == "android" ? max(56px, nav-label.preferred-height + 16px) : LayoutMetrics.touch-target) : SidebarStyle.row-height;
     active-background: root.accent-soft;
     hovered: nav-hit.has-hover;
     active: root.selected;
@@ -45,7 +46,7 @@ export component SettingsNavItem inherits SidebarRowSurface {
         image-fit: contain;
         accessible-role: none;
     }
-    Text {
+    nav-label := Text {
         x: SidebarStyle.icon-left + SidebarStyle.label-offset;
         width: max(0px, parent.width - self.x - 6px);
         height: parent.height;
@@ -54,7 +55,8 @@ export component SettingsNavItem inherits SidebarRowSurface {
         font-size: SidebarStyle.label-size;
         font-weight: root.selected ? SidebarMetrics.selected-label-weight : SidebarStyle.normal-weight;
         vertical-alignment: center;
-        overflow: elide;
+        overflow: root.touch && AppIcon.platform == "android" ? clip : elide;
+        wrap: root.touch && AppIcon.platform == "android" ? word-wrap : no-wrap;
     }
     nav-hit := TouchArea {
         accessible-role: button;
@@ -76,6 +78,7 @@ export component SettingsCard inherits CardSurface {
     // Where content placed below the header starts. Larger platform fonts
     // make the header taller than its 58px design, so callers offset from it.
     out property <length> content-y: description-text.y + description-text.height;
+    private property <bool> android: AppIcon.platform == "android";
 
     fill: root.surface;
     edge: root.card-border-color;
@@ -92,18 +95,20 @@ export component SettingsCard inherits CardSurface {
         font-weight: SettingsMetrics.card-title-weight;
         letter-spacing: SettingsMetrics.card-title-tracking;
         vertical-alignment: center;
-        overflow: elide;
+        overflow: root.android ? clip : elide;
+        wrap: root.android ? word-wrap : no-wrap;
     }
     description-text := Text {
         x: 20px;
         y: title-text.y + title-text.height + 4px;
         width: parent.width - 40px;
-        height: max(17px, self.preferred-height);
+        height: root.android && root.description == "" ? 0px : max(17px, self.preferred-height);
         text: root.description;
         color: root.secondary-text;
-        font-size: TypeScale.caption;
+        font-size: root.android ? TypeScale.secondary : TypeScale.caption;
         vertical-alignment: center;
-        overflow: elide;
+        overflow: root.android ? clip : elide;
+        wrap: root.android ? word-wrap : no-wrap;
     }
 }
 
@@ -127,9 +132,12 @@ export component SettingsSwitchRow inherits Rectangle {
     // their selects.
     in property <length> control-shift: 0px;
     callback toggled(bool);
+    private property <bool> compact-android: root.compact && AppIcon.platform == "android";
 
     // Both texts grow past their designed heights with larger platform fonts.
-    height: root.compact
+    height: root.compact-android ? max(56px, 24px + title-text.height + description-text.height
+            + (root.description == "" ? 0px : 4px))
+        : root.compact
         ? 27px + title-text.height + description-text.height
         : root.desktop-height + title-text.height + description-text.height - 34px;
     opacity: root.enabled ? 1 : 0.5;
@@ -137,16 +145,20 @@ export component SettingsSwitchRow inherits Rectangle {
     HorizontalBox {
         // Where a look lines the rows up with their card's heading, the
         // card's own padding is the room at their sides.
-        padding-left: SettingsMetrics.flush-rows && !root.compact ? 0px : StyleMetrics.layout-padding;
-        padding-right: SettingsMetrics.flush-rows && !root.compact ? 0px : StyleMetrics.layout-padding;
-        spacing: 16px;
+        padding-left: root.compact-android || (SettingsMetrics.flush-rows && !root.compact) ? 0px : StyleMetrics.layout-padding;
+        padding-right: root.compact-android || (SettingsMetrics.flush-rows && !root.compact) ? 0px : StyleMetrics.layout-padding;
+        padding-top: root.compact-android ? 12px : StyleMetrics.layout-padding;
+        padding-bottom: root.compact-android ? 12px : StyleMetrics.layout-padding;
+        spacing: root.compact-android ? 12px : 16px;
         VerticalBox {
             horizontal-stretch: 1;
             min-width: 0px;
-            padding-left: SettingsMetrics.flush-rows && !root.compact ? 0px : StyleMetrics.layout-padding;
-            spacing: 2px;
+            padding-left: root.compact-android || (SettingsMetrics.flush-rows && !root.compact) ? 0px : StyleMetrics.layout-padding;
+            padding-top: root.compact-android ? 0px : StyleMetrics.layout-padding;
+            padding-bottom: root.compact-android ? 0px : StyleMetrics.layout-padding;
+            spacing: root.compact-android ? (root.description == "" ? 0px : 4px) : 2px;
             title-text := Text {
-                height: max(root.compact ? root.compact-title-height : 17px, self.preferred-height);
+                height: max(root.compact-android ? 20px : root.compact ? root.compact-title-height : 17px, self.preferred-height);
                 text: root.title;
                 color: root.title-color;
                 font-size: SettingsMetrics.large-row-titles ? TypeScale.body-large : TypeScale.body;
@@ -155,10 +167,11 @@ export component SettingsSwitchRow inherits Rectangle {
                 overflow: root.compact ? clip : elide;
             }
             description-text := Text {
-                height: max(root.compact ? root.compact-description-height : 17px, self.preferred-height);
+                height: root.compact-android && root.description == "" ? 0px
+                    : max(root.compact && !root.compact-android ? root.compact-description-height : 17px, self.preferred-height);
                 text: root.description;
                 color: root.description-color;
-                font-size: TypeScale.caption;
+                font-size: root.compact-android ? TypeScale.secondary : TypeScale.caption;
                 wrap: word-wrap;
             }
         }
@@ -167,7 +180,7 @@ export component SettingsSwitchRow inherits Rectangle {
             // is a phone's.
             padding-top: SettingsMetrics.switch-drop > 0px && !root.compact && root.control-shift == 0px
                 ? SettingsMetrics.switch-drop : root.control-shift;
-            alignment: start;
+            alignment: root.compact-android ? center : start;
             SettingsSwitch {
                 checked <=> root.checked;
                 enabled: root.enabled;
@@ -290,12 +303,13 @@ export component SettingsSelectRow inherits Rectangle {
     in property <color> title-color;
     in property <color> description-color;
     callback selected(int, string);
+    private property <bool> compact-android: root.compact && AppIcon.platform == "android";
 
     // Desktop: the texts overhang the box padding by design. Compact: two 8px
     // insets, two 7px gaps and the 36px selector around the stacked texts.
     // Both layouts stay instantiated so the row can measure its texts.
     height: root.compact
-        ? 66px + compact-title.height + compact-description.height
+        ? (root.compact-android ? compact-options.preferred-height : 66px + compact-title.height + compact-description.height)
         : 23px + desktop-title.height + desktop-description.height;
     vertical-stretch: 0;
 
@@ -335,10 +349,12 @@ export component SettingsSelectRow inherits Rectangle {
         }
     }
 
-    VerticalBox {
+    compact-options := VerticalBox {
         visible: root.compact;
-        padding: 8px;
-        spacing: 7px;
+        padding: root.compact-android ? 0px : 8px;
+        padding-top: root.compact-android ? 12px : 8px;
+        padding-bottom: root.compact-android ? 12px : 8px;
+        spacing: root.compact-android ? 10px : 7px;
         compact-title := Text {
             height: max(20px, self.preferred-height);
             text: root.title;
@@ -348,14 +364,17 @@ export component SettingsSelectRow inherits Rectangle {
             wrap: word-wrap;
         }
         compact-description := Text {
-            height: max(root.compact-description-height, self.preferred-height);
+            height: max(root.compact-android ? 0px : root.compact-description-height, self.preferred-height);
             text: root.description;
             color: root.description-color;
-            font-size: TypeScale.caption;
+            font-size: root.compact-android ? TypeScale.secondary : TypeScale.caption;
             wrap: word-wrap;
         }
         SettingsSelect {
             horizontal-stretch: 1;
+            min-width: root.compact-android ? 0px : 180px;
+            height: root.compact-android ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+            compact: root.compact-android;
             choices: root.choices;
             selected-index <=> root.selected-index;
             selection-changed(index, value) => { root.selected(index, value); }
@@ -433,8 +452,10 @@ export component SettingsPickerRow inherits Rectangle {
     in property <color> title-color;
     in property <color> description-color;
     callback clicked();
+    private property <bool> compact-android: root.compact && AppIcon.platform == "android";
 
-    height: root.compact ? 66px + compact-title.height + compact-description.height
+    height: root.compact
+        ? (root.compact-android ? compact-options.preferred-height : 66px + compact-title.height + compact-description.height)
         : 23px + desktop-title.height + desktop-description.height;
     vertical-stretch: 0;
 
@@ -459,13 +480,22 @@ export component SettingsPickerRow inherits Rectangle {
             clicked => { root.clicked(); }
         }
     }
-    VerticalBox {
+    compact-options := VerticalBox {
         visible: root.compact;
-        padding: 8px;
-        spacing: 7px;
+        padding: root.compact-android ? 0px : 8px;
+        padding-top: root.compact-android ? 12px : 8px;
+        padding-bottom: root.compact-android ? 12px : 8px;
+        spacing: root.compact-android ? 10px : 7px;
         compact-title := Text { height: max(20px, self.preferred-height); text: root.title; color: root.title-color; font-size: SettingsMetrics.large-row-titles ? TypeScale.body-large : TypeScale.body; font-weight: SettingsMetrics.row-title-weight; wrap: word-wrap; }
-        compact-description := Text { height: max(34px, self.preferred-height); text: root.description; color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap; }
+        compact-description := Text {
+            height: max(root.compact-android ? 0px : 34px, self.preferred-height);
+            text: root.description;
+            color: root.description-color;
+            font-size: root.compact-android ? TypeScale.secondary : TypeScale.caption;
+            wrap: word-wrap;
+        }
         PickerField {
+            height: root.compact-android ? LayoutMetrics.touch-target : 36px;
             text: root.value;
             placeholder: root.placeholder;
             name: root.title;
@@ -485,8 +515,9 @@ export component SettingsLinkRow inherits Rectangle {
     in property <color> hover-background;
     out property <bool> focus-visible: keyboard.focus-visible;
     callback clicked;
+    private property <bool> android: AppIcon.platform == "android";
 
-    height: 18px + link-title.height + link-description.height;
+    height: (root.android ? 28px : 18px) + link-title.height + link-description.height;
     border-radius: LayoutMetrics.corner-radius;
     forward-focus: keyboard;
     border-width: keyboard.focus-visible ? 2px : 0px;
@@ -509,12 +540,27 @@ export component SettingsLinkRow inherits Rectangle {
     }
     VerticalBox {
         x: 40px;
-        y: 7px;
+        y: root.android ? 12px : 7px;
         width: parent.width - 80px;
-        height: parent.height - 14px;
-        spacing: 1px;
-        link-title := Text { height: max(18px, self.preferred-height); text: root.text; color: root.body-text; font-size: TypeScale.body; font-weight: 600; overflow: elide; }
-        link-description := Text { height: max(16px, self.preferred-height); text: root.description; color: root.muted-text; font-size: TypeScale.caption; overflow: elide; }
+        height: parent.height - 2 * self.y;
+        spacing: root.android ? 4px : 1px;
+        link-title := Text {
+            height: max(18px, self.preferred-height);
+            text: root.text;
+            color: root.body-text;
+            font-size: TypeScale.body;
+            font-weight: 600;
+            overflow: root.android ? clip : elide;
+            wrap: root.android ? word-wrap : no-wrap;
+        }
+        link-description := Text {
+            height: max(16px, self.preferred-height);
+            text: root.description;
+            color: root.muted-text;
+            font-size: root.android ? TypeScale.secondary : TypeScale.caption;
+            overflow: root.android ? clip : elide;
+            wrap: root.android ? word-wrap : no-wrap;
+        }
     }
     Image {
         x: parent.width - 27px;
@@ -824,6 +870,7 @@ export component SettingsTextRow inherits Rectangle {
     in property <color> title-color;
     in property <color> description-color;
     callback committed(string);
+    private property <bool> compact-android: root.compact && AppIcon.platform == "android";
 
     function commit(text: string) {
         if text != root.value {
@@ -839,7 +886,7 @@ export component SettingsTextRow inherits Rectangle {
     }
 
     height: root.compact
-        ? 66px + compact-title.height + compact-description.height
+        ? (root.compact-android ? compact-options.preferred-height : 66px + compact-title.height + compact-description.height)
         : 23px + desktop-title.height + desktop-description.height;
     vertical-stretch: 0;
 
@@ -884,10 +931,12 @@ export component SettingsTextRow inherits Rectangle {
         }
     }
 
-    VerticalBox {
+    compact-options := VerticalBox {
         visible: root.compact;
-        padding: 8px;
-        spacing: 7px;
+        padding: root.compact-android ? 0px : 8px;
+        padding-top: root.compact-android ? 12px : 8px;
+        padding-bottom: root.compact-android ? 12px : 8px;
+        spacing: root.compact-android ? 10px : 7px;
         compact-title := Text {
             height: max(20px, self.preferred-height);
             text: root.title;
@@ -897,14 +946,15 @@ export component SettingsTextRow inherits Rectangle {
             wrap: word-wrap;
         }
         compact-description := Text {
-            height: max(root.compact-description-height, self.preferred-height);
+            height: max(root.compact-android ? 0px : root.compact-description-height, self.preferred-height);
             text: root.description;
             color: root.description-color;
-            font-size: TypeScale.caption;
+            font-size: root.compact-android ? TypeScale.secondary : TypeScale.caption;
             wrap: word-wrap;
         }
         compact-field := LineEdit {
             horizontal-stretch: 1;
+            height: root.compact-android ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
             enabled: root.enabled;
             text: root.value;
             placeholder-text: root.placeholder;

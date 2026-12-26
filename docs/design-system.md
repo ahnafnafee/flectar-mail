@@ -648,11 +648,12 @@ each choice folds to what the view had.
 Android always uses Material 3 Expressive from `ui/looks/material`. Desktop
 previews can select it with the `look-material` Cargo feature. The look uses
 Expressive shapes for pressed and selected controls and a 64 dp bottom
-navigation bar. Its colors come from Material 3's baseline scheme. On
-Android, Slint gives the accent of the app's own theme, not the colors Android
-takes from the wallpaper. Its shapes and its icons of one color are Material's
-too, so Settings leaves the palette, the corners and the icon style out here
-as well. Its font is the app's own. A destination in its rail shows its name
+navigation bar. Android Appearance offers the existing palettes and
+maps their light and dark colors to Material roles for surfaces, actions,
+and selected states. Material You uses the wallpaper accent from Android
+12 onward and the built-in accent on older versions. The corners and
+monochrome icons follow the Material design. The font is the app's own.
+A destination in its rail shows its name
 under the icon and the floating button its name beside it, each from the
 `label` an `IconButton` hands its face. An icon that only decorates is the
 plain symbol, and the filled one marks what is chosen or switched on

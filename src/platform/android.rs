@@ -9,11 +9,22 @@ use std::{
     path::PathBuf,
     sync::{
         OnceLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
 };
 
 static PDFIUM_LIBRARY: OnceLock<PathBuf> = OnceLock::new();
+static WALLPAPER_ACCENT: AtomicU32 = AtomicU32::new(0);
+
+/// The host supplies the Android wallpaper accent when it is available.
+pub fn configure_wallpaper_accent(argb: u32) {
+    WALLPAPER_ACCENT.store(argb, Ordering::Relaxed);
+}
+
+pub(crate) fn wallpaper_accent() -> Option<slint::Color> {
+    let [alpha, red, green, blue] = WALLPAPER_ACCENT.load(Ordering::Relaxed).to_be_bytes();
+    (alpha != 0).then(|| slint::Color::from_rgb_u8(red, green, blue))
+}
 /// Hands the chosen icon's name to the activity.
 type LauncherIconSwitch = Box<dyn Fn(&str) + Send + Sync>;
 static LAUNCHER_ICON: OnceLock<LauncherIconSwitch> = OnceLock::new();

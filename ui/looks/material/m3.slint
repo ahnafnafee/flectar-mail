@@ -1,6 +1,7 @@
 // The Material 3 color roles, Expressive shapes, and state layers used by
 // this look. tokens.slint maps the app's colors and sizes onto these roles.
 import { Palette } from "std-widgets.slint";
+import { ThemeCatalog, ThemeFoundation } from "../../theme-catalog.slint";
 
 export global M3 {
     // "System" sets Palette.color-scheme to unknown, and Slint's style then
@@ -11,40 +12,59 @@ export global M3 {
         ? Palette.background.to-oklch().lightness < 0.5
         : Palette.color-scheme == ColorScheme.dark;
 
-    // The roles of the baseline scheme (ColorLightTokens and ColorDarkTokens).
-    // The scheme is fixed: this look doesn't follow the system's accent.
-    out property <color> primary: dark ? #d0bcff : #6750a4;
-    out property <color> on-primary: dark ? #381e72 : #ffffff;
-    out property <color> primary-container: dark ? #4f378b : #eaddff;
-    out property <color> on-primary-container: dark ? #eaddff : #21005d;
-    out property <color> secondary: dark ? #ccc2dc : #625b71;
-    out property <color> on-secondary: dark ? #332d41 : #ffffff;
-    out property <color> secondary-container: dark ? #4a4458 : #e8def8;
-    out property <color> on-secondary-container: dark ? #e8def8 : #1d192b;
-    out property <color> tertiary: dark ? #efb8c8 : #7d5260;
-    out property <color> on-tertiary: dark ? #492532 : #ffffff;
-    out property <color> tertiary-container: dark ? #633b48 : #ffd8e4;
-    out property <color> on-tertiary-container: dark ? #ffd8e4 : #31111d;
-    out property <color> error: dark ? #f2b8b5 : #b3261e;
-    out property <color> on-error: dark ? #601410 : #ffffff;
-    out property <color> error-container: dark ? #8c1d18 : #f9dedc;
-    out property <color> on-error-container: dark ? #f9dedc : #410e0b;
-    out property <color> surface: dark ? #141218 : #fef7ff;
-    out property <color> surface-dim: dark ? #141218 : #ded8e1;
-    out property <color> surface-bright: dark ? #3b383e : #fef7ff;
-    out property <color> surface-container-lowest: dark ? #0f0d13 : #ffffff;
-    out property <color> surface-container-low: dark ? #1d1b20 : #f7f2fa;
-    out property <color> surface-container: dark ? #211f26 : #f3edf7;
-    out property <color> surface-container-high: dark ? #2b2930 : #ece6f0;
-    out property <color> surface-container-highest: dark ? #36343b : #e6e0e9;
-    out property <color> surface-variant: dark ? #49454f : #e7e0ec;
-    out property <color> on-surface: dark ? #e6e0e9 : #1d1b20;
-    out property <color> on-surface-variant: dark ? #cac4d0 : #49454f;
-    out property <color> outline: dark ? #938f99 : #79747e;
-    out property <color> outline-variant: dark ? #49454f : #cac4d0;
-    out property <color> inverse-surface: dark ? #e6e0e9 : #322f35;
-    out property <color> inverse-on-surface: dark ? #322f35 : #f5eff7;
-    out property <color> inverse-primary: dark ? #6750a4 : #d0bcff;
+    // Keep saved Flectar palettes while giving the Material controls named
+    // roles for tone, elevation and interaction. The preview uses the same
+    // palette catalog as the controls.
+    out property <ThemeFoundation> light-foundation: AppTheme.preset == "custom"
+        ? ThemeCatalog.custom(AppTheme.custom-light-primary, AppTheme.custom-light-page-bg,
+            AppTheme.custom-light-surface, AppTheme.custom-light-text, AppTheme.custom-light-border,
+            AppTheme.custom-light-accent, AppTheme.custom-light-sidebar, AppTheme.custom-light-muted,
+            AppTheme.custom-light-danger, false)
+        : ThemeCatalog.foundation(AppTheme.preset, false, AppTheme.system-accent);
+    out property <ThemeFoundation> dark-foundation: AppTheme.preset == "custom"
+        ? ThemeCatalog.custom(AppTheme.custom-dark-primary, AppTheme.custom-dark-page-bg,
+            AppTheme.custom-dark-surface, AppTheme.custom-dark-text, AppTheme.custom-dark-border,
+            AppTheme.custom-dark-accent, AppTheme.custom-dark-sidebar, AppTheme.custom-dark-muted,
+            AppTheme.custom-dark-danger, true)
+        : ThemeCatalog.foundation(AppTheme.preset, true, AppTheme.system-accent);
+    private property <ThemeFoundation> base: root.dark ? root.dark-foundation : root.light-foundation;
+    private property <bool> override-accent: AppTheme.accent-override.alpha > 0;
+    private property <float> text-contrast: AppTheme.contrast == "high" ? 0.70 : AppTheme.contrast == "medium" ? 0.40 : 0;
+    private property <float> edge-contrast: AppTheme.contrast == "high" ? 0.45 : AppTheme.contrast == "medium" ? 0.22 : 0;
+    private property <float> tint: AppTheme.surface-tint == "strong" ? 0.10 : AppTheme.surface-tint == "subtle" ? 0.05 : 0;
+
+    public pure function readable(ink: color, paper: color) -> color {
+        return ThemeCatalog.contrast(ink, paper) >= 4.5 ? ink : ThemeCatalog.on(paper);
+    }
+
+    public pure function primary-for(dark: bool) -> color {
+        if !root.override-accent {
+            return dark ? root.dark-foundation.primary : root.light-foundation.primary;
+        }
+        let tone = AppTheme.accent-override.to-oklch();
+        return dark ? oklch(max(tone.lightness, 0.76), min(tone.chroma, 0.15), tone.hue)
+            : oklch(min(tone.lightness, 0.52), tone.chroma, tone.hue);
+    }
+
+    out property <color> accent: root.override-accent ? root.primary : root.base.accent;
+    out property <color> primary: root.primary-for(root.dark);
+    out property <color> on-primary: ThemeCatalog.on(root.primary);
+    out property <color> primary-container: root.surface-container.mix(root.primary, root.dark ? 0.72 : 0.82);
+    out property <color> on-primary-container: root.readable(root.on-surface, root.primary-container);
+    out property <color> secondary: root.readable(root.accent, root.surface-container);
+    out property <color> secondary-container: root.surface-container.mix(root.accent, root.dark ? 0.83 : 0.88);
+    out property <color> on-secondary-container: root.readable(root.on-surface, root.secondary-container);
+    out property <color> error: root.base.danger;
+    out property <color> on-error: ThemeCatalog.on(root.error);
+    out property <color> surface: root.base.surface.mix(root.accent, 1 - root.tint * 0.7);
+    out property <color> sidebar: root.base.sidebar.mix(root.accent, 1 - root.tint * 1.3);
+    out property <color> surface-container: root.base.page.mix(root.accent, 1 - root.tint);
+    out property <color> surface-container-high: root.surface.mix(root.on-surface, 0.94);
+    out property <color> surface-container-highest: root.surface.mix(root.on-surface, 0.88);
+    out property <color> on-surface: root.readable(root.base.text.mix(root.dark ? white : black, 1 - root.text-contrast / 2), root.surface);
+    out property <color> on-surface-variant: root.readable(root.base.muted.mix(root.on-surface, 1 - root.text-contrast), root.surface);
+    out property <color> outline: root.base.border.mix(root.on-surface, 0.6 - root.edge-contrast);
+    out property <color> outline-variant: root.base.border.mix(root.on-surface, 1 - root.edge-contrast);
 
     // What a disabled control stands on and is drawn in: OnSurface at 10 %
     // and at 38 % (DisabledContainerOpacity, DisabledLabelTextOpacity).
@@ -81,4 +101,124 @@ export global M3 {
     public pure function layer(content: color, hovered: bool, held: bool) -> color {
         return content.with-alpha(held ? 0.1 : hovered ? 0.08 : 0);
     }
+}
+
+// Projects the Material roles onto the colors used throughout the app.
+export global AppTheme {
+    in-out property <string> preset: "default";
+    in-out property <color> custom-light-primary: #0969da;
+    in-out property <color> custom-light-page-bg: #f2f2f0;
+    in-out property <color> custom-light-surface: #ffffff;
+    in-out property <color> custom-light-text: #202120;
+    in-out property <color> custom-light-border: #d9d9d6;
+    in-out property <color> custom-dark-primary: #0969da;
+    in-out property <color> custom-dark-page-bg: #111213;
+    in-out property <color> custom-dark-surface: #18191a;
+    in-out property <color> custom-dark-text: #f3f3f2;
+    in-out property <color> custom-dark-border: #3a3b3c;
+    in-out property <color> custom-light-accent: transparent;
+    in-out property <color> custom-light-sidebar: transparent;
+    in-out property <color> custom-light-muted: transparent;
+    in-out property <color> custom-light-danger: transparent;
+    in-out property <color> custom-dark-accent: transparent;
+    in-out property <color> custom-dark-sidebar: transparent;
+    in-out property <color> custom-dark-muted: transparent;
+    in-out property <color> custom-dark-danger: transparent;
+    in-out property <string> contrast: "standard";
+    in-out property <color> accent-override: transparent;
+    in-out property <string> surface-tint: "none";
+    in-out property <color> system-accent: #6750a4;
+    // Set with WindowChrome.top-bar, while the tab strip spans the window.
+    in property <bool> top-bar: false;
+
+    // Worked out in m3.slint, where the roles need it.
+    out property <bool> dark: M3.dark;
+
+    // Both schemes are exposed for message appearance independent of the UI:
+    // a message's paper, its text and its links.
+    out property <color> light-primary: M3.primary-for(false);
+    out property <color> dark-primary: M3.primary-for(true);
+    out property <color> light-surface: M3.light-foundation.surface;
+    out property <color> dark-surface: M3.dark-foundation.surface;
+    out property <color> light-text: M3.readable(M3.light-foundation.text, light-surface);
+    out property <color> dark-text: M3.readable(M3.dark-foundation.text, dark-surface);
+
+    // The window is the tinted one of the two surfaces the app stands on,
+    // and the layer its content is on the other: SurfaceContainer under
+    // Surface in the light theme, Surface under SurfaceContainer in the dark.
+    // What the app calls its raised surface, the reader's pane, is the
+    // window's tint too, so that a message's card stands on it as a filled
+    // card does.
+    out property <color> page-bg: dark ? M3.surface : M3.surface-container;
+    out property <color> surface: dark ? M3.surface-container : M3.surface;
+    out property <color> surface-raised: root.page-bg;
+    out property <color> sidebar-tint: M3.sidebar;
+    out property <color> sidebar-bg: root.sidebar-tint;
+    // A filled field at rest is SurfaceContainerHigh. What is under the
+    // pointer or pressed in shows a state layer, OnSurface at 8 % and 12 %.
+    out property <color> fill-subtle: M3.surface-container-high;
+    out property <color> fill-hover: M3.on-surface.with-alpha(0.08);
+    out property <color> fill-pressed: M3.on-surface.with-alpha(0.12);
+    out property <color> control-bg: root.fill-subtle;
+    out property <color> muted-control-bg: root.fill-hover;
+    // Primary, under OnPrimary's state layer while under the pointer and
+    // pressed.
+    out property <color> primary: M3.primary;
+    out property <color> primary-hover: M3.primary.mix(M3.on-primary, 0.92);
+    out property <color> primary-pressed: M3.primary.mix(M3.on-primary, 0.9);
+    out property <color> accent: M3.accent;
+    out property <color> accent-hover: root.accent.mix(M3.on-surface, 0.92);
+    out property <color> accent-pressed: root.accent.mix(M3.on-surface, 0.90);
+    // What is chosen stands on SecondaryContainer.
+    out property <color> accent-soft: M3.secondary-container;
+    out property <color> accent-pale: M3.primary.with-alpha(0.08);
+    out property <color> selected-row: M3.secondary-container;
+    out property <color> avatar-bg: M3.primary-container;
+    out property <color> avatar-selected-bg: M3.primary;
+    // OutlineVariant divides, and Outline is the edge of a control.
+    out property <color> border: M3.outline-variant;
+    out property <color> border-subtle: M3.outline-variant.with-alpha(0.55);
+    out property <color> control-border: M3.outline;
+    out property <color> input-border: M3.outline;
+    // OnSurface, OnSurfaceVariant and Outline.
+    out property <color> title: M3.on-surface;
+    out property <color> heading: M3.on-surface;
+    out property <color> body: M3.on-surface;
+    out property <color> secondary: M3.on-surface-variant;
+    out property <color> muted: M3.on-surface-variant;
+    out property <color> faint: M3.outline;
+    out property <color> disabled-bg: M3.on-surface.with-alpha(0.12);
+    // An outlined text field has no fill.
+    out property <color> input-bg: transparent;
+    out property <color> placeholder: M3.on-surface-variant;
+    // An outlined button: its edge, no face, and OnSurfaceVariant's state
+    // layer under the pointer. A toggle that is on is a tonal button.
+    out property <color> control-edge: M3.outline-variant;
+    out property <color> control-face-top: transparent;
+    out property <color> control-face-bottom: transparent;
+    out property <color> control-hover-top: M3.on-surface-variant.with-alpha(0.08);
+    out property <color> control-hover-bottom: M3.on-surface-variant.with-alpha(0.08);
+    out property <color> control-on: M3.secondary-container;
+    // Material's controls cast no shadow at rest. What is raised stands at
+    // elevation level 1.
+    out property <color> control-shadow: transparent;
+    out property <color> raised-shadow: dark ? #00000066 : #00000040;
+    // A menu: SurfaceContainer at elevation level 2, and a row under the
+    // pointer.
+    out property <color> popover-bg: M3.surface-container;
+    out property <color> popover-shadow: M3.shadow-2;
+    out property <color> popover-hover: M3.surface-container.mix(M3.on-surface, 0.92);
+    out property <color> primary-shadow: transparent;
+    out property <color> destructive-shadow: transparent;
+    // The focus indicator, one solid line in Secondary.
+    out property <color> focus-ring: M3.secondary;
+    out property <color> focus-halo: root.focus-ring;
+    // Error, as a fill and as text, under OnError's state layer while under
+    // the pointer and pressed.
+    out property <color> destructive: M3.error;
+    out property <color> destructive-text: M3.error;
+    out property <color> destructive-hover: M3.error.mix(M3.on-error, 0.92);
+    out property <color> destructive-pressed: M3.error.mix(M3.on-error, 0.9);
+    // Material's scrim, black at 32 %, behind a dialog.
+    out property <color> scrim: #00000052;
 }

@@ -242,7 +242,12 @@ pub(crate) fn system_accent() -> Option<Color> {
     Some(Color::from_rgb_u8(color.R, color.G, color.B))
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "android")]
+pub(crate) fn system_accent() -> Option<Color> {
+    crate::platform::wallpaper_accent()
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "android")))]
 pub(crate) fn system_accent() -> Option<Color> {
     None
 }

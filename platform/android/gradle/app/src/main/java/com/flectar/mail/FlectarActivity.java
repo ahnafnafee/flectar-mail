@@ -169,6 +169,11 @@ public final class FlectarActivity extends NativeActivity {
      * Called from Rust for the Reduce motion setting. Remove animations, in
      * the accessibility settings, sets every animation scale to 0.
      */
+    /** The tone used to derive the Material You palette on Android 12 and later. */
+    public int wallpaperAccent() {
+        return Build.VERSION.SDK_INT >= 31 ? getColor(android.R.color.system_accent1_500) : 0;
+    }
+
     public boolean animationsRemoved() {
         return Settings.Global.getFloat(getContentResolver(),
                 Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f;

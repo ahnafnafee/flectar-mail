@@ -745,6 +745,9 @@ export component SettingsDialog inherits Rectangle {
     in property <bool> mail_export_running: false;
     in property <string> mail_export_status: "";
     private property <bool> compact-nav-open: false;
+    private property <bool> compact-android: root.compact && AppIcon.platform == "android";
+    private property <length> page-top-padding: root.compact ? LayoutMetrics.compact-header-height + (root.compact-android ? 24px : 16px) : 28px;
+    private property <length> page-bottom-padding: root.compact-android ? 40px : 32px;
     private property <bool> clear-contact-suggestions-confirming: false;
     private property <string> settings-search-query: "";
     private property <bool> profile-editor-open: false;
@@ -1206,7 +1209,7 @@ export component SettingsDialog inherits Rectangle {
                 + (LookSettings.omarchy-available ? " Omarchy" : "")
                 + (LookSettings.system-look != "" ? " " + LookSettings.system-look-name : "")
             : card == 1 ? (LookSettings.follows-system-theme ? ""
-                : SettingsMetrics.offers-palette ? @tr("Theme") + " " + @tr("Color scheme") + " " + @tr("Palette")
+                : (SettingsMetrics.offers-palette || AppIcon.platform == "android") ? @tr("Theme") + " " + @tr("Color scheme") + " " + @tr("Palette")
                 : @tr("Theme") + " " + @tr("Color scheme"))
             : card == 2 ? (AppIcon.available ? @tr("App icon") : "")
             : card == 3 ? @tr("Interface")
@@ -2050,11 +2053,11 @@ export component SettingsDialog inherits Rectangle {
                         VerticalBox {
                             x: root.compact ? 16px : max(24px, (general-scroll.visible-width - 920px) / 2);
                             width: root.compact ? general-scroll.visible-width - 32px : min(920px, general-scroll.visible-width - 48px);
-                            padding-top: root.compact ? LayoutMetrics.compact-header-height + 16px : 28px;
-                            padding-bottom: 32px;
-                            spacing: 12px;
+                            padding-top: root.page-top-padding;
+                            padding-bottom: root.page-bottom-padding;
+                            spacing: root.compact-android ? 20px : 12px;
 
-                            SettingsPageTitle { label: @tr("General"); title-color: root.title-color; }
+                            if !root.compact-android : SettingsPageTitle { label: @tr("General"); title-color: root.title-color; }
                             Text { height: max(root.compact ? 34px : 17px, self.preferred-height); text: @tr("Manage appearance, privacy, and synchronization."); color: root.secondary-text; font-size: TypeScale.secondary; wrap: word-wrap; }
 
                             // The page's settings in four tabs, one shown at a time. A
@@ -2141,6 +2144,7 @@ export component SettingsDialog inherits Rectangle {
                                 }
 
                                 if !LookSettings.follows-system-theme && root.general-card-shown(1) : theme-editor := ThemeEditor {
+                                    offers-palette: SettingsMetrics.offers-palette || AppIcon.platform == "android";
                                     compact: root.compact;
                                     theme-mode <=> root.theme_mode;
                                     save-theme-mode(mode) => { root.save_theme(mode); }
@@ -3098,11 +3102,11 @@ export component SettingsDialog inherits Rectangle {
                         VerticalBox {
                             x: root.compact ? 16px : max(24px, (contacts-settings-scroll.visible-width - 920px) / 2);
                             width: root.compact ? contacts-settings-scroll.visible-width - 32px : min(920px, contacts-settings-scroll.visible-width - 48px);
-                            padding-top: root.compact ? LayoutMetrics.compact-header-height + 16px : 28px;
-                            padding-bottom: 32px;
-                            spacing: 14px;
+                            padding-top: root.page-top-padding;
+                            padding-bottom: root.page-bottom-padding;
+                            spacing: root.compact-android ? 20px : 14px;
 
-                            SettingsPageTitle { label: @tr("Contacts"); title-color: root.title-color; }
+                            if !root.compact-android : SettingsPageTitle { label: @tr("Contacts"); title-color: root.title-color; }
                             Text {
                                 height: max(root.compact ? 52px : 34px, self.preferred-height);
                                 text: @tr("Keep your address book clean while still making frequent recipients easy to find.");
@@ -3289,12 +3293,12 @@ export component SettingsDialog inherits Rectangle {
                         VerticalBox {
                             x: root.compact ? 16px : max(24px, (translation-settings-scroll.visible-width - 920px) / 2);
                             width: root.compact ? translation-settings-scroll.visible-width - 32px : min(920px, translation-settings-scroll.visible-width - 48px);
-                            padding-top: root.compact ? LayoutMetrics.compact-header-height + 16px : 28px;
-                            padding-bottom: 32px;
-                            spacing: 14px;
+                            padding-top: root.page-top-padding;
+                            padding-bottom: root.page-bottom-padding;
+                            spacing: root.compact-android ? 20px : 14px;
                             alignment: start;
 
-                            SettingsPageTitle { label: @tr("Translation"); title-color: root.title-color; }
+                            if !root.compact-android : SettingsPageTitle { label: @tr("Translation"); title-color: root.title-color; }
                             TranslationPage {
                                 compact: root.compact;
                                 shown: root.settings_tab == "Translation";
@@ -3320,12 +3324,12 @@ export component SettingsDialog inherits Rectangle {
                         VerticalBox {
                             x: root.compact ? 16px : max(24px, (ai-settings-scroll.visible-width - 920px) / 2);
                             width: root.compact ? ai-settings-scroll.visible-width - 32px : min(920px, ai-settings-scroll.visible-width - 48px);
-                            padding-top: root.compact ? LayoutMetrics.compact-header-height + 16px : 28px;
-                            padding-bottom: 32px;
-                            spacing: 14px;
+                            padding-top: root.page-top-padding;
+                            padding-bottom: root.page-bottom-padding;
+                            spacing: root.compact-android ? 20px : 14px;
                             alignment: start;
 
-                            SettingsPageTitle { label: @tr("AI"); title-color: root.title-color; }
+                            if !root.compact-android : SettingsPageTitle { label: @tr("AI"); title-color: root.title-color; }
                             AiPage {
                                 compact: root.compact;
                                 surface: root.surface;
@@ -3348,12 +3352,12 @@ export component SettingsDialog inherits Rectangle {
                         VerticalBox {
                             x: root.compact ? 16px : max(24px, (rules-settings-scroll.visible-width - 920px) / 2);
                             width: root.compact ? rules-settings-scroll.visible-width - 32px : min(920px, rules-settings-scroll.visible-width - 48px);
-                            padding-top: root.compact ? LayoutMetrics.compact-header-height + 16px : 28px;
-                            padding-bottom: 32px;
-                            spacing: 14px;
+                            padding-top: root.page-top-padding;
+                            padding-bottom: root.page-bottom-padding;
+                            spacing: root.compact-android ? 20px : 14px;
                             alignment: start;
 
-                            SettingsPageTitle { label: @tr("Rules"); title-color: root.title-color; }
+                            if !root.compact-android : SettingsPageTitle { label: @tr("Rules"); title-color: root.title-color; }
                             Text {
                                 height: max(root.compact ? 86px : 51px, self.preferred-height);
                                 text: @tr("Rules sort new mail as it arrives in an Inbox, trying them from the top. Where the server can run a rule, it does, so the rule works while Flectar Mail is closed. Other rules run while Flectar Mail is open.");
@@ -3591,10 +3595,10 @@ export component SettingsDialog inherits Rectangle {
                         VerticalBox {
                             x: root.compact ? 16px : max(24px, (accounts-scroll.visible-width - 920px) / 2);
                             width: root.compact ? accounts-scroll.visible-width - 32px : min(920px, accounts-scroll.visible-width - 48px);
-                            padding-top: root.compact ? LayoutMetrics.compact-header-height + 16px : 28px;
-                            padding-bottom: 32px;
-                            spacing: 14px;
-                            SettingsPageTitle { label: @tr("Accounts"); title-color: root.title-color; }
+                            padding-top: root.page-top-padding;
+                            padding-bottom: root.page-bottom-padding;
+                            spacing: root.compact-android ? 20px : 14px;
+                            if !root.compact-android : SettingsPageTitle { label: @tr("Accounts"); title-color: root.title-color; }
                             Text { height: max(root.compact ? 34px : 17px, self.preferred-height); text: @tr("Manage connected mailboxes and add providers. Drag an account to change its order everywhere."); color: root.secondary-text; font-size: TypeScale.secondary; wrap: word-wrap; }
                             if root.sync_status != "" : CopyableDiagnostic {
                                 text: root.sync_status;
@@ -3602,7 +3606,8 @@ export component SettingsDialog inherits Rectangle {
                                 font-size: TypeScale.secondary;
                             }
                             CardSurface {
-                                height: profiles-toggle.y + profiles-toggle.height + (root.compact ? 18px : 16px);
+                                private property <length> profile-action-space: root.compact-android ? LayoutMetrics.touch-target + 12px : 0px;
+                                height: profiles-toggle.y + profiles-toggle.height + profile-action-space + (root.compact ? 18px : 16px);
                                 fill: root.surface;
                                 border-radius: LayoutMetrics.container-radius;
                                 edge: root.border-subtle;
@@ -3640,7 +3645,7 @@ export component SettingsDialog inherits Rectangle {
                                     x: 20px;
                                     y: profiles-description.y + profiles-description.height + (root.compact ? 7px : 13px);
                                     width: parent.width - 40px;
-                                    height: max(root.compact ? 70px : 34px, profiles-toggle-label.preferred-height + 16px);
+                                    height: max(root.compact-android ? LayoutMetrics.touch-target : root.compact ? 70px : 34px, profiles-toggle-label.preferred-height + 16px);
                                     spacing: 10px;
                                     profiles-toggle-label := Text {
                                         horizontal-stretch: 1;
@@ -3658,12 +3663,21 @@ export component SettingsDialog inherits Rectangle {
                                             root.save_account_markers_visibility(self.checked);
                                         }
                                     }
-                                    if root.compact : Button {
+                                    if root.compact && !root.compact-android : Button {
                                         width: max(112px, self.content-width); height: LayoutMetrics.touch-target;
                                         text: @tr("Add profile");
                                         primary: true;
                                         clicked => { root.open-new-profile(-1); }
                                     }
+                                }
+                                if root.compact-android : Button {
+                                    x: 20px;
+                                    y: profiles-toggle.y + profiles-toggle.height + 12px;
+                                    width: min(parent.width - 40px, max(112px, self.content-width));
+                                    height: LayoutMetrics.touch-target;
+                                    text: @tr("Add profile");
+                                    primary: true;
+                                    clicked => { root.open-new-profile(-1); }
                                 }
                             }
                             if root.mail_profiles.length == 0 : Rectangle {
@@ -4735,12 +4749,12 @@ export component SettingsDialog inherits Rectangle {
                         VerticalBox {
                             x: root.compact ? 16px : max(24px, (network-settings-scroll.visible-width - 920px) / 2);
                             width: root.compact ? network-settings-scroll.visible-width - 32px : min(920px, network-settings-scroll.visible-width - 48px);
-                            padding-top: root.compact ? LayoutMetrics.compact-header-height + 16px : 28px;
-                            padding-bottom: 32px;
-                            spacing: 14px;
+                            padding-top: root.page-top-padding;
+                            padding-bottom: root.page-bottom-padding;
+                            spacing: root.compact-android ? 20px : 14px;
                             alignment: start;
 
-                            SettingsPageTitle { label: @tr("Network"); title-color: root.title-color; }
+                            if !root.compact-android : SettingsPageTitle { label: @tr("Network"); title-color: root.title-color; }
                             NetworkPage {
                                 compact: root.compact;
                                 surface: root.surface;
@@ -4762,11 +4776,11 @@ export component SettingsDialog inherits Rectangle {
                         VerticalBox {
                             x: root.compact ? 16px : max(24px, (data-scroll.visible-width - 920px) / 2);
                             width: root.compact ? data-scroll.visible-width - 32px : min(920px, data-scroll.visible-width - 48px);
-                            padding-top: root.compact ? LayoutMetrics.compact-header-height + 16px : 28px;
-                            padding-bottom: 32px;
-                            spacing: 10px;
+                            padding-top: root.page-top-padding;
+                            padding-bottom: root.page-bottom-padding;
+                            spacing: root.compact-android ? 20px : 10px;
 
-                            SettingsPageTitle { label: @tr("Storage"); title-color: root.title-color; }
+                            if !root.compact-android : SettingsPageTitle { label: @tr("Storage"); title-color: root.title-color; }
                             Text {
                                 height: max(root.compact ? 34px : 20px, self.preferred-height);
                                 text: @tr("See what Flectar Mail stores locally and manage the data on this device.");
@@ -4856,8 +4870,8 @@ export component SettingsDialog inherits Rectangle {
                         width: parent.width; height: parent.height;
                         mouse-drag-pan-enabled: root.compact;
                         content-width: self.visible-width;
-                        VerticalBox { x: root.compact ? 16px : max(24px, (notifications-scroll.visible-width - 920px) / 2); width: root.compact ? notifications-scroll.visible-width - 32px : min(920px, notifications-scroll.visible-width - 48px); padding-top: root.compact ? LayoutMetrics.compact-header-height + 16px : 28px; padding-bottom: 32px; spacing: 10px;
-                            SettingsPageTitle { label: @tr("Notifications"); title-color: root.title-color; }
+                        VerticalBox { x: root.compact ? 16px : max(24px, (notifications-scroll.visible-width - 920px) / 2); width: root.compact ? notifications-scroll.visible-width - 32px : min(920px, notifications-scroll.visible-width - 48px); padding-top: root.page-top-padding; padding-bottom: root.page-bottom-padding; spacing: root.compact-android ? 20px : 10px;
+                            if !root.compact-android : SettingsPageTitle { label: @tr("Notifications"); title-color: root.title-color; }
                             Text { height: max(20px, self.preferred-height); text: @tr("Choose how Flectar Mail gets your attention."); color: root.secondary-text; font-size: TypeScale.secondary; vertical-alignment: center; wrap: word-wrap; }
                             CardSurface {
                                 height: max(root.compact ? 228px : 152px, self.preferred-height);
@@ -5026,8 +5040,8 @@ export component SettingsDialog inherits Rectangle {
                         width: parent.width; height: parent.height;
                         mouse-drag-pan-enabled: root.compact;
                         content-width: self.visible-width;
-                        VerticalBox { x: root.compact ? 16px : max(24px, (shortcuts-scroll.visible-width - 920px) / 2); width: root.compact ? shortcuts-scroll.visible-width - 32px : min(920px, shortcuts-scroll.visible-width - 48px); padding-top: root.compact ? LayoutMetrics.compact-header-height + 16px : 28px; padding-bottom: 32px; spacing: 10px;
-                            SettingsPageTitle { label: @tr("Keyboard shortcuts"); title-color: root.title-color; }
+                        VerticalBox { x: root.compact ? 16px : max(24px, (shortcuts-scroll.visible-width - 920px) / 2); width: root.compact ? shortcuts-scroll.visible-width - 32px : min(920px, shortcuts-scroll.visible-width - 48px); padding-top: root.page-top-padding; padding-bottom: root.page-bottom-padding; spacing: root.compact-android ? 20px : 10px;
+                            if !root.compact-android : SettingsPageTitle { label: @tr("Keyboard shortcuts"); title-color: root.title-color; }
                             Text { height: max(20px, self.preferred-height); text: @tr("Move through mail without leaving the keyboard.") + " " + @tr("Choose an action to change its keys."); color: root.secondary-text; font-size: TypeScale.secondary; vertical-alignment: center; wrap: word-wrap; }
                             // Shortcuts of one character can be turned off, as WCAG 2.1.4
                             // asks. The rows show those keys dimmed while they're off.
@@ -5178,11 +5192,11 @@ export component SettingsDialog inherits Rectangle {
                         VerticalBox {
                             x: root.compact ? 16px : max(24px, (agents-scroll.visible-width - 920px) / 2);
                             width: root.compact ? agents-scroll.visible-width - 32px : min(920px, agents-scroll.visible-width - 48px);
-                            padding-top: root.compact ? LayoutMetrics.compact-header-height + 16px : 28px;
-                            padding-bottom: 32px;
-                            spacing: 12px;
+                            padding-top: root.page-top-padding;
+                            padding-bottom: root.page-bottom-padding;
+                            spacing: root.compact-android ? 20px : 12px;
 
-                            SettingsPageTitle { label: @tr("AI agents"); title-color: root.title-color; }
+                            if !root.compact-android : SettingsPageTitle { label: @tr("AI agents"); title-color: root.title-color; }
                             AgentAccessPage {
                                 compact: root.compact;
                                 surface: TabStripMetrics.layered ? TabStripMetrics.content : root.surface;
@@ -5206,12 +5220,12 @@ export component SettingsDialog inherits Rectangle {
                         VerticalBox {
                             x: root.compact ? 16px : max(24px, (services-scroll.visible-width - 920px) / 2);
                             width: root.compact ? services-scroll.visible-width - 32px : min(920px, services-scroll.visible-width - 48px);
-                            padding-top: root.compact ? LayoutMetrics.compact-header-height + 16px : 28px;
-                            padding-bottom: 32px;
-                            spacing: 12px;
+                            padding-top: root.page-top-padding;
+                            padding-bottom: root.page-bottom-padding;
+                            spacing: root.compact-android ? 20px : 12px;
                             alignment: start;
 
-                            SettingsPageTitle { label: @tr("Services"); title-color: root.title-color; }
+                            if !root.compact-android : SettingsPageTitle { label: @tr("Services"); title-color: root.title-color; }
                             Text { height: max(root.compact ? 34px : 17px, self.preferred-height); text: @tr("Optional paid services from Flectar. Flectar Mail stays free and works without them."); color: root.secondary-text; font-size: TypeScale.secondary; vertical-alignment: center; wrap: word-wrap; }
 
                             SyncServiceCard {
@@ -5236,11 +5250,11 @@ export component SettingsDialog inherits Rectangle {
                         VerticalBox {
                             x: root.compact ? 16px : max(24px, (about-scroll.visible-width - 920px) / 2);
                             width: root.compact ? about-scroll.visible-width - 32px : min(920px, about-scroll.visible-width - 48px);
-                            padding-top: root.compact ? LayoutMetrics.compact-header-height + 16px : 28px;
-                            padding-bottom: 32px;
-                            spacing: 14px;
+                            padding-top: root.page-top-padding;
+                            padding-bottom: root.page-bottom-padding;
+                            spacing: root.compact-android ? 20px : 14px;
 
-                            SettingsPageTitle { label: @tr("About"); title-color: root.title-color; }
+                            if !root.compact-android : SettingsPageTitle { label: @tr("About"); title-color: root.title-color; }
                             Text { height: max(root.compact ? 34px : 17px, self.preferred-height); text: @tr("Flectar Mail, its makers, and its community."); color: root.secondary-text; font-size: TypeScale.secondary; vertical-alignment: center; wrap: word-wrap; }
 
                             CardSurface {
@@ -5561,30 +5575,34 @@ export component SettingsDialog inherits Rectangle {
                 animate x { duration: 260ms; easing: spring(0.08); enabled: MotionSettings.movement; }
                 animate opacity { duration: 180ms; easing: ease-out; enabled: MotionSettings.enabled; }
                 animate drop-shadow-blur { duration: 180ms; easing: ease-out; enabled: MotionSettings.movement; }
-                VerticalBox {
-                    padding-top: 18px;
-                    padding-right: 12px;
-                    padding-bottom: 18px;
-                    padding-left: 12px;
-                    spacing: SidebarStyle.row-gap;
-                    SidebarSearch { query <=> root.settings-search-query; placeholder: @tr("Search settings"); clear-tooltip: @tr("Clear settings search"); muted-color: root.muted-text; edited(value) => { root.update-settings-search(value); } }
-                    SidebarGroupLabel { label: SidebarMetrics.group-labels-in-capitals ? @tr("SETTINGS") : @tr("Settings"); label-color: root.muted-text; }
-                    if !root.search-has-results : Text { text: @tr("No settings found"); color: root.muted-text; font-size: TypeScale.secondary; wrap: word-wrap; }
-                    if root.settings-section-visible("General") : SettingsNavItem { touch: true; text: @tr("General"); icon: Icons.sliders-filled; icon-color: root.settings-icon-color("General"); selected: root.settings_tab == "General"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "General"; root.compact-nav-open = false; } }
-                    if root.settings-section-visible("Accounts") : SettingsNavItem { touch: true; text: @tr("Accounts"); icon: Icons.account-filled; icon-color: root.settings-icon-color("Accounts"); selected: root.settings_tab == "Accounts"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "Accounts"; root.compact-nav-open = false; } }
-                    if root.settings-section-visible("Sync") : SettingsNavItem { touch: true; text: @tr("Sync"); icon: Icons.cloud-sync-filled; icon-color: root.settings-icon-color("Sync"); selected: root.settings_tab == "Sync"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "Sync"; root.compact-nav-open = false; } }
-                    if root.settings-section-visible("Contacts") : SettingsNavItem { touch: true; text: @tr("Contacts"); icon: SidebarMetrics.plain-icons ? Icons.contacts : Icons.contacts-filled; icon-color: root.settings-icon-color("Contacts"); selected: root.settings_tab == "Contacts"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "Contacts"; root.compact-nav-open = false; } }
-                    if root.settings-section-visible("Rules") : SettingsNavItem { touch: true; text: @tr("Rules"); icon: Icons.filter-filled; icon-color: root.settings-icon-color("Rules"); selected: root.settings_tab == "Rules"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "Rules"; root.compact-nav-open = false; } }
-                    if root.settings-section-visible("Translation") : SettingsNavItem { touch: true; text: @tr("Translation"); icon: Icons.languages-filled; icon-color: root.settings-icon-color("Translation"); selected: root.settings_tab == "Translation"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "Translation"; root.compact-nav-open = false; } }
-                    if root.settings-section-visible("AI") : SettingsNavItem { touch: true; text: @tr("AI"); icon: Icons.sparkles-filled; icon-color: root.settings-icon-color("AI"); selected: root.settings_tab == "AI"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "AI"; root.compact-nav-open = false; } }
-                    if root.settings-section-visible("Notifications") : SettingsNavItem { touch: true; text: @tr("Notifications"); icon: SidebarMetrics.plain-icons ? Icons.bell : Icons.bell-filled; icon-color: root.settings-icon-color("Notifications"); selected: root.settings_tab == "Notifications"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "Notifications"; root.compact-nav-open = false; } }
-                    if root.settings-section-visible("Shortcuts") : SettingsNavItem { touch: true; text: @tr("Shortcuts"); icon: Icons.keyboard-filled; icon-color: root.settings-icon-color("Shortcuts"); selected: root.settings_tab == "Shortcuts"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "Shortcuts"; root.compact-nav-open = false; } }
-                    if root.settings-section-visible("Data") : SettingsNavItem { touch: true; text: @tr("Storage"); icon: Icons.database-filled; icon-color: root.settings-icon-color("Data"); selected: root.settings_tab == "Data"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "Data"; root.compact-nav-open = false; } }
-                    if root.settings-section-visible("Network") : SettingsNavItem { touch: true; text: @tr("Network"); icon: Icons.globe-filled; icon-color: root.settings-icon-color("Network"); selected: root.settings_tab == "Network"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "Network"; root.compact-nav-open = false; } }
-                    if root.settings-section-visible("Agents") : SettingsNavItem { touch: true; text: @tr("AI agents"); icon: SidebarMetrics.plain-icons ? Icons.bot : Icons.bot-filled; icon-color: root.settings-icon-color("Agents"); selected: root.settings_tab == "Agents"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "Agents"; root.compact-nav-open = false; } }
-                    if root.settings-section-visible("Services") : SettingsNavItem { touch: true; text: @tr("Services"); icon: Icons.cloud-filled; icon-color: root.settings-icon-color("Services"); selected: root.settings_tab == "Services"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "Services"; root.compact-nav-open = false; } }
-                    if root.settings-section-visible("About") : SettingsNavItem { touch: true; text: @tr("About"); icon: Icons.info-filled; icon-color: root.settings-icon-color("About"); selected: root.settings_tab == "About"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "About"; root.compact-nav-open = false; } }
-                    Rectangle { vertical-stretch: 1; }
+                ScrollView {
+                    content-width: self.visible-width;
+                    horizontal-scrollbar-policy: always-off;
+                    mouse-drag-pan-enabled: true;
+                    VerticalBox {
+                        padding-top: 18px;
+                        padding-right: 12px;
+                        padding-bottom: 18px;
+                        padding-left: 12px;
+                        spacing: root.compact-android ? 4px : SidebarStyle.row-gap;
+                        SidebarSearch { query <=> root.settings-search-query; placeholder: @tr("Search settings"); clear-tooltip: @tr("Clear settings search"); muted-color: root.muted-text; edited(value) => { root.update-settings-search(value); } }
+                        SidebarGroupLabel { label: SidebarMetrics.group-labels-in-capitals ? @tr("SETTINGS") : @tr("Settings"); label-color: root.muted-text; }
+                        if !root.search-has-results : Text { text: @tr("No settings found"); color: root.muted-text; font-size: TypeScale.secondary; wrap: word-wrap; }
+                        if root.settings-section-visible("General") : SettingsNavItem { touch: true; text: @tr("General"); icon: Icons.sliders-filled; icon-color: root.settings-icon-color("General"); selected: root.settings_tab == "General"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "General"; root.compact-nav-open = false; } }
+                        if root.settings-section-visible("Accounts") : SettingsNavItem { touch: true; text: @tr("Accounts"); icon: Icons.account-filled; icon-color: root.settings-icon-color("Accounts"); selected: root.settings_tab == "Accounts"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "Accounts"; root.compact-nav-open = false; } }
+                        if root.settings-section-visible("Sync") : SettingsNavItem { touch: true; text: @tr("Sync"); icon: Icons.cloud-sync-filled; icon-color: root.settings-icon-color("Sync"); selected: root.settings_tab == "Sync"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "Sync"; root.compact-nav-open = false; } }
+                        if root.settings-section-visible("Contacts") : SettingsNavItem { touch: true; text: @tr("Contacts"); icon: SidebarMetrics.plain-icons ? Icons.contacts : Icons.contacts-filled; icon-color: root.settings-icon-color("Contacts"); selected: root.settings_tab == "Contacts"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "Contacts"; root.compact-nav-open = false; } }
+                        if root.settings-section-visible("Rules") : SettingsNavItem { touch: true; text: @tr("Rules"); icon: Icons.filter-filled; icon-color: root.settings-icon-color("Rules"); selected: root.settings_tab == "Rules"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "Rules"; root.compact-nav-open = false; } }
+                        if root.settings-section-visible("Translation") : SettingsNavItem { touch: true; text: @tr("Translation"); icon: Icons.languages-filled; icon-color: root.settings-icon-color("Translation"); selected: root.settings_tab == "Translation"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "Translation"; root.compact-nav-open = false; } }
+                        if root.settings-section-visible("AI") : SettingsNavItem { touch: true; text: @tr("AI"); icon: Icons.sparkles-filled; icon-color: root.settings-icon-color("AI"); selected: root.settings_tab == "AI"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "AI"; root.compact-nav-open = false; } }
+                        if root.settings-section-visible("Notifications") : SettingsNavItem { touch: true; text: @tr("Notifications"); icon: SidebarMetrics.plain-icons ? Icons.bell : Icons.bell-filled; icon-color: root.settings-icon-color("Notifications"); selected: root.settings_tab == "Notifications"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "Notifications"; root.compact-nav-open = false; } }
+                        if root.settings-section-visible("Shortcuts") : SettingsNavItem { touch: true; text: @tr("Shortcuts"); icon: Icons.keyboard-filled; icon-color: root.settings-icon-color("Shortcuts"); selected: root.settings_tab == "Shortcuts"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "Shortcuts"; root.compact-nav-open = false; } }
+                        if root.settings-section-visible("Data") : SettingsNavItem { touch: true; text: @tr("Storage"); icon: Icons.database-filled; icon-color: root.settings-icon-color("Data"); selected: root.settings_tab == "Data"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "Data"; root.compact-nav-open = false; } }
+                        if root.settings-section-visible("Network") : SettingsNavItem { touch: true; text: @tr("Network"); icon: Icons.globe-filled; icon-color: root.settings-icon-color("Network"); selected: root.settings_tab == "Network"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "Network"; root.compact-nav-open = false; } }
+                        if root.settings-section-visible("Agents") : SettingsNavItem { touch: true; text: @tr("AI agents"); icon: SidebarMetrics.plain-icons ? Icons.bot : Icons.bot-filled; icon-color: root.settings-icon-color("Agents"); selected: root.settings_tab == "Agents"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "Agents"; root.compact-nav-open = false; } }
+                        if root.settings-section-visible("Services") : SettingsNavItem { touch: true; text: @tr("Services"); icon: Icons.cloud-filled; icon-color: root.settings-icon-color("Services"); selected: root.settings_tab == "Services"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "Services"; root.compact-nav-open = false; } }
+                        if root.settings-section-visible("About") : SettingsNavItem { touch: true; text: @tr("About"); icon: Icons.info-filled; icon-color: root.settings-icon-color("About"); selected: root.settings_tab == "About"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "About"; root.compact-nav-open = false; } }
+                    }
                 }
             }
         }

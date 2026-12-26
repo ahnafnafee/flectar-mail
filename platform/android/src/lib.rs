@@ -111,6 +111,9 @@ fn app_cache_dir(app: &slint::android::AndroidApp) -> Result<std::path::PathBuf,
 #[unsafe(no_mangle)]
 fn android_main(app: slint::android::AndroidApp) {
     observability::install();
+    if let Err(error) = install_wallpaper_accent(&app) {
+        tracing::warn!(%error, "Android wallpaper accent unavailable");
+    }
     // A copy Google Play installed sells nothing through the website. Not
     // knowing, it does, as the APKs on GitHub do.
     match store::installed_by_play(&app) {
@@ -186,6 +189,26 @@ fn android_main(app: slint::android::AndroidApp) {
     oauth::AndroidOAuthBroker::activity_ended();
     notifications.set_activity(None);
     flectar_mail::window_ended();
+}
+
+#[cfg(target_os = "android")]
+fn install_wallpaper_accent(app: &slint::android::AndroidApp) -> Result<(), String> {
+    // AndroidApp owns both live references for the duration of this call.
+    let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) }
+        .map_err(|error| error.to_string())?;
+    let mut env = vm
+        .attach_current_thread()
+        .map_err(|error| error.to_string())?;
+    let activity = unsafe { jni::objects::JObject::from_raw(app.activity_as_ptr().cast()) };
+    let color = env.call_method(activity, "wallpaperAccent", "()I", &[]);
+    if color.is_err() {
+        let _ = env.exception_clear();
+    }
+    let argb = color
+        .and_then(|value| value.i())
+        .map_err(|error| error.to_string())?;
+    flectar_mail::platform::configure_wallpaper_accent(argb as u32);
+    Ok(())
 }
 #[cfg(target_os = "android")]
 mod credentials;
