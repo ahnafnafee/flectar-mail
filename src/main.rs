@@ -8603,7 +8603,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             });
             return;
         }
-        if provider.as_str() == "gmail" && !platform::android_google_browser_consent() {
+        let use_native_google = cfg!(target_os = "android")
+            && flectar_mail_core::oauth::providers::has_bundled_credentials(Provider::Gmail);
+        if provider.as_str() == "gmail"
+            && !use_native_google
+            && !platform::android_google_browser_consent()
+        {
             let Some(core) = state_for_oauth.borrow().core.clone() else {
                 app.set_sync_status(UiMessage::plain(
                     "Local mail data is unavailable. Retry startup.",
