@@ -76,7 +76,7 @@ fn refresh() {
         // Phones report coming back to the front here too, when the system's
         // text size may have changed as well.
         #[cfg(mobile)]
-        crate::interface_text::refresh(&app);
+        crate::text_size::refresh(&app);
     }
 }
 

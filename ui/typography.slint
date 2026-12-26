@@ -3,8 +3,11 @@ export { TypeScale } from "@look/tokens.slint";
 
 export global InterfaceText {
     in-out property <string> size: "default";
+    out property <string> default-font-label: @tr("Default");
     out property <string> system-font-label: @tr("System font");
-    in property <[string]> font-options: [self.system-font-label, "Google Sans Flex"];
+    // Keep the saved keys independent of the translated picker labels.
+    out property <string> system-font-key: "system-ui";
+    in property <[string]> font-options: [self.default-font-label, self.system-font-label];
     in-out property <int> font-index: 0;
     in property <string> font-family: "";
     callback choose(string);

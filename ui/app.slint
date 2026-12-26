@@ -1291,7 +1291,7 @@ struct Appearance {
 export component ComposerWindow inherits Window {
     // "light", "dark" or "system": the main window's theme-mode.
     in property <string> theme: "system";
-    in property <string> interface-font-family: "";
+    in property <string> interface-font-family: Typeface.family;
     in property <length> interface-text-size: 0px;
     in property <bool> attachment-picker-supported: true;
     // The window's close button asks the composer, which protects a
@@ -1302,7 +1302,7 @@ export component ComposerWindow inherits Window {
 
     title: ComposerUi.subject != "" ? ComposerUi.subject : ComposerText.mode-title(ComposerUi.mode);
     icon: AppIcon.logo(AppIcon.variant);
-    default-font-family: Typeface.family;
+    default-font-family: root.interface-font-family;
     default-font-size: root.interface-text-size;
     preferred-width: 760px;
     preferred-height: 720px;
@@ -1361,11 +1361,14 @@ export component AppWindow inherits Window {
     // integrated frame; only Linux removes the window manager's decorations.
     no-frame: WindowChrome.integrated && WindowChrome.platform == "linux";
     resize-border-width: root.client-frame ? 6px : 0px;
-    default-font-family: Typeface.family;
+    default-font-family: root.interface-font-family;
     // The interface text size (src/text_size.rs). At zero the window uses the
     // system's text size and follows it as it changes, which every rem size
     // and standard widget scales with.
-    out property <string> interface-font-family: InterfaceText.font-family;
+    // An unset preference keeps the look's original typeface. An explicit
+    // system choice asks Slint to use the platform font in every window.
+    out property <string> interface-font-family: InterfaceText.font-family == "" ? Typeface.family
+        : InterfaceText.font-family == InterfaceText.system-font-key ? "" : InterfaceText.font-family;
     in-out property <length> interface-text-size: 0px;
     default-font-size: root.interface-text-size;
     // The text size that rem sizes resolve to, the system's at zero.

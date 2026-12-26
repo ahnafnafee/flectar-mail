@@ -4400,7 +4400,7 @@ pub struct Settings {
     /// Whether the interface reduces motion.
     #[serde(default)]
     pub reduce_motion: ReduceMotion,
-    /// The interface font family. An empty name follows the system font.
+    /// An empty family follows the look, and "system-ui" follows the OS.
     #[serde(default)]
     pub interface_font_family: String,
     /// The interface's text size.

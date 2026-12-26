@@ -1452,7 +1452,7 @@ fn apply_language(app: &AppWindow, preference: &str) {
     if let Err(error) = slint::select_bundled_translation(selected) {
         eprintln!("could not select {selected} translation: {error}");
     }
-    interface_text::refresh_system_label(app);
+    interface_text::refresh_font_labels(app);
     sidebar_model::reload_mailbox_names(app);
     show_profile_menu(app);
     renderer::set_default_summary(&app.global::<I18n>().invoke_details_summary());
@@ -2289,6 +2289,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // A chosen text size follows the system's, which Linux's desktop portal
     // reports only once the event loop runs.
     let _system_text_size = text_size::follow_system(&app);
+    interface_text::load_fonts(&app);
     installed_fonts::connect(&app);
     // The saved look may be one only this system offers.
     look::offer(&app, &runtime);

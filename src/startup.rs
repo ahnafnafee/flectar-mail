@@ -1210,6 +1210,7 @@ pub(crate) fn apply_presentation(app: &AppWindow, settings: &Settings, change: S
         app.global::<crate::MotionSettings>()
             .set_preference(settings.reduce_motion.as_str().into());
         crate::text_size::apply(app, settings.interface_text_size);
+        crate::interface_text::apply_font(app, &settings.interface_font_family);
     }
     let formats_changed = app.get_time_format().as_str() != settings.time_format.as_str()
         || app.get_first_weekday().as_str() != settings.first_weekday.as_str();
@@ -2103,6 +2104,47 @@ mod warm_start_tests {
         assert_eq!(motion.get_preference(), "none");
         assert!(!motion.get_enabled());
         assert!(motion.get_reduced());
+    }
+
+    #[test]
+    fn startup_applies_the_saved_interface_font() {
+        use crate::interface_text::font_choice;
+        let harness = Harness::new();
+        let app = &harness.app;
+        let text = app.global::<crate::InterfaceText>();
+        let original = app.get_interface_font_family();
+        text.set_font_options(slint::ModelRc::new(slint::VecModel::from(vec![
+            text.get_default_font_label(),
+            text.get_system_font_label(),
+            "Noto Serif".into(),
+        ])));
+
+        // Older preferences have no interface font and retain the look's face.
+        harness.apply(&Settings::default(), SettingsChange::Startup);
+        assert_eq!(app.get_interface_font_family(), original);
+        assert_eq!(font_choice(app, 0).unwrap(), "");
+        assert!(font_choice(app, -1).is_none());
+        assert!(font_choice(app, 3).is_none());
+
+        let mut saved = Settings {
+            interface_font_family: font_choice(app, 2).unwrap().to_string(),
+            ..Settings::default()
+        };
+        harness.apply(&saved, SettingsChange::Startup);
+        assert_eq!(text.get_font_index(), 2);
+        assert_eq!(app.get_interface_font_family(), "Noto Serif");
+        harness.apply(&Settings::default(), SettingsChange::Synced);
+        assert_eq!(app.get_interface_font_family(), "Noto Serif");
+
+        saved.interface_font_family = font_choice(app, 1).unwrap().to_string();
+        harness.apply(&saved, SettingsChange::Restored);
+        assert_eq!(text.get_font_index(), 1);
+        assert_eq!(app.get_interface_font_family(), "");
+
+        saved.interface_font_family = "Unavailable family".into();
+        harness.apply(&saved, SettingsChange::Restored);
+        assert_eq!(text.get_font_index(), 0);
+        assert_eq!(app.get_interface_font_family(), original);
     }
 
     #[test]

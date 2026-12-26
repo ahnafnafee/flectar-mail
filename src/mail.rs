@@ -2740,12 +2740,9 @@ impl CoreMailSource {
     }
 
     pub async fn set_interface_font_family(&self, family: &str) -> Result<(), String> {
-        let mut settings = self.load_settings().await?;
-        settings.interface_font_family = family.to_owned();
-        self.core
-            .set_settings(settings)
+        let family = family.to_owned();
+        self.update_settings(move |settings| settings.interface_font_family = family)
             .await
-            .map_err(|error| error.to_string())
     }
 
     pub async fn set_interface_text_size(&self, size: &str) -> Result<(), String> {

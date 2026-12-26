@@ -1205,6 +1205,8 @@ export component SettingsDialog inherits Rectangle {
     // show has none.
     pure function general-card-terms(card: int) -> string {
         return card == 0 ? @tr("Message appearance")
+                + " " + @tr("Interface font") + " " + @tr("Interface text size")
+                + " " + @tr("font family typeface typography text size accessibility")
                 + (LookSettings.omarchy-available || LookSettings.system-look != "" ? " " + @tr("Look") : "")
                 + (LookSettings.omarchy-available ? " Omarchy" : "")
                 + (LookSettings.system-look != "" ? " " + LookSettings.system-look-name : "")
@@ -1217,7 +1219,7 @@ export component SettingsDialog inherits Rectangle {
                 + " " + @tr("No avatars")
                 + " " + @tr("Message list density") + " " + @tr("Message preview") + " " + @tr("Tabs")
                 + (WindowChrome.available ? " " + @tr("Frameless window") : "")
-                + " " + @tr("Reduce motion") + " " + @tr("Interface text size")
+                + " " + @tr("Reduce motion")
                 + (!SettingsMetrics.offers-palette || LookSettings.follows-system-theme ? "" : " " + @tr("Corners"))
                 + " " + @tr("Workspace layout")
                 + " " + @tr("message list density compact comfortable rows preview lines")
@@ -2129,6 +2131,34 @@ export component SettingsDialog inherits Rectangle {
                                         if LookSettings.system-look != "" : Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
                                         SettingsSelectRow {
                                             compact: root.compact;
+                                            title: @tr("Interface font");
+                                            description: @tr("Changes the app font without changing outgoing mail.");
+                                            choices: InterfaceText.font-options;
+                                            selected-index <=> InterfaceText.font-index;
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            selected(index, value) => { InterfaceText.choose-font(index); }
+                                        }
+                                        Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
+                                        SettingsSelectRow {
+                                            compact: root.compact;
+                                            title: @tr("Interface text size");
+                                            description: @tr("Text in menus, lists and settings. Message zoom stays separate.");
+                                            choices: [@tr("Smaller"), @tr("Default"), @tr("Large"), @tr("Larger"), @tr("Largest")];
+                                            selected-index: InterfaceText.size == "smaller" ? 0
+                                                : InterfaceText.size == "large" ? 2
+                                                : InterfaceText.size == "larger" ? 3
+                                                : InterfaceText.size == "largest" ? 4 : 1;
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            selected(index, value) => {
+                                                InterfaceText.choose(index == 0 ? "smaller" : index == 2 ? "large"
+                                                    : index == 3 ? "larger" : index == 4 ? "largest" : "default");
+                                            }
+                                        }
+                                        Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
+                                        SettingsSelectRow {
+                                            compact: root.compact;
                                             title: @tr("Message appearance");
                                             description: @tr("Choose the background and text colors used to read messages.");
                                             choices: [@tr("Follow app theme"), @tr("Light"), @tr("Dark")];
@@ -2256,23 +2286,6 @@ export component SettingsDialog inherits Rectangle {
                                             description-color: root.faint-text;
                                             selected(index, value) => {
                                                 MotionSettings.choose(index == 1 ? "on" : index == 2 ? "off" : index == 3 ? "none" : "system");
-                                            }
-                                        }
-                                        Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
-                                        SettingsSelectRow {
-                                            compact: root.compact;
-                                            title: @tr("Interface text size");
-                                            description: @tr("Text in menus, lists and settings. Message zoom stays separate.");
-                                            choices: [@tr("Smaller"), @tr("Default"), @tr("Large"), @tr("Larger"), @tr("Largest")];
-                                            selected-index: InterfaceText.size == "smaller" ? 0
-                                                : InterfaceText.size == "large" ? 2
-                                                : InterfaceText.size == "larger" ? 3
-                                                : InterfaceText.size == "largest" ? 4 : 1;
-                                            title-color: root.body-text;
-                                            description-color: root.faint-text;
-                                            selected(index, value) => {
-                                                InterfaceText.choose(index == 0 ? "smaller" : index == 2 ? "large"
-                                                    : index == 3 ? "larger" : index == 4 ? "largest" : "default");
                                             }
                                         }
                                         Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }

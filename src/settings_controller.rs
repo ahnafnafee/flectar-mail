@@ -713,7 +713,6 @@ pub(super) fn register_settings_preference_callbacks(
             }
         });
 
-    crate::interface_text::load_fonts(app);
     let app_weak = app.as_weak();
     let state_for_font = Rc::clone(state);
     let runtime_for_font = runtime.clone();
@@ -723,15 +722,15 @@ pub(super) fn register_settings_preference_callbacks(
                 return;
             };
             let text = app.global::<crate::InterfaceText>();
-            let Some(family) = text.get_font_options().row_data(index as usize) else {
+            let Some(family) = crate::interface_text::font_choice(&app, index) else {
                 return;
             };
-            let family = if index == 0 { "" } else { family.as_str() };
             let previous = text.get_font_family();
-            crate::interface_text::apply_font(&app, family);
+            crate::interface_text::apply_font(&app, family.as_str());
             let core = state_for_font.borrow().core.clone();
             if let Some(core) = core
-                && let Err(error) = runtime_for_font.block_on(core.set_interface_font_family(family))
+                && let Err(error) =
+                    runtime_for_font.block_on(core.set_interface_font_family(family.as_str()))
             {
                 crate::interface_text::apply_font(&app, previous.as_str());
                 app.set_sync_status(UiMessage::detail(
@@ -756,7 +755,7 @@ pub(super) fn register_settings_preference_callbacks(
                 &app.global::<crate::InterfaceText>().get_size(),
             )
             .unwrap_or_default();
-            crate::interface_text::apply_size(&app, size);
+            crate::text_size::apply(&app, size);
             let Some(core) = state_for_text_size.borrow().core.clone() else {
                 app.set_sync_status(UiMessage::plain(
                     "Interface text size updated for this session.",
@@ -766,7 +765,7 @@ pub(super) fn register_settings_preference_callbacks(
             match runtime_for_text_size.block_on(core.set_interface_text_size(&choice)) {
                 Ok(()) => app.set_sync_status(UiMessage::plain("Interface text size saved.")),
                 Err(error) => {
-                    crate::interface_text::apply_size(&app, previous);
+                    crate::text_size::apply(&app, previous);
                     app.set_sync_status(UiMessage::detail(
                         "Could not save the interface text size: {}",
                         error,
