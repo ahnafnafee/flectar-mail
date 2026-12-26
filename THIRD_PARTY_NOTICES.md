@@ -90,8 +90,8 @@ retains its license texts in
 [`crates/jmap-client/LICENSE-MIT`](crates/jmap-client/LICENSE-MIT) and
 [`crates/jmap-client/LICENSE-APACHE`](crates/jmap-client/LICENSE-APACHE). The
 upstream source is <https://github.com/stalwartlabs/jmap-client>. Its proxy,
-TLS, compression, null removal, crypto library and capability patches, source
-checksum, and removal condition are documented in
+TLS, compression, null removal, crypto library, capability and existing id
+patches, source checksum, and removal condition are documented in
 [`patches/jmap-client/README.md`](patches/jmap-client/README.md).
 
 ## web_atoms
@@ -334,6 +334,12 @@ The bundled Noto Emoji font is distributed under the SIL Open Font License
 Renderer regression tests also use a subset of Noto Color Emoji under SIL OFL
 1.1. Its license and reproduction instructions are retained in
 [`resources/test-fonts`](resources/test-fonts).
+
+## Noto Sans KR
+
+The layout tests use a subset of Noto Sans KR Regular, copyright 2014-2021
+Adobe, under the [SIL Open Font License 1.1](resources/test-fonts/OFL-NotoSansKR.txt).
+Its source and reproduction instructions are in [the test font notes](resources/test-fonts/README.md#korean-letters-for-the-layout-test).
 
 ## Noto Sans SC
 
