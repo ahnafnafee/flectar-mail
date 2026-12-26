@@ -168,6 +168,7 @@ pub(crate) struct LocalCalendarAccount {
 
 #[derive(Clone)]
 pub(crate) struct LocalCalendarSource {
+    pub(crate) google_group: Option<String>,
     pub(crate) id: i64,
     pub(crate) account_id: i64,
     /// The service the calendar syncs with, named like account providers:
@@ -301,6 +302,7 @@ pub(crate) fn calendar_sources(calendars: Vec<Calendar>) -> Vec<LocalCalendarSou
     calendars
         .into_iter()
         .map(|calendar| LocalCalendarSource {
+            google_group: calendar.google_group,
             connection_id: calendar.connection_id,
             plain_events_only: calendar.plain_events_only,
             shared_in: calendar.shared_in && calendar.kind == CalendarConnectionKind::Generic,
@@ -1256,9 +1258,25 @@ pub(crate) fn apply_calendar(app: &AppWindow, state: &LocalCalendarState, today:
         .map(|account| (i64::from(account.id), account))
         .collect();
     let mut previous_source_account_id = None;
-    let source_rows = state
-        .sources
-        .iter()
+    let mut sidebar: Vec<_> = state.sources.iter().collect();
+    sidebar.sort_by_key(|s| {
+        (
+            s.account_id,
+            match s.google_group.as_deref() {
+                Some("mine") => 0,
+                Some("birthdays") => 1,
+                Some("shared") => 2,
+                Some("holidays") => 3,
+                Some("subscriptions") => 4,
+                Some("resources") => 5,
+                Some(_) => 6,
+                None => 7,
+            },
+        )
+    });
+    let mut previous_group = None;
+    let source_rows = sidebar
+        .into_iter()
         .map(|source| {
             let group_start = previous_source_account_id != Some(source.account_id);
             previous_source_account_id = Some(source.account_id);
@@ -1268,6 +1286,16 @@ pub(crate) fn apply_calendar(app: &AppWindow, state: &LocalCalendarState, today:
                 id: i32::try_from(source.id).unwrap_or(i32::MAX),
                 account_id: i32::try_from(source.account_id).unwrap_or(i32::MAX),
                 group_start,
+                category: {
+                    let group = source.google_group.as_deref();
+                    let label = if group_start || group != previous_group {
+                        group.unwrap_or_default()
+                    } else {
+                        ""
+                    };
+                    previous_group = group;
+                    label.into()
+                },
                 name: source.name.clone().into(),
                 account_name: account
                     .map(|account| account.name.as_str())
@@ -1410,6 +1438,7 @@ mod tests {
             last_synced_at: None,
             connection_id: id,
             plain_events_only: false,
+            google_group: None,
             shared_in: false,
         };
         // Calendar 7's connection has its sync turned off.
@@ -1906,6 +1935,7 @@ mod tests {
             last_synced_at: None,
             connection_id: account_id,
             plain_events_only: false,
+            google_group: None,
             shared_in: false,
         };
         let order = |state: &LocalCalendarState| {
@@ -2106,6 +2136,7 @@ mod tests {
             last_synced_at: None,
             connection_id: 0,
             plain_events_only: false,
+            google_group: None,
             shared_in: false,
         });
         let days = agenda_occurrences(&state);

@@ -36,9 +36,40 @@ pub struct GoogleCalendar {
     pub name: Option<String>,
     pub color: Option<String>,
     pub primary: bool,
+    pub data_owner: Option<String>,
+    pub resource: bool,
     pub read_only: bool,
     /// Mirrors whether Google Calendar currently displays this calendar.
     pub selected: bool,
+}
+
+impl GoogleCalendar {
+    fn sidebar_group(&self, primary: Option<&str>) -> &'static str {
+        let id = self.id.to_ascii_lowercase();
+        if self.primary {
+            "mine"
+        } else if id == "#contacts@group.v.calendar.google.com" {
+            "birthdays"
+        } else if id.ends_with("#holiday@group.v.calendar.google.com") {
+            "holidays"
+        } else if self.resource || id.ends_with("@resource.calendar.google.com") {
+            "resources"
+        } else if id.ends_with("@group.v.calendar.google.com")
+            || id.ends_with("@import.calendar.google.com")
+        {
+            "subscriptions"
+        } else if let (Some(owner), Some(me)) = (self.data_owner.as_deref(), primary) {
+            if owner.eq_ignore_ascii_case(me) {
+                "mine"
+            } else {
+                "shared"
+            }
+        } else if !id.ends_with("@group.calendar.google.com") && id.contains('@') {
+            "shared"
+        } else {
+            "other"
+        }
+    }
 }
 
 /// List all calendars in the signed-in user's Google Calendar sidebar.
@@ -143,6 +174,7 @@ pub fn reconcile_calendars(
         .map(|calendar| caldav::collection_identity(&calendar.url))
         .collect();
     let mut listed = HashSet::new();
+    let primary = calendars.iter().find(|c| c.primary).map(|c| c.id.as_str());
     let mut primary_id = None;
     for calendar in calendars {
         let url = caldav::google_calendar_url(&calendar.id)?;
@@ -157,6 +189,11 @@ pub fn reconcile_calendars(
             calendar.color.as_deref(),
             calendar.read_only,
             calendar.selected,
+        )?;
+        let group = calendar.sidebar_group(primary);
+        conn.execute(
+            "UPDATE calendars SET google_group = ?1 WHERE id = ?2 AND google_group IS NOT ?1",
+            rusqlite::params![group, id],
         )?;
         if calendar.primary {
             primary_id.get_or_insert(id);
@@ -598,7 +635,19 @@ fn parse_calendar(value: &serde_json::Value) -> Option<GoogleCalendar> {
             .filter(|color| color.starts_with('#'))
             .map(str::to_owned),
         primary,
-        read_only: !matches!(access_role, "owner" | "writer"),
+        data_owner: value
+            .get("dataOwner")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned),
+        resource: value
+            .get("autoAcceptInvitations")
+            .is_some_and(|v| v.is_boolean()),
+        read_only: !matches!(
+            access_role,
+            "owner" | "writer" | "writerWithoutPrivateAccess"
+        ),
         selected,
     })
 }
@@ -741,6 +790,23 @@ mod tests {
     }
 
     #[test]
+    fn groups_are_independent_of_titles_and_edit_access() {
+        for (id, owner, group) in [
+            ("a@group.calendar.google.com", "ME@test", "mine"),
+            ("b@group.calendar.google.com", "other@test", "shared"),
+            ("#contacts@group.v.calendar.google.com", "", "birthdays"),
+            ("en.usa#holiday@group.v.calendar.google.com", "", "holidays"),
+            ("room@resource.calendar.google.com", "", "resources"),
+            ("feed@import.calendar.google.com", "", "subscriptions"),
+            ("unknown", "", "other"),
+        ] {
+            let item = parse_calendar(&serde_json::json!({"id":id,"dataOwner":owner,"accessRole":"writerWithoutPrivateAccess"})).unwrap();
+            assert_eq!(item.sidebar_group(Some("me@test")), group);
+            assert!(!item.read_only);
+        }
+    }
+
+    #[test]
     fn primary_defaults_to_selected_when_google_omits_the_flag() {
         let (items, _) = parse_calendar_list(r#"{"items":[{"id":"me","primary":true}]}"#).unwrap();
         assert!(items[0].selected);
@@ -759,6 +825,8 @@ mod tests {
                 id: "#contacts@group.v.calendar.google.com".into(),
                 name: Some("Birthdays".into()),
                 color: Some("#f6bf26".into()),
+                data_owner: None,
+                resource: false,
                 primary: false,
                 read_only: true,
                 selected: true,
@@ -767,6 +835,8 @@ mod tests {
                 id: "me@example.com".into(),
                 name: Some("Me".into()),
                 color: Some("#4285f4".into()),
+                data_owner: None,
+                resource: false,
                 primary: true,
                 read_only: false,
                 selected: true,
@@ -776,6 +846,7 @@ mod tests {
         assert_eq!(stored.len(), 2);
         let primary = stored.iter().find(|calendar| calendar.is_default).unwrap();
         assert_eq!(primary.display_name.as_deref(), Some("Me"));
+        assert_eq!(primary.google_group.as_deref(), Some("mine"));
         let birthdays = stored
             .iter()
             .find(|calendar| calendar.display_name.as_deref() == Some("Birthdays"))
@@ -815,6 +886,8 @@ mod tests {
                 id: "me@example.com".into(),
                 name: Some("Me".into()),
                 color: None,
+                data_owner: None,
+                resource: false,
                 primary: true,
                 read_only: false,
                 selected: true,
@@ -823,6 +896,8 @@ mod tests {
                 id: "shared@example.com".into(),
                 name: Some("Shared".into()),
                 color: None,
+                data_owner: None,
+                resource: false,
                 primary: false,
                 read_only: false,
                 selected: true,

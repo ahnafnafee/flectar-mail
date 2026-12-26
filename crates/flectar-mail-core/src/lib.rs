@@ -31863,6 +31863,7 @@ mod answer_route_tests {
             read_only: false,
             shared_in: false,
             plain_events_only: false,
+            google_group: None,
             enabled: true,
             is_default: true,
             last_synced_at: None,
@@ -34328,6 +34329,8 @@ mod outlook_graph_oob_fallthrough_tests {
 
     fn dummy_account() -> Account {
         Account {
+            shared: false,
+            read_only: false,
             id: 42,
             email: "student@drexel.edu".into(),
             display_name: Some("Student".into()),

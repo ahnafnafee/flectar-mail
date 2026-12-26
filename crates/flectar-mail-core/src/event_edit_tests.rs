@@ -3681,6 +3681,7 @@ fn calendar_of(kind: CalendarConnectionKind) -> Calendar {
         read_only: false,
         shared_in: false,
         plain_events_only: false,
+        google_group: None,
         enabled: true,
         is_default: true,
         last_synced_at: None,

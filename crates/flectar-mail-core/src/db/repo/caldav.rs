@@ -22,7 +22,7 @@ macro_rules! connection_select {
 macro_rules! calendar_select {
     ($tail:literal) => {
         concat!(
-            "SELECT c.id, c.account_id, c.connection_id, k.kind, c.url, ",
+            "SELECT c.id, c.account_id, c.connection_id, k.kind, c.url, c.google_group, ",
             "c.display_name, c.color, c.read_only, c.shared_in, c.enabled, c.is_default, ",
             "c.last_synced_at, c.shared_in AND EXISTS (SELECT 1 FROM jmap_calendars j ",
             "WHERE j.connection_id = c.connection_id AND j.remote_id = c.url ",
@@ -75,6 +75,7 @@ fn calendar_row(row: &Row) -> rusqlite::Result<Calendar> {
         color: row.get("color")?,
         read_only: row.get::<_, i64>("read_only")? != 0,
         shared_in: row.get::<_, i64>("shared_in")? != 0,
+        google_group: row.get("google_group")?,
         plain_events_only: row.get("plain_events_only")?,
         enabled: row.get::<_, i64>("enabled")? != 0,
         is_default: row.get::<_, i64>("is_default")? != 0,

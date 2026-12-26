@@ -177,6 +177,7 @@ CREATE INDEX idx_calendar_actions_due
         "migrations/calendar_020_exchange_calendars.sql"
     )),
     Migration::Rows(super::repo::calendar::reread_escaped_line_ends),
+    Migration::Plain("ALTER TABLE calendars ADD COLUMN google_group TEXT"),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 

@@ -2818,6 +2818,7 @@ mod interaction_tests {
                 last_synced_at: None,
                 connection_id: 1,
                 plain_events_only: false,
+                google_group: None,
                 shared_in: false,
             })
             .collect();

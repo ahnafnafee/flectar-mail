@@ -581,8 +581,8 @@ pub(super) mod tests {
         assert!(checked_credentials(Provider::Gmail, "google-id", Some("secret")).is_ok());
     }
 
-    #[test]
-    fn resolve_uses_configured_values_and_clears() {
+    #[tokio::test]
+    async fn resolve_uses_configured_values_and_clears() {
         const CHILD: &str = "FLECTAR_TEST_CONFIGURED_CREDENTIALS";
         if std::env::var_os(CHILD).is_none() {
             // The registration is process-wide, and every core that another

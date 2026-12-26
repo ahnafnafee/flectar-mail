@@ -347,7 +347,26 @@ export component FunctionalCalendarSidebar inherits CollapsibleWorkspaceSidebar 
                 // An account's first calendar carries the account's heading.
                 private property <length> heading-height: calendar.email == "" || calendar.account-name == "" ? SidebarStyle.row-height
                     : 7px + max(20px, account-name-probe.preferred-height) + max(15px, account-detail-probe.preferred-height);
-                private property <length> row-y: calendar.group-start ? self.heading-height + SidebarStyle.row-gap : 0px;
+                private property <length> category-y: calendar.group-start ? self.heading-height + SidebarStyle.row-gap : 0px;
+                private property <length> row-y: self.category-y + (calendar.category == "" ? 0px : SidebarStyle.row-height);
+                if calendar.category != "": Text {
+                    x: SidebarStyle.icon-left;
+                    y: parent.category-y;
+                    width: max(0px, parent.width - self.x);
+                    height: SidebarStyle.row-height;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    color: root.muted-color;
+                    font-size: SidebarStyle.label-size;
+                    font-weight: SidebarStyle.selected-weight;
+                    text: calendar.category == "mine" ? @tr("My calendars")
+                        : calendar.category == "birthdays" ? @tr("Birthdays")
+                        : calendar.category == "shared" ? @tr("Shared with me")
+                        : calendar.category == "holidays" ? @tr("Holidays")
+                        : calendar.category == "subscriptions" ? @tr("Subscriptions")
+                        : calendar.category == "resources" ? @tr("Rooms and resources")
+                        : @tr("Other calendars");
+                }
                 // The last row keeps clear of the system's bar at the screen's end.
                 height: self.row-y + SidebarStyle.row-height + SidebarStyle.row-gap
                     + (index < root.sources.length - 1 ? 0px : WindowChrome.end-inset);

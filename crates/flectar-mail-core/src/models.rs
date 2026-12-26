@@ -5777,6 +5777,8 @@ pub struct Calendar {
     /// draft-ietf-jmap-calendars section 4), as every meeting in it is its
     /// owner's.
     pub plain_events_only: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub google_group: Option<String>,
     pub enabled: bool,
     pub is_default: bool,
     pub last_synced_at: Option<i64>,
