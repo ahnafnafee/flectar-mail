@@ -5,6 +5,9 @@
 // Desktop and mobile launchers share the application. Keep generated Slint
 // code in flectar-ui so editing a controller rechecks only this layer.
 pub use flectar_mail_core;
+#[cfg(target_os = "android")]
+#[macro_use]
+mod android_locals;
 include!("main.rs");
 
 /// Slint installs just one event loop proxy per process. Tests with their
