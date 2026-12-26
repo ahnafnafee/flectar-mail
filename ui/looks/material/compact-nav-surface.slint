@@ -1,4 +1,3 @@
-import { HorizontalBox } from "std-widgets.slint";
 import { M3 } from "m3.slint";
 
 // Material 3 Expressive's short navigation bar. The shared shell handles
@@ -25,7 +24,9 @@ export component CompactNavSurface inherits Rectangle {
         background: root.line;
     }
 
-    HorizontalBox {
+    // Each face centers its own icon and label in the full 64 dp. Widget
+    // padding would push the labels down into the system navigation area.
+    HorizontalLayout {
         x: 0px;
         y: 0px;
         width: parent.width;
