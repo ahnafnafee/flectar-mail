@@ -7,7 +7,7 @@ use slint::platform::{
     Platform, PointerEventButton, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
-use slint::{ComponentHandle, ModelRc, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::{
     cell::{Cell, RefCell},
     ops::ControlFlow,
@@ -579,7 +579,18 @@ fn swipe_row(list: &DesktopList, dx: f32, dy: f32, steps: i32) {
     if let Some(dir) = std::env::var_os("FLECTAR_MAIL_TEST_SCREENSHOTS")
         && (center(&row).0 - x).abs() > 100.0
     {
-        let name = if dx < 0.0 { "row-trash" } else { "row-read" };
+        let name = if dx < 0.0 {
+            "row-trash"
+        } else if list
+            .ui
+            .get_emails()
+            .iter()
+            .any(|mail| mail.id == 7 && mail.unread)
+        {
+            "row-read"
+        } else {
+            "row-unread"
+        };
         let pixels = window.take_snapshot().unwrap();
         image::save_buffer(
             std::path::Path::new(&dir).join(format!("{name}.png")),
@@ -678,6 +689,50 @@ fn mobile_row_swipes_leave_vertical_scroll_and_pull_to_refresh_alone() {
 }
 
 #[test]
+fn mobile_diagonal_scroll_stays_vertical_even_as_the_finger_drifts_sideways() {
+    let list = scrollable_mobile_list();
+    let row = with_id(list.ui.window(), "mail-row-8").unwrap();
+    let (x, y) = center(&row);
+    touch(&list, TouchPhase::Started, x, y);
+    // A diagonal first frame must leave the list in charge. Even if the
+    // finger turns, the rest of this scroll cannot become a row action.
+    for step in 1..=5 {
+        touch(
+            &list,
+            TouchPhase::Moved,
+            x + step as f32 * 12.0,
+            y - step as f32 * 16.0,
+        );
+    }
+    assert!(center(&row).1 < y - 45.0, "the list should follow the drag");
+    touch(&list, TouchPhase::Moved, x + 150.0, y - 80.0);
+    assert_eq!(center(&row).0, x);
+    touch(&list, TouchPhase::Ended, x + 150.0, y - 80.0);
+    assert!(list.row_actions.borrow().is_empty());
+    assert_eq!(list.opened.get(), -1);
+}
+
+#[test]
+fn mobile_slow_scroll_does_not_activate_a_row() {
+    let list = scrollable_mobile_list();
+    let row = with_id(list.ui.window(), "mail-row-8").unwrap();
+    let (x, y) = center(&row);
+    touch(&list, TouchPhase::Started, x, y);
+    for step in 1..=40 {
+        touch(
+            &list,
+            TouchPhase::Moved,
+            x - step as f32 * 1.4,
+            y - step as f32 * 2.0,
+        );
+    }
+    assert!(center(&row).1 < y - 45.0, "slow drag should scroll");
+    touch(&list, TouchPhase::Ended, x - 56.0, y - 80.0);
+    assert!(list.row_actions.borrow().is_empty());
+    assert_eq!(list.opened.get(), -1);
+}
+
+#[test]
 fn mobile_row_swipes_reset_on_reversal_cancellation_and_row_replacement() {
     let list = scrollable_mobile_list();
     let row = with_id(list.ui.window(), "mail-row-7").unwrap();
@@ -744,7 +799,7 @@ fn mobile_row_swipes_act_once_on_release_without_opening_the_message() {
 }
 
 #[test]
-fn mobile_row_swipes_never_toggle_read_or_delete_permanently() {
+fn mobile_right_swipes_follow_read_state_and_ignore_concurrent_read_changes() {
     let list = desktop_list(EmailRow {
         id: 7,
         ..Default::default()
@@ -753,12 +808,50 @@ fn mobile_row_swipes_never_toggle_read_or_delete_permanently() {
     list.ui.set_compact(true);
     settle(&list.window, Duration::from_millis(20));
     swipe_row(&list, 150.0, 0.0, 12);
+    assert_eq!(*list.row_actions.borrow(), vec![(7, "mark_unread".into())]);
+    show_row(
+        &list.ui,
+        EmailRow {
+            id: 7,
+            unread: true,
+            ..Default::default()
+        },
+    );
+    settle(&list.window, Duration::from_millis(20));
+    swipe_row(&list, 150.0, 0.0, 12);
+    assert_eq!(
+        *list.row_actions.borrow(),
+        vec![(7, "mark_unread".into()), (7, "mark_read".into())]
+    );
+    let row = with_id(list.ui.window(), "mail-row-7").unwrap();
+    let (x, y) = center(&row);
+    touch(&list, TouchPhase::Started, x, y);
+    touch(&list, TouchPhase::Moved, x + 150.0, y);
+    assert!(center(&row).0 > x + 100.0);
+    // Sync already marked this message read. Releasing must not undo it.
+    show_row(
+        &list.ui,
+        EmailRow {
+            id: 7,
+            ..Default::default()
+        },
+    );
+    settle(&list.window, Duration::from_millis(20));
+    touch(&list, TouchPhase::Ended, x + 150.0, y);
+    assert_eq!(list.row_actions.borrow().len(), 2);
+    assert_eq!(list.opened.get(), -1);
+}
+
+#[test]
+fn mobile_row_swipes_never_delete_permanently_or_target_a_selection() {
+    let list = scrollable_mobile_list();
     list.ui.set_trash_view(true);
     swipe_row(&list, -150.0, 0.0, 12);
     list.ui.set_trash_view(false);
     list.ui.set_selection_count(1);
     settle(&list.window, Duration::from_millis(20));
     swipe_row(&list, -150.0, 0.0, 12);
+    swipe_row(&list, 150.0, 0.0, 12);
     list.ui.set_selection_count(0);
     list.ui.global::<AppIcon>().set_platform("windows".into());
     settle(&list.window, Duration::from_millis(20));

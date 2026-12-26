@@ -478,10 +478,13 @@ component MailListSwipe inherits SwipeGestureHandler {
     out property <int> active-index: -1;
     private property <int> email-id: -1;
     private property <bool> trash;
+    // Keep the action shown at the start of the swipe. A sync that already
+    // made this change must not turn it into the opposite action on release.
+    private property <bool> was-unread;
     private property <bool> valid: root.enabled && root.active-index >= 0 && root.active-index < root.entries.length
         && !root.entries[root.active-index].is_header && root.entries[root.active-index].email.id == root.email-id
         && !root.entries[root.active-index].email.checked
-        && (root.trash ? root.can-trash : root.entries[root.active-index].email.unread);
+        && (root.trash ? root.can-trash : root.entries[root.active-index].email.unread == root.was-unread);
     // Reversing a swipe can close the action, never switch it to another one.
     out property <length> travel: !root.swiping || !root.valid ? 0px
         : root.trash ? clamp(root.dx, -root.width, 0px) : clamp(root.dx, 0px, root.width);
@@ -491,6 +494,7 @@ component MailListSwipe inherits SwipeGestureHandler {
             && root.start-y >= y && root.start-y < y + h && abs(root.dx) > abs(root.dy) * 1.5 {
             root.trash = root.dx < 0px;
             root.email-id = id;
+            root.was-unread = root.entries[index].email.unread;
             root.active-index = index;
         }
     }
@@ -499,7 +503,9 @@ component MailListSwipe inherits SwipeGestureHandler {
         let commit = root.valid && abs(root.dx) >= root.threshold
             && abs(root.dx) > abs(root.dy) * 1.5 && (root.dx < 0px) == root.trash;
         root.active-index = -1;
-        if commit { root.action(root.email-id, root.trash ? "trash" : "mark_read"); }
+        if commit {
+            root.action(root.email-id, root.trash ? "trash" : root.was-unread ? "mark_read" : "mark_unread");
+        }
     }
     @children
 }
@@ -507,6 +513,7 @@ component MailListSwipe inherits SwipeGestureHandler {
 component MailRowSwipe inherits Rectangle {
     in property <length> travel;
     in property <length> threshold;
+    in property <bool> unread;
     border-radius: MailListMetrics.round-rows ? LayoutMetrics.container-radius : LayoutMetrics.small-radius;
     clip: true;
 
@@ -526,7 +533,7 @@ component MailRowSwipe inherits Rectangle {
             width: 22px;
             height: 22px;
             y: (parent.height - self.height - (label.fits ? label.height + 4px : 0px)) / 2;
-            source: parent.trash ? Icons.trash : Icons.mail-open;
+            source: parent.trash ? Icons.trash : root.unread ? Icons.mail-open : Icons.mail;
             colorize: parent.ink;
             accessible-role: none;
         }
@@ -535,7 +542,7 @@ component MailRowSwipe inherits Rectangle {
             x: (parent.width - self.width + (parent.trash ? root.border-radius : -root.border-radius)) / 2;
             y: (parent.height + 26px - self.height) / 2;
             visible: self.fits && abs(root.travel) >= self.preferred-width + 12px;
-            text: parent.trash ? @tr("Move to trash") : @tr("Mark as read");
+            text: parent.trash ? @tr("Move to trash") : root.unread ? @tr("Mark as read") : @tr("Mark as unread");
             font-size: TypeScale.caption;
             font-weight: 600;
             color: parent.ink;
@@ -1601,6 +1608,7 @@ export component MailListPane inherits FocusScope {
                                     }
                                 }
                                 threshold: list-swipe.threshold;
+                                unread: entry.email.unread;
                                 travel: list-swipe.active-index == index ? list-swipe.travel : 0px;
 
                             mail-row := Rectangle {
