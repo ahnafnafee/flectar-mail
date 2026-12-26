@@ -47,6 +47,7 @@ pub(super) fn attach(reader: &ReaderRef) {
         let target = match crate::reader_host::shown_target(&env.state, key) {
             Some(MailTarget::Message { id, .. }) => ActionTarget::Messages(vec![id]),
             Some(MailTarget::Thread(thread)) => ActionTarget::Threads(vec![thread]),
+            Some(MailTarget::Drafts(thread)) => ActionTarget::Drafts(vec![thread]),
             None => return,
         };
         // A conversation that still loads saves its latest message, as it
