@@ -1147,7 +1147,7 @@ fn show_page(
         }
         // A background tab's conversation is opened as it is shown.
         if let Some(id) = open {
-            app.invoke_select_email(id);
+            app.invoke_reveal_mail_row(id);
         } else if let Err(error) = render_current(app, state, runtime) {
             app.set_render_status(UiMessage::detail("Mail refresh failed: {}", error));
         }

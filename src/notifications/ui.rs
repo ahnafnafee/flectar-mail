@@ -668,7 +668,7 @@ pub(crate) fn reveal(app: &AppWindow, state: &Rc<RefCell<InboxState>>, route: Ro
         (scope, row, !state.query.trim().is_empty(), listed)
     };
     match row {
-        Some(row) if listed && !searching => app.invoke_select_email(row),
+        Some(row) if listed && !searching => app.invoke_reveal_mail_row(row),
         _ => mail_view_model::go_to(app, state, scope, "", row),
     }
 }

@@ -1986,6 +1986,13 @@ export component AppWindow inherits Window {
     }
     callback product-changed(string);
     out property <string> mail-compact-page: "list";
+    public function reveal-mail-row(id: int) {
+        root.select_email(id);
+        if root.compact-layout {
+            root.mail-folders-open = false;
+            root.mail-compact-page = "message";
+        }
+    }
     private property <bool> mail-folders-open: false;
     private property <bool> contacts-detail-visible: false;
     public function show-contact-editor() { root.contacts-detail-visible = true; }

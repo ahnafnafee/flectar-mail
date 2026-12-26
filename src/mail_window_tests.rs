@@ -1088,6 +1088,7 @@ fn a_mailbox_that_takes_long_shows_placeholders() {
 fn a_notification_opens_its_message_with_the_mailbox() {
     let mail = Mailbox::new(two_threads(), Duration::from_secs(60));
     let app = &mail.app;
+    app.window().set_size(slint::PhysicalSize::new(420, 840));
     let open = |id: i32| {
         let route = crate::notifications::Route {
             account_id: 1,
@@ -1108,6 +1109,7 @@ fn a_notification_opens_its_message_with_the_mailbox() {
     // One further down than the first page.
     mail.choose(ARCHIVE);
     assert_eq!(open(4), of(4..=30, 4));
+    assert_eq!(app.get_mail_compact_page(), "message");
     // The next mailbox opens its first message again.
     mail.choose(ARCHIVE);
     assert_eq!(mail.shown().2, Some((3, false)));
