@@ -314,7 +314,7 @@ fn keyboard_navigation_keeps_focus_scrolls_and_respects_text_inputs() {
     ui.global::<MailListNavigation>()
         .on_target(mail_navigation::target);
     ui.global::<MotionSettings>().set_enabled(false);
-    ui.window().set_size(slint::PhysicalSize::new(500, 400));
+    ui.window().set_size(slint::PhysicalSize::new(500, 444));
     let mut projection = vec![header("today")];
     projection.extend((1..=30).map(message));
     let entries = Rc::new(VecModel::from(projection));
@@ -338,7 +338,7 @@ fn keyboard_navigation_keeps_focus_scrolls_and_respects_text_inputs() {
     let query = searched.clone();
     ui.on_searched(move |text| *query.borrow_mut() = text.into());
     ui.show().unwrap();
-    render(&window, 500, 400, "initial");
+    render(&window, 500, 444, "initial");
     ui.invoke_focus_list();
     assert_eq!(ui.get_cursor(), 1);
     key(ui.window(), Key::Tab);
@@ -367,7 +367,7 @@ fn keyboard_navigation_keeps_focus_scrolls_and_respects_text_inputs() {
     key(ui.window(), Key::End);
     // The list asks for a page a moment later, once it has laid out its rows.
     std::thread::sleep(std::time::Duration::from_millis(2));
-    render(&window, 500, 400, "last-message");
+    render(&window, 500, 444, "last-message");
     assert_eq!(ui.get_cursor(), 30);
     assert!(
         ui.get_scroll_y() < -2000.0,
@@ -379,7 +379,7 @@ fn keyboard_navigation_keeps_focus_scrolls_and_respects_text_inputs() {
         "keyboard scrolling participates in pagination"
     );
     key(ui.window(), Key::Home);
-    render(&window, 500, 400, "keyboard-light");
+    render(&window, 500, 444, "keyboard-light");
     assert_eq!(ui.get_cursor(), 1);
     assert!(ui.get_scroll_y() >= -40.0);
     key(ui.window(), Key::Space);
@@ -423,7 +423,7 @@ fn keyboard_navigation_keeps_focus_scrolls_and_respects_text_inputs() {
         "new mail must not move the cursor by index"
     );
     ui.set_dark(true);
-    render(&window, 500, 400, "keyboard-dark");
+    render(&window, 500, 444, "keyboard-dark");
 
     // A pointer-selected message remains the starting point for keyboard use.
     let row = row_text(ui.window(), 2);
@@ -642,12 +642,12 @@ fn the_cursor_stays_in_view_and_the_list_where_it_was_scrolled_to() {
     ui.global::<MailListNavigation>()
         .on_target(mail_navigation::target);
     ui.global::<MotionSettings>().set_enabled(false);
-    ui.window().set_size(slint::PhysicalSize::new(500, 700));
+    ui.window().set_size(slint::PhysicalSize::new(500, 744));
     let entries = Rc::new(VecModel::from(sections(40)));
     ui.set_entries(ModelRc::from(entries.clone()));
     let checks = log_checks(&ui);
     ui.show().unwrap();
-    let frame = || render(&window, 500, 700, "sections");
+    let frame = || render(&window, 500, 744, "sections");
     let leave_and_return = || {
         for active in [false, true] {
             ui.window()
@@ -683,11 +683,11 @@ fn the_cursor_stays_in_view_and_the_list_where_it_was_scrolled_to() {
                 let above = if ui.get_scroll_y() < 0.0 { edge } else { 0.0 };
                 // The last row brings its own room for the navigation.
                 let below = if cursor < 40 { edge + navigation } else { 0.0 };
-                whole_row(ui.window(), cursor, top + above, 700.0 - below);
+                whole_row(ui.window(), cursor, top + above, 744.0 - below);
                 // A page goes on where the last one ended.
                 if matches!(pressed, Key::PageDown | Key::PageUp) {
                     let next = before + (cursor - before).signum();
-                    whole_row(ui.window(), next, top + above, 700.0 - below);
+                    whole_row(ui.window(), next, top + above, 744.0 - below);
                 }
             }
             let end = matches!(pressed, Key::DownArrow | Key::PageDown | Key::End);
@@ -699,7 +699,7 @@ fn the_cursor_stays_in_view_and_the_list_where_it_was_scrolled_to() {
         ui.window().dispatch_event(WindowEvent::PointerScrolled {
             position: slint::LogicalPosition::new(250., 400.),
             delta_x: 0.,
-            delta_y: -1500.,
+            delta_y: if compact { -1544. } else { -1500. },
         });
         frame();
         let place = ui.get_scroll_y();
@@ -710,7 +710,7 @@ fn the_cursor_stays_in_view_and_the_list_where_it_was_scrolled_to() {
         frame();
         chord(ui.window(), Key::Shift, Key::Backtab);
         frame();
-        assert!(ui.get_focused());
+        assert!(ui.get_focused(), "compact={compact}, scroll={}", ui.get_scroll_y());
         assert_eq!(ui.get_scroll_y(), 0.0, "Tab goes to the cursor's row");
 
         // When its message is gone, no other one takes the cursor. The keys
@@ -726,20 +726,20 @@ fn the_cursor_stays_in_view_and_the_list_where_it_was_scrolled_to() {
 
     // A list too low for two rows shows the cursor's alone.
     ui.set_compact(false);
-    let height = 220;
+    let height = 264;
     ui.window().set_size(slint::PhysicalSize::new(500, height));
     for (pressed, times) in [(Key::Home, 1), (Key::DownArrow, 9), (Key::UpArrow, 8)] {
         for _ in 0..times {
             key(ui.window(), pressed);
             render(&window, 500, height as usize, "low");
-            whole_row(ui.window(), ui.get_cursor(), 64.0, height as f32);
+            whole_row(ui.window(), ui.get_cursor(), 108.0, height as f32);
         }
     }
 
     // One with room for two or three shows it whole, wherever the list was
     // scrolled to.
     entries.set_vec((1..=12).map(message).collect::<Vec<_>>());
-    for height in [280, 330, 380] {
+    for height in [324, 374, 424] {
         ui.window().set_size(slint::PhysicalSize::new(500, height));
         let frame = || render(&window, 500, height as usize, "low");
         for scrolled in [20.0, 50.0, 80.0] {
@@ -759,7 +759,7 @@ fn the_cursor_stays_in_view_and_the_list_where_it_was_scrolled_to() {
                 key(ui.window(), pressed);
                 frame();
                 assert_eq!(ui.get_cursor(), next);
-                whole_row(ui.window(), next, 64.0, height as f32);
+                whole_row(ui.window(), next, 108.0, height as f32);
             }
         }
     }
@@ -774,7 +774,7 @@ fn another_layout_keeps_the_lists_place_and_goes_to_the_open_message() {
     ui.global::<MailListNavigation>()
         .on_target(mail_navigation::target);
     ui.global::<MotionSettings>().set_enabled(false);
-    ui.window().set_size(slint::PhysicalSize::new(1200, 600));
+    ui.window().set_size(slint::PhysicalSize::new(1200, 644));
     ui.set_emails(ModelRc::new(VecModel::from(
         (1..=60).map(|id| message(id).email).collect::<Vec<_>>(),
     )));
@@ -791,9 +791,9 @@ fn another_layout_keeps_the_lists_place_and_goes_to_the_open_message() {
     ui.on_selected(move |id| count.set(id));
     ui.show().unwrap();
     let settle = |name: &str| {
-        render(&window, 1200, 600, name);
+        render(&window, 1200, 644, name);
         // The list's place is noted before the next frame.
-        render(&window, 1200, 600, name);
+        render(&window, 1200, 644, name);
     };
     settle("layouts-wide");
     key(ui.window(), Key::DownArrow);
@@ -866,7 +866,7 @@ fn another_layout_keeps_the_lists_place_and_goes_to_the_open_message() {
         settle("layouts-cursor");
         ui.set_compact(true);
         settle("layouts-cursor-narrow");
-        whole_row(ui.window(), 9, 60.0, 520.0);
+        whole_row(ui.window(), 9, 104.0, 564.0);
         ui.set_compact(false);
         settle("layouts-cursor-wide");
     }
@@ -881,7 +881,7 @@ fn another_layout_keeps_the_lists_place_and_goes_to_the_open_message() {
     open(25, false);
     key(ui.window(), Key::Escape);
     settle("layouts-read");
-    whole_row(ui.window(), 25, 60.0, 520.0);
+    whole_row(ui.window(), 25, 104.0, 564.0);
     key(ui.window(), Key::Return);
     assert_eq!(selected.get(), 25);
     key(ui.window(), Key::Escape);
@@ -904,7 +904,7 @@ fn another_layout_keeps_the_lists_place_and_goes_to_the_open_message() {
             open(id, true);
             ui.set_compact(true);
             settle("layouts-bars");
-            whole_row(ui.window(), id, 60.0, 520.0);
+            whole_row(ui.window(), id, 104.0, 564.0);
             open(id, false);
         }
     }
@@ -2163,6 +2163,13 @@ fn the_toolbar_counts_the_selection_and_its_box_takes_the_whole_list() {
         let select = shown(window, Label, label);
         press(window, point_in(&select, 0.5), PointerEventButton::Left);
     };
+
+    ui.window().set_size(slint::PhysicalSize::new(500, 400));
+    render(&software, 500, 400, "empty selection");
+    press_box("Select all");
+    assert_eq!(*checks.all.borrow(), [true]);
+    checks.all.borrow_mut().clear();
+    ui.window().set_size(slint::PhysicalSize::new(500, 1000));
 
     // Some messages, or all the loaded ones of a list that goes on.
     for (count, text) in [(3, "3 selected"), (6, "6 selected")] {

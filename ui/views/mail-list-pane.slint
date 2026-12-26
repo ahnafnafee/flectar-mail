@@ -615,8 +615,7 @@ export component MailListPane inherits FocusScope {
     private property <bool> selection-mode: root.selection-count > 0;
     // Four pixels above and below the icon buttons keeps the selection row
     // dense while preserving equal optical breathing room on both sides.
-    private property <length> bulk-toolbar-height: root.selection-mode || root.selection-room
-        ? LayoutMetrics.desktop-icon-button-size + 8px : 0px;
+    private property <length> bulk-toolbar-height: LayoutMetrics.desktop-icon-button-size + 8px;
     // A phone's navigation along the bottom of the window covers the bottom
     // of the list, which keeps room for it below its last row.
     in property <length> navigation-height: 0px;
