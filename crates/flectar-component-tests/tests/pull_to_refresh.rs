@@ -221,6 +221,26 @@ fn a_finger_that_rests_on_a_row_first_still_pulls() {
 }
 
 #[test]
+fn a_quick_upward_flick_scrolls_from_the_first_frame() {
+    let (screen, ui) = pull_harness();
+    screen.touch(450.0, TouchPhase::Started);
+    screen.advance(16);
+    screen.touch(405.0, TouchPhase::Moved);
+    screen.advance(16);
+    assert!(
+        ui.get_scroll() < -20.0,
+        "the list follows the finger immediately"
+    );
+    screen.touch(355.0, TouchPhase::Moved);
+    screen.advance(16);
+    screen.touch(355.0, TouchPhase::Ended);
+    screen.advance(16);
+    assert!(ui.get_scroll() < -70.0);
+    assert_eq!(ui.get_refreshes(), 0);
+    assert_eq!(ui.get_taps(), 0);
+}
+
+#[test]
 fn a_scrolled_list_scrolls_instead() {
     let (screen, ui) = pull_harness();
     ui.set_scroll(-600.0);

@@ -352,6 +352,17 @@ fn mobile_reader_swipes_follow_the_visible_neighbors() {
     ui.global::<AppIcon>().set_platform("windows".into());
     swipe(-150.0, 0.0);
     assert_eq!(*chosen.borrow(), [8, 6]);
+
+    // A fast diagonal drag over a long message must actually scroll it.
+    // Merely ignoring the navigation callback would leave the reader stuck.
+    ui.global::<AppIcon>().set_platform("android".into());
+    reader.set_email_content_aspect(6.0);
+    swipe(-170.0, -340.0);
+    assert!(
+        reader.get_email_scroll_y() < -30.0,
+        "dragging up should scroll the message"
+    );
+    assert_eq!(*chosen.borrow(), [8, 6]);
 }
 
 #[test]

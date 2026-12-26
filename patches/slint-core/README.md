@@ -44,7 +44,7 @@ animations does, lasted only until then.
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus eight patches, which are
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus nine patches, which are
 ours. `0001-keep-flings-with-reduced-motion.patch` lets a release fling as
 usual while motion is reduced. What stays reduced is the decoration around it.
 An axis dragged past its edge goes back at once instead of springing, while the
@@ -102,6 +102,13 @@ scrolling follow it. The backend still records what the system reports, and
 `None` follows that again, as an application's own setting and
 `gtk_settings_reset_property()` work in GTK.
 
+`0009-swipes-in-scroll-views.patch` forwards a press immediately to a nested
+`Flickable`, which already delays the press to its own children. This lets
+even a flick shorter than 100 ms scroll the list or message. The first drag
+past the movement threshold decides which handler can take the gesture.
+A horizontal action requires 1.5 times as much horizontal as vertical travel,
+matching the mail list and reader. A later sideways drift cannot steal a scroll.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -119,7 +126,8 @@ that their lockfiles resolve it locally for Slint 1.19.1.
 When a Slint release keeps flings with reduced motion, scrolls a `Flickable` for
 a drag near its edge, reports a reliable layer texture limit, places the
 Android text menu of read-only text, shows an image the application draws at
-the size it takes and lets the application choose its own motion preference,
+the size it takes, lets the application choose its own motion preference
+and keeps swipe handlers from swallowing scrolls,
 remove the vendored crate, this directory,
 the three manifest patches, the root workspace exclusion, the `.gitattributes`
 entry, the verifier, its CI step, and its paragraph in `THIRD_PARTY_NOTICES.md`.

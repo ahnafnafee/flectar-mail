@@ -863,9 +863,9 @@ impl Item for SwipeGestureHandler {
                     .apply_pin(self)
                     .set(crate::lengths::logical_position_to_api(*position));
                 self.pressed.set(true);
-                InputEventFilterResult::DelayForwarding(
-                    super::flickable::FORWARD_DELAY.as_millis() as _
-                )
+                // A nested Flickable needs the original press to start tracking a
+                // short flick. It already delays presses to its own children.
+                InputEventFilterResult::ForwardAndInterceptGrab
             }
             MouseEvent::Exit => {
                 self.cancel();
@@ -884,7 +884,7 @@ impl Item for SwipeGestureHandler {
                     InputEventFilterResult::Intercept
                 } else if !self.pressed.get() {
                     InputEventFilterResult::ForwardEvent
-                } else if self.is_over_threshold(position) {
+                } else if self.claim_direction(position) {
                     InputEventFilterResult::Intercept
                 } else {
                     InputEventFilterResult::ForwardAndInterceptGrab
@@ -937,7 +937,7 @@ impl Item for SwipeGestureHandler {
                 }
                 self.current_position.set(crate::lengths::logical_position_to_api(*position));
                 let mut swiping = self.swiping();
-                if !swiping && self.is_over_threshold(position) {
+                if !swiping && self.claim_direction(position) {
                     Self::FIELD_OFFSETS.swiping().apply_pin(self).set(true);
                     swiping = true;
                 }
@@ -1020,15 +1020,26 @@ impl SwipeGestureHandler {
         }
     }
 
-    fn is_over_threshold(self: Pin<&Self>, position: &LogicalPoint) -> bool {
+    fn claim_direction(self: Pin<&Self>, position: &LogicalPoint) -> bool {
         let pressed_pos = self.pressed_position();
         let dx = position.x - pressed_pos.x as Coord;
         let dy = position.y - pressed_pos.y as Coord;
         let threshold = super::flickable::DISTANCE_THRESHOLD.get();
-        (self.handle_swipe_down() && dy > threshold && dy > dx.abs() / 2 as Coord)
-            || (self.handle_swipe_up() && dy < -threshold && dy < -dx.abs() / 2 as Coord)
-            || (self.handle_swipe_left() && dx < -threshold && dx < -dy.abs() / 2 as Coord)
-            || (self.handle_swipe_right() && dx > threshold && dx > dy.abs() / 2 as Coord)
+        // Use the same horizontal intent as the row and reader actions.
+        // Once a vertical drag starts it stays with the scroller, even if
+        // the finger curves sideways or changes direction before release.
+        let claim = if dx.abs() > threshold && dx.abs() * 2 as Coord > dy.abs() * 3 as Coord {
+            if dx < 0 as Coord { self.handle_swipe_left() } else { self.handle_swipe_right() }
+        } else if dy.abs() > threshold {
+            dy.abs() >= dx.abs()
+                && if dy < 0 as Coord { self.handle_swipe_up() } else { self.handle_swipe_down() }
+        } else {
+            return false;
+        };
+        if !claim {
+            self.pressed.set(false);
+        }
+        claim
     }
 }
 
