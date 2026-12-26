@@ -132,9 +132,12 @@ export component MailView inherits FocusScope {
     );
     private property <length> single-pane-content-x: root.compact ? 0px : root.desktop-sidebar-width;
     private property <length> single-pane-content-width: max(0px, root.width - root.single-pane-content-x);
-    private property <length> page-transition-distance: root.compact
-        ? root.single-pane-content-width
-        : min(96px, root.single-pane-content-width);
+    // Closing a reader immediately clears its message. Keep only the current
+    // page visible and interactive, already opaque and close to its resting
+    // position. Animate the page change alone, never a resize or inset change.
+    private property <float> reader-progress: root.compact-page == "message" ? 1 : 0;
+    animate reader-progress { duration: 160ms; easing: ease-out; enabled: MotionSettings.movement; }
+    private property <length> page-transition-distance: min(16px, root.single-pane-content-width);
     out property <length> email-viewport-width: root.single-pane ? compact-reading-pane.email-viewport-width : desktop-reading-pane.email-viewport-width;
     out property <length> email-viewport-height: root.single-pane ? compact-reading-pane.email-viewport-height : desktop-reading-pane.email-viewport-height;
     out property <length> email-scroll-document-height: root.single-pane ? compact-reading-pane.email-scroll-document-height : desktop-reading-pane.email-scroll-document-height;
@@ -560,7 +563,8 @@ export component MailView inherits FocusScope {
             height: parent.height;
             // A look's own layer shows under the strip (TabStripMetrics.layered),
             // around the list, which has its own ground.
-            background: TabStripMetrics.layered ? transparent : root.surface;
+            background: TabStripMetrics.layered ? transparent
+                : root.compact-page == "message" ? root.surface-raised : root.surface;
             clip: true;
 
             // Minimal changes the mail content presentation, not desktop
@@ -635,14 +639,10 @@ export component MailView inherits FocusScope {
                 restores-scroll: root.single-pane;
                 loading: root.loading;
                 visible: root.compact-page == "list";
-                x: root.single-pane-content-x
-                    + (root.compact-page == "list" ? 0px : -root.page-transition-distance);
+                x: root.single-pane-content-x - root.reader-progress * root.page-transition-distance;
                 y: 0px;
                 width: root.single-pane-content-width;
                 height: parent.height;
-                opacity: root.compact-page == "list" ? 1 : 0;
-                animate x { duration: 260ms; easing: spring(0); enabled: MotionSettings.movement; }
-                animate opacity { duration: 170ms; easing: ease-out; enabled: MotionSettings.enabled; }
                 compact: root.compact;
                 single-pane-navigation: root.compact;
                 preview-on-navigation: false;
@@ -726,14 +726,10 @@ export component MailView inherits FocusScope {
                 show-avatars: root.show-avatars;
                 visible: root.compact-page == "message";
                 shown: root.single-pane && self.visible;
-                x: root.single-pane-content-x
-                    + (root.compact-page == "message" ? 0px : root.page-transition-distance);
+                x: root.single-pane-content-x + (1 - root.reader-progress) * root.page-transition-distance;
                 y: 0px;
                 width: root.single-pane-content-width;
                 height: parent.height;
-                opacity: root.compact-page == "message" ? 1 : 0;
-                animate x { duration: 260ms; easing: spring(0); enabled: MotionSettings.movement; }
-                animate opacity { duration: 170ms; easing: ease-out; enabled: MotionSettings.enabled; }
                 compact: root.compact;
                 window-width: self.width;
                 has_selected: root.has_selected;
