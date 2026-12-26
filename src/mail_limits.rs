@@ -48,6 +48,7 @@ pub(super) fn any_of(mut mail: impl Iterator<Item = RowRights>) -> RowRights {
             mark_read: any.mark_read || rights.mark_read,
             set_keywords: any.set_keywords || rights.set_keywords,
             edit_drafts: any.edit_drafts || rights.edit_drafts,
+            unsent: any.unsent && rights.unsent,
         };
     }
     any
@@ -58,6 +59,7 @@ pub(super) fn any_of(mut mail: impl Iterator<Item = RowRights>) -> RowRights {
 pub(super) fn show_checked(app: &AppWindow, state: &InboxState) {
     app.global::<MailLimitsUi>()
         .set_checked(state.selected_limits());
+    crate::ignored_mail::show_checked(app, state);
 }
 
 /// Leave out of a reader's window what the conversation it shows doesn't
@@ -133,6 +135,7 @@ mod tests {
         mark_read: false,
         set_keywords: false,
         edit_drafts: false,
+        unsent: false,
     };
 
     #[test]
@@ -142,12 +145,15 @@ mod tests {
             ..READ_ONLY
         };
         let all = RowRights::ALL;
+        let drafts = all.for_drafts(false);
         for (mail, any) in [
             (&[READ_ONLY] as &[_], READ_ONLY),
             (&[READ_ONLY, marks], marks),
             (&[marks, READ_ONLY], marks),
             (&[READ_ONLY, marks, all], all),
             (&[all, READ_ONLY], all),
+            (&[drafts, all], all),
+            (&[drafts, drafts], drafts),
             // With nothing selected there is nothing to leave out.
             (&[], all),
         ] {
