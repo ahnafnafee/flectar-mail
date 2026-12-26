@@ -1857,9 +1857,8 @@ export component MailListPane inherits FocusScope {
                                 // The latest press checked messages or opened the menu, so
                                 // the double-click it may complete opens no window.
                                 private property <bool> modified-press: false;
-                                // The latest press was a plain one on a checked message.
-                                // Its click, which a drag isn't, ends the selection.
-                                private property <bool> click-ends-selection: false;
+                                // Wait for a click so dragging preserves the checked set.
+                                private property <bool> toggle-on-click: false;
                                 private property <length> touch-start-x: 0px;
                                 private property <length> touch-start-y: 0px;
                                 width: max(0px, mail-list-scroll.visible-width - 2 * root.row-inset - LayoutMetrics.list-scrollbar-gutter);
@@ -1908,7 +1907,7 @@ export component MailListPane inherits FocusScope {
                                     accessible-item-selected: root.selection-mode ? mail-data.checked : mail-data.selected;
                                     accessible-action-default => {
                                         root.pointer-focus(mail-data.id);
-                                        if (root.compact && root.selection-mode) {
+                                        if root.selection-mode {
                                             root.set_email_checked(mail-data.id, !mail-data.checked);
                                             root.anchor-at(mail-data.id);
                                         } else {
@@ -2002,7 +2001,7 @@ export component MailListPane inherits FocusScope {
                                                     && event.button == PointerEventButton.middle) {
                                                     TabsUi.open-conversation(mail-data.id, event.modifiers.shift);
                                                 } else if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
-                                                    mail-row.click-ends-selection = false;
+                                                    mail-row.toggle-on-click = false;
                                                     mail-row.modified-press = event.modifiers.shift || event.modifiers.control
                                                         || (KeyboardKeys.apple && event.modifiers.meta);
                                                     // Only a mouse with a keyboard holds these, so they act
@@ -2022,21 +2021,12 @@ export component MailListPane inherits FocusScope {
                                                         mail-row.touch-start-x = row-hit.mouse-x;
                                                         mail-row.touch-start-y = row-hit.mouse-y;
                                                         mail-row.touch-id = mail-data.id;
+                                                    } else if root.selection-mode {
+                                                        root.pointer-focus(mail-data.id);
+                                                        mail-row.toggle-on-click = true;
+                                                        mail-row.modified-press = true;
                                                     } else {
-                                                        // A plain click leaves only its own message
-                                                        // selected, as in other lists (#1399). On a
-                                                        // checked one that waits for the release, as
-                                                        // the press may drag all checked messages. A
-                                                        // finger only opens, as its press may be the
-                                                        // start of a scroll.
                                                         if root.selection-room { selection-room-timer.restart(); }
-                                                        if root.selection-mode && event.touch-finger-id == 0 {
-                                                            if mail-data.checked {
-                                                                mail-row.click-ends-selection = true;
-                                                            } else {
-                                                                root.end-selection();
-                                                            }
-                                                        }
                                                         root.pointer-focus(mail-data.id);
                                                         root.anchor-at(mail-data.id);
                                                         root.select_email(mail-data.id);
@@ -2070,9 +2060,10 @@ export component MailListPane inherits FocusScope {
                                                 }
                                             }
                                             clicked => {
-                                                if mail-row.click-ends-selection {
-                                                    mail-row.click-ends-selection = false;
-                                                    root.end-selection();
+                                                if mail-row.toggle-on-click {
+                                                    mail-row.toggle-on-click = false;
+                                                    root.set_email_checked(mail-data.id, !mail-data.checked);
+                                                    root.anchor-at(mail-data.id);
                                                 }
                                             }
                                             // A double-click opens the conversation in a window

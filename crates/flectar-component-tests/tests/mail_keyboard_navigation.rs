@@ -1984,13 +1984,10 @@ fn ctrl_and_shift_clicks_check_messages_and_middle_click_opens_a_tab() {
     });
     assert_eq!(*checks.ranges.borrow(), [(3, 5, -1), (3, 4, 5)]);
 
-    // A click opens a message and anchors there. On a message outside the
-    // selection it clears the selection, as a plain click does in other
-    // lists (#1399).
     press(window, row_text(window, 2), PointerEventButton::Left);
-    assert_eq!(opened.get(), 2);
-    assert_eq!(*checks.all.borrow(), [false]);
-    ui.set_checked_count(0);
+    assert_eq!(opened.get(), -1);
+    assert_eq!(checks.one.borrow().last(), Some(&(2, true)));
+    assert!(checks.all.borrow().is_empty());
     holding(window, Key::Shift, || {
         press(window, row_text(window, 6), PointerEventButton::Left)
     });
@@ -2022,7 +2019,7 @@ fn ctrl_and_shift_clicks_check_messages_and_middle_click_opens_a_tab() {
         press(window, row_text(window, 5), PointerEventButton::Middle)
     });
     assert_eq!(*tabs.borrow(), [(6, false), (5, true)]);
-    assert_eq!(opened.get(), 2);
+    assert_eq!(opened.get(), -1);
 
     // A window narrow enough for the compact layout takes the same clicks
     // with Shift and Ctrl, while a plain tap still opens the message.
@@ -2039,15 +2036,13 @@ fn ctrl_and_shift_clicks_check_messages_and_middle_click_opens_a_tab() {
         press(window, row_text(window, 3), PointerEventButton::Left)
     });
     assert_eq!(*checks.ranges.borrow(), [(5, 3, -1)]);
-    assert_eq!(opened.get(), 2);
+    assert_eq!(opened.get(), -1);
     press(window, row_text(window, 4), PointerEventButton::Left);
     assert_eq!(opened.get(), 4);
 }
 
-/// A plain click leaves only its own message selected (#1399), without
-/// getting in the way of a drag, a double-click or a finger.
 #[test]
-fn a_plain_click_ends_the_selection() {
+fn a_plain_click_toggles_one_row_during_selection() {
     let software = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(Headless(software.clone()))).unwrap();
     let ui = MailKeyboardHarness::new().unwrap();
@@ -2081,50 +2076,28 @@ fn a_plain_click_ends_the_selection() {
         ui.set_checked_count(ids.len() as i32);
         render(&software, 500, 1000, "a plain click");
     };
-    let weak = ui.as_weak();
-    ui.on_all_checked(move |checked| {
-        assert!(!checked);
-        let ui = weak.unwrap();
-        let entries = ui.get_entries();
-        for index in 0..entries.row_count() {
-            let mut entry = entries.row_data(index).unwrap();
-            entry.email.checked = false;
-            entries.set_row_data(index, entry);
-        }
-        ui.set_checked_count(0);
-    });
+    let checks = log_checks(&ui);
     ui.show().unwrap();
     let window = ui.window();
     let left = PointerEventButton::Left;
-
-    // On another message the press ends it. The rows stay where they are for
-    // the second click of a double-click, and then take the toolbar's room.
     check(&[1, 2]);
-    let position = row_text(window, 5);
-    press(window, position, left);
-    assert_eq!((opened.get(), ui.get_checked_count()), (5, 0));
-    render(&software, 500, 1000, "a plain click");
-    press(window, position, left);
-    assert_eq!(opened.get(), 5);
-    assert_eq!(*windows.borrow(), [5]);
-    std::thread::sleep(std::time::Duration::from_millis(600));
-    render(&software, 500, 1000, "a plain click");
-    assert!(row_text(window, 5).y < position.y);
-
-    // On a checked message the click ends it, as when all are checked.
-    check(&[1, 2, 3, 4, 5, 6]);
-    let position = row_text(window, 3);
+    press(window, row_text(window, 5), left);
+    assert_eq!(*checks.one.borrow(), [(5, true)]);
+    let position = row_text(window, 1);
     window.dispatch_event(WindowEvent::PointerMoved { position });
     window.dispatch_event(WindowEvent::PointerPressed {
         position,
         button: left,
     });
-    assert_eq!((opened.get(), ui.get_checked_count()), (3, 6));
+    assert_eq!(checks.one.borrow().len(), 1);
     window.dispatch_event(WindowEvent::PointerReleased {
         position,
         button: left,
     });
-    assert_eq!(ui.get_checked_count(), 0);
+    assert_eq!(*checks.one.borrow(), [(5, true), (1, false)]);
+    assert!(checks.all.borrow().is_empty());
+    assert_eq!(opened.get(), -1);
+    assert!(windows.borrow().is_empty());
 
     // A drag takes the checked messages along, and they stay checked.
     check(&[1, 2, 3]);
@@ -2145,7 +2118,7 @@ fn a_plain_click_ends_the_selection() {
     });
     assert_eq!(ui.get_checked_count(), 3);
 
-    // A finger opens a message, checked or not, and leaves the others checked.
+    assert_eq!(checks.one.borrow().len(), 2);
     for id in [6, 1] {
         let position = row_text(window, id);
         for phase in [TouchPhase::Started, TouchPhase::Ended] {
@@ -2159,8 +2132,13 @@ fn a_plain_click_ends_the_selection() {
             std::thread::sleep(std::time::Duration::from_millis(150));
             slint::platform::update_timers_and_animations();
         }
-        assert_eq!((opened.get(), ui.get_checked_count()), (id, 3));
+        assert_eq!(opened.get(), -1);
+        assert_eq!(checks.one.borrow().last(), Some(&(id, id == 6)));
     }
+    check(&[]);
+    press(window, row_text(window, 4), left);
+    assert_eq!(opened.get(), 4);
+    assert!(checks.all.borrow().is_empty());
 }
 
 /// The toolbar counts the selection, messages the list hasn't loaded yet
