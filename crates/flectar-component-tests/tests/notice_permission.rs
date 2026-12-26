@@ -13,6 +13,7 @@ slint::slint! {
     import { NoticeToast } from "../../../ui/components/notice-toast.slint";
     import { AppTheme } from "../../../ui/design-system.slint";
     export { Notice } from "../../../ui/notice.slint";
+    export { AppIcon } from "../../../ui/app-icon.slint";
 
     export component NoticeHarness inherits Window {
         in property <bool> dark;
@@ -135,4 +136,20 @@ fn the_permission_notice_fits_and_its_buttons_answer() {
             assert_eq!(pressed.take(), ["close", "act"], "{action} on a {size}");
         }
     }
+
+    // The longer notice keeps the dismiss target at the top and moves
+    // the action below the text. Both targets must remain reachable.
+    ui.global::<AppIcon>().set_platform("android".into());
+    ui.window().set_size(slint::PhysicalSize::new(320, 480));
+    notice.set_action("undo".into());
+    ui.set_text("Conversation moved to Trash.".into());
+    render(&window, 320, 480, "android-undo");
+    ui.set_text(
+        "The selected conversations have moved to Trash. You can restore them to the inbox.".into(),
+    );
+    render(&window, 320, 480, "android-long");
+    let top = 460.0 - ui.get_toast_height();
+    click(&ui, 273.0, top + 24.0);
+    click(&ui, 273.0, 434.0);
+    assert_eq!(pressed.take(), ["close", "act"]);
 }
