@@ -468,13 +468,27 @@ public final class FlectarActivity extends NativeActivity {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        setIntent(intent);
-        if (intent.getData() != null
-                && "msauth".equals(intent.getData().getScheme())
-                && "com.flectar.mail".equals(intent.getData().getHost())) {
-            nativeMicrosoftRedirect(intent.getData().toString());
+        // Rust treats an activity launched with an OAuth URI as a short-lived
+        // callback and finishes it. Never make a delivered callback the launch
+        // intent of the running inbox, including when Android recreates it.
+        if (routeMicrosoftRedirect(intent)) {
+            return;
         }
+        setIntent(intent);
         openNotification(intent);
+    }
+
+    static boolean routeMicrosoftRedirect(Intent intent) {
+        Uri data = intent.getData();
+        if (!Intent.ACTION_VIEW.equals(intent.getAction()) || data == null
+                || !"msauth".equals(data.getScheme())
+                || !"com.flectar.mail".equals(data.getEncodedAuthority())) {
+            return false;
+        }
+        // Pass the original encoding through for the signed path and state
+        // checks in the pending native session.
+        nativeMicrosoftRedirect(data.toString());
+        return true;
     }
 
     /**

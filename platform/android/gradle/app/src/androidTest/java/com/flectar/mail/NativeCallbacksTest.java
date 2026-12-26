@@ -2,9 +2,18 @@ package com.flectar.mail;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ActivityInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
+import android.net.Uri;
+
 import androidx.test.ext.junit.runners.AndroidJUnit4;
+import androidx.test.platform.app.InstrumentationRegistry;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -53,6 +62,29 @@ public final class NativeCallbacksTest {
     public void microsoftRedirectResolves() throws Throwable {
         invoke("nativeMicrosoftRedirect", new Class<?>[]{String.class},
                 "msauth://com.flectar.mail/test?error=access_denied");
+    }
+
+    @Test
+    public void microsoftBrowserReturnTargetsTheRunningInbox() {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        Intent callback = new Intent(Intent.ACTION_VIEW, Uri.parse(
+                "msauth://com.flectar.mail/test%2Fhash%2B%3D?error=access_denied&state=test"))
+                .addCategory(Intent.CATEGORY_BROWSABLE)
+                .setPackage(context.getPackageName());
+        ResolveInfo target = context.getPackageManager().resolveActivity(
+                callback, PackageManager.MATCH_DEFAULT_ONLY);
+        assertNotNull(target);
+        assertEquals(FlectarActivity.class.getName(), target.activityInfo.name);
+        assertTrue(target.activityInfo.exported);
+        assertEquals(ActivityInfo.LAUNCH_SINGLE_TASK, target.activityInfo.launchMode);
+        assertTrue(FlectarActivity.routeMicrosoftRedirect(callback));
+        assertFalse(FlectarActivity.routeMicrosoftRedirect(new Intent(Intent.ACTION_MAIN)));
+        assertFalse(FlectarActivity.routeMicrosoftRedirect(
+                new Intent(callback).setData(Uri.parse("msauth://other.app/test"))));
+        assertFalse(FlectarActivity.routeMicrosoftRedirect(
+                new Intent(callback).setData(Uri.parse("https://login.live.com/"))));
+        assertFalse(FlectarActivity.routeMicrosoftRedirect(
+                new Intent(callback).setData(Uri.parse("https://login.microsoftonline.com/"))));
     }
 
     @Test

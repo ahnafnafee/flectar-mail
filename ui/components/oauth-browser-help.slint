@@ -118,7 +118,7 @@ export component OAuthOobEmbeddedPending inherits VerticalBox {
     padding: 0px;
     spacing: 8px;
 
-    Text {
+    if root.error-text == "" : Text {
         text: @tr("Finish sign-in in the Microsoft window.");
         color: AppTheme.secondary;
         font-size: TypeScale.caption;

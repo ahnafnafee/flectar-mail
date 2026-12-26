@@ -8491,7 +8491,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                             }
                             outcome
                         },
-                        move |url| oauth_browser::begin(browser_app.clone(), url, opener.clone()),
+                        move |url| oauth_browser::outlook_fallback(browser_app, url, opener),
                     )
                     .await;
                 match result {
@@ -8519,17 +8519,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         notice,
                     }) => {
                         let _ = ui_app_result.upgrade_in_event_loop(move |app| {
-                            if app.get_oauth_in_progress() {
-                                app.set_oauth_oob_embedded_pending(false);
-                                app.set_oauth_oob_pending(true);
-                                app.set_oauth_oob_submitting(false);
-                                app.set_oauth_oob_error("".into());
-                                app.set_oauth_oob_notice(notice.into());
-                                app.set_oauth_authorization_url(pending.auth_url.into());
-                                app.set_sync_status(UiMessage::plain(
-                                    "Sign in, copy the code, paste it here",
-                                ));
-                            }
+                            oauth_browser::show_outlook_fallback(&app, pending.auth_url, notice);
                         });
                     }
                     Ok(flectar_mail_core::OutlookGraphOobConnectOutcome::SwitchedToBrowser {
@@ -8920,7 +8910,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                             }
                             outcome
                         },
-                        move |url| oauth_browser::begin(browser_app.clone(), url, opener.clone()),
+                        move |url| oauth_browser::outlook_fallback(browser_app, url, opener),
                     )
                     .await;
                 match result {
@@ -8948,17 +8938,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         notice,
                     }) => {
                         let _ = ui_app_result.upgrade_in_event_loop(move |app| {
-                            if app.get_oauth_in_progress() {
-                                app.set_oauth_oob_embedded_pending(false);
-                                app.set_oauth_oob_pending(true);
-                                app.set_oauth_oob_submitting(false);
-                                app.set_oauth_oob_error("".into());
-                                app.set_oauth_oob_notice(notice.into());
-                                app.set_oauth_authorization_url(pending.auth_url.into());
-                                app.set_sync_status(UiMessage::plain(
-                                    "Sign in, copy the code, paste it here",
-                                ));
-                            }
+                            oauth_browser::show_outlook_fallback(&app, pending.auth_url, notice);
                         });
                     }
                     Ok(flectar_mail_core::OutlookGraphOobConnectOutcome::SwitchedToBrowser {

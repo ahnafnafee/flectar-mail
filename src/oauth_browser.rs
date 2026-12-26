@@ -1,6 +1,39 @@
 //! Keep the redirect listener alive when a desktop browser cannot be launched.
 use super::*;
 
+// An unavailable embedded sign-in can mean a provider error, even after
+// the user has been interacting with the page. On Android, restarting the
+// same request in another app needs an explicit tap on "Use browser instead".
+pub(super) fn outlook_fallback(
+    app: slint::Weak<AppWindow>,
+    url: String,
+    opener: ExternalUrlOpener,
+) -> Result<(), String> {
+    if cfg!(target_os = "android") {
+        return Ok(());
+    }
+    begin(app, url, opener)
+}
+
+pub(super) fn show_outlook_fallback(app: &AppWindow, url: String, notice: String) {
+    if !app.get_oauth_in_progress() || !app.get_oauth_oob_embedded_pending() {
+        return;
+    }
+    app.set_oauth_oob_submitting(false);
+    app.set_oauth_authorization_url(url.into());
+    if cfg!(target_os = "android") {
+        let message = "Microsoft sign-in could not finish here. Cancel to retry, or choose Use browser instead.";
+        app.set_oauth_oob_error(message.into());
+        app.set_sync_status(UiMessage::plain(message));
+    } else {
+        app.set_oauth_oob_embedded_pending(false);
+        app.set_oauth_oob_pending(true);
+        app.set_oauth_oob_error("".into());
+        app.set_oauth_oob_notice(notice.into());
+        app.set_sync_status(UiMessage::plain("Sign in, copy the code, paste it here"));
+    }
+}
+
 pub(super) fn begin(
     app: slint::Weak<AppWindow>,
     url: String,
