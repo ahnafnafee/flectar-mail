@@ -93,6 +93,8 @@ mod system_proxy;
 pub(crate) mod metered;
 /// Embedded WebView2 host for Outlook Graph OOB sign-in capture (Windows).
 pub(crate) mod webview2_oob;
+#[cfg(target_os = "android")]
+pub use webview2_oob::{EmbeddedCaptureLaunch, configure_embedded_capture, matches_embedded_redirect};
 pub(crate) use system_proxy::install as install_system_proxy;
 
 /// Fonts a host without Fontconfig hands to the email (Blitz/Parley) renderer

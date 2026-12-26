@@ -1,7 +1,8 @@
 // The Material look's values: the sizes of things and the colors, from
 // Material 3's own (docs/design-system.md, Looks). Controls and views read
 // them from ui/design-system.slint.
-import { M3, MaterialSchemes } from "m3.slint";
+import { M3, AppTheme } from "m3.slint";
+export { AppTheme } from "m3.slint";
 
 // One geometry contract for every workspace, in Material 3's measures:
 // controls 40 px tall, and 48 px under a finger, 24 px icons, an 80 px
@@ -60,127 +61,6 @@ export global LayoutMetrics {
     out property <length> focus-ring-width: 3px;
 }
 
-// Material 3's baseline colors for the light and the dark theme, by the
-// roles in m3.slint. Palette.color-scheme is set by each window's theme
-// setting, so all consumers update together when the user changes appearance.
-export global AppTheme {
-    // Settings' palettes and custom colors belong to the default look. This
-    // look keeps them for the code that sets them and reads none of them.
-    in-out property <string> preset: "default";
-    in-out property <color> custom-light-primary: #0969da;
-    in-out property <color> custom-light-page-bg: #f2f2f0;
-    in-out property <color> custom-light-surface: #ffffff;
-    in-out property <color> custom-light-text: #202120;
-    in-out property <color> custom-light-border: #d9d9d6;
-    in-out property <color> custom-dark-primary: #0969da;
-    in-out property <color> custom-dark-page-bg: #111213;
-    in-out property <color> custom-dark-surface: #18191a;
-    in-out property <color> custom-dark-text: #f3f3f2;
-    in-out property <color> custom-dark-border: #3a3b3c;
-    // Set with WindowChrome.top-bar, while the tab strip spans the window.
-    in property <bool> top-bar: false;
-
-    // Worked out in m3.slint, where the roles need it.
-    out property <bool> dark: M3.dark;
-
-    // Both schemes are exposed for message appearance independent of the UI:
-    // a message's paper, its text and its links.
-    out property <color> light-link: MaterialSchemes.light.primary;
-    out property <color> dark-link: MaterialSchemes.dark.primary;
-    out property <color> light-surface: MaterialSchemes.light.surface;
-    out property <color> dark-surface: MaterialSchemes.dark.surface;
-    out property <color> light-text: MaterialSchemes.light.on-surface;
-    out property <color> dark-text: MaterialSchemes.dark.on-surface;
-
-    // What holds the app's navigation is SurfaceContainer and what holds its
-    // content is Surface, in both themes, as NavigationBarTokens and
-    // ListTokens have it: in the dark theme the content is the darker one.
-    // What the app calls its raised surface, the reader's pane, is the
-    // navigation's tint too, so that a message's card stands on it as a
-    // filled card does.
-    out property <color> page-bg: M3.surface-container;
-    out property <color> surface: M3.surface;
-    out property <color> surface-raised: root.page-bg;
-    out property <color> sidebar-tint: root.page-bg;
-    out property <color> sidebar-bg: root.page-bg;
-    // A filled field at rest is SurfaceContainerHigh. What is under the
-    // pointer or pressed in shows a state layer, OnSurface at 8 % and 12 %.
-    out property <color> fill-subtle: M3.surface-container-high;
-    out property <color> fill-hover: M3.on-surface.with-alpha(0.08);
-    out property <color> fill-pressed: M3.on-surface.with-alpha(0.12);
-    out property <color> control-bg: root.fill-subtle;
-    out property <color> muted-control-bg: root.fill-hover;
-    // Primary, under OnPrimary's state layer while under the pointer and
-    // pressed.
-    out property <color> primary: M3.primary;
-    out property <color> primary-hover: M3.primary.mix(M3.on-primary, 0.92);
-    out property <color> primary-pressed: M3.primary.mix(M3.on-primary, 0.9);
-    out property <color> accent: root.primary;
-    out property <color> accent-hover: root.primary-hover;
-    out property <color> accent-pressed: root.primary-pressed;
-    out property <color> accent-text <=> root.accent;
-    out property <color> on-accent: M3.on-primary;
-    // Text that is selected keeps its color on a wash of the primary one
-    // (TextSelectionColors).
-    out property <color> text-selection: M3.primary.with-alpha(0.4);
-    out property <color> on-text-selection: root.title;
-    out property <color> editor-selection <=> root.text-selection;
-    // What is chosen stands on SecondaryContainer.
-    out property <color> accent-soft: M3.secondary-container;
-    out property <color> accent-pale: M3.primary.with-alpha(0.08);
-    out property <color> selected-row: M3.secondary-container;
-    out property <color> selected-file: M3.secondary-container;
-    out property <color> avatar-bg: M3.primary-container;
-    out property <color> avatar-selected-bg: M3.primary;
-    // OutlineVariant divides, and Outline is the edge of a control.
-    out property <color> border: M3.outline-variant;
-    out property <color> border-subtle: M3.outline-variant.with-alpha(0.55);
-    out property <color> control-border: M3.outline;
-    out property <color> input-border: M3.outline;
-    // OnSurface, OnSurfaceVariant and Outline.
-    out property <color> title: M3.on-surface;
-    out property <color> heading: M3.on-surface;
-    out property <color> body: M3.on-surface;
-    out property <color> secondary: M3.on-surface-variant;
-    out property <color> muted: M3.on-surface-variant;
-    out property <color> faint: M3.outline;
-    out property <color> disabled-bg: M3.on-surface.with-alpha(0.12);
-    // An outlined text field has no fill.
-    out property <color> input-bg: transparent;
-    out property <color> placeholder: M3.on-surface-variant;
-    // An outlined button: its edge, no face, and OnSurfaceVariant's state
-    // layer under the pointer. A toggle that is on is a tonal button.
-    out property <color> control-edge: M3.outline-variant;
-    out property <color> control-face-top: transparent;
-    out property <color> control-face-bottom: transparent;
-    out property <color> control-hover-top: M3.on-surface-variant.with-alpha(0.08);
-    out property <color> control-hover-bottom: M3.on-surface-variant.with-alpha(0.08);
-    out property <color> control-on: M3.secondary-container;
-    // Material's controls cast no shadow at rest. What is raised stands at
-    // elevation level 1.
-    out property <color> control-shadow: transparent;
-    out property <color> raised-shadow: dark ? #00000066 : #00000040;
-    // A menu: SurfaceContainerLow at elevation level 2, and a row under the
-    // pointer.
-    out property <color> popover-bg: M3.surface-container-low;
-    out property <color> popover-shadow: M3.shadow-2;
-    out property <color> popover-hover: M3.surface-container-low.mix(M3.on-surface, 0.92);
-    out property <color> primary-shadow: transparent;
-    out property <color> destructive-shadow: transparent;
-    // The focus indicator, one solid line in Secondary.
-    out property <color> focus-ring: M3.secondary;
-    out property <color> focus-halo: root.focus-ring;
-    // Error, as a fill and as text, under OnError's state layer while under
-    // the pointer and pressed.
-    out property <color> destructive: M3.error;
-    out property <color> destructive-text: M3.error;
-    out property <color> destructive-hover: M3.error.mix(M3.on-error, 0.92);
-    out property <color> destructive-pressed: M3.error.mix(M3.on-error, 0.9);
-    // A dialog's container (DialogTokens).
-    out property <color> dialog-bg: M3.surface-container-high;
-    // Material's scrim, black at 32 %, behind a dialog.
-    out property <color> scrim: #00000052;
-}
 
 // Material 3's type scale: label small 11 px, label medium and body small 12,
 // body medium, label large and title small 14, body large and title medium 16,

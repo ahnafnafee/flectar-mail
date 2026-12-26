@@ -125,37 +125,74 @@ export global M3 {
         ? Palette.background.to-oklch().lightness < 0.5
         : Palette.color-scheme == ColorScheme.dark;
 
+
+    // Keep saved Flectar palettes while giving the Material controls named
+    // roles for tone, elevation and interaction. The preview uses the same
+    // palette catalog as the controls.
+    out property <ThemeFoundation> light-foundation: AppTheme.preset == "custom"
+        ? ThemeCatalog.custom(AppTheme.custom-light-primary, AppTheme.custom-light-page-bg,
+            AppTheme.custom-light-surface, AppTheme.custom-light-text, AppTheme.custom-light-border,
+            AppTheme.custom-light-accent, AppTheme.custom-light-sidebar, AppTheme.custom-light-muted,
+            AppTheme.custom-light-danger, false)
+        : ThemeCatalog.foundation(AppTheme.preset, false, AppTheme.system-accent);
+    out property <ThemeFoundation> dark-foundation: AppTheme.preset == "custom"
+        ? ThemeCatalog.custom(AppTheme.custom-dark-primary, AppTheme.custom-dark-page-bg,
+            AppTheme.custom-dark-surface, AppTheme.custom-dark-text, AppTheme.custom-dark-border,
+            AppTheme.custom-dark-accent, AppTheme.custom-dark-sidebar, AppTheme.custom-dark-muted,
+            AppTheme.custom-dark-danger, true)
+        : ThemeCatalog.foundation(AppTheme.preset, true, AppTheme.system-accent);
+    private property <ThemeFoundation> base: root.dark ? root.dark-foundation : root.light-foundation;
+    private property <bool> override-accent: AppTheme.accent-override.alpha > 0;
+    private property <float> text-contrast: AppTheme.contrast == "high" ? 0.70 : AppTheme.contrast == "medium" ? 0.40 : 0;
+    private property <float> edge-contrast: AppTheme.contrast == "high" ? 0.45 : AppTheme.contrast == "medium" ? 0.22 : 0;
+    private property <float> tint: AppTheme.surface-tint == "strong" ? 0.10 : AppTheme.surface-tint == "subtle" ? 0.05 : 0;
+
+    public pure function readable(ink: color, paper: color) -> color {
+        return ThemeCatalog.contrast(ink, paper) >= 4.5 ? ink : ThemeCatalog.on(paper);
+    }
+
+    public pure function primary-for(dark: bool) -> color {
+        if !root.override-accent {
+            return dark ? root.dark-foundation.primary : root.light-foundation.primary;
+        }
+        let tone = AppTheme.accent-override.to-oklch();
+        return dark ? oklch(max(tone.lightness, 0.76), min(tone.chroma, 0.15), tone.hue)
+            : oklch(min(tone.lightness, 0.52), tone.chroma, tone.hue);
+    }
+
+    out property <color> accent: root.override-accent ? root.primary : root.base.accent;
+    out property <color> primary: root.primary-for(root.dark);
+    out property <color> on-primary: ThemeCatalog.on(root.primary);
+    out property <color> primary-container: root.surface-container.mix(root.primary, root.dark ? 0.72 : 0.82);
+    out property <color> on-primary-container: root.readable(root.on-surface, root.primary-container);
+    out property <color> secondary: root.readable(root.accent, root.surface-container);
+    out property <color> secondary-container: root.surface-container.mix(root.accent, root.dark ? 0.83 : 0.88);
+    out property <color> on-secondary-container: root.readable(root.on-surface, root.secondary-container);
+    out property <color> error: root.base.danger;
+    out property <color> on-error: ThemeCatalog.on(root.error);
+    out property <color> surface: root.base.surface.mix(root.accent, 1 - root.tint * 0.7);
+    out property <color> sidebar: root.base.sidebar.mix(root.accent, 1 - root.tint * 1.3);
+    out property <color> surface-container: root.base.page.mix(root.accent, 1 - root.tint);
+    out property <color> surface-container-high: root.surface.mix(root.on-surface, 0.94);
+    out property <color> surface-container-highest: root.surface.mix(root.on-surface, 0.88);
+    out property <color> on-surface: root.readable(root.base.text.mix(root.dark ? white : black, 1 - root.text-contrast / 2), root.surface);
+    out property <color> on-surface-variant: root.readable(root.base.muted.mix(root.on-surface, 1 - root.text-contrast), root.surface);
+    out property <color> outline: root.base.border.mix(root.on-surface, 0.6 - root.edge-contrast);
+    out property <color> outline-variant: root.base.border.mix(root.on-surface, 1 - root.edge-contrast);
     // The roles of the scheme that shows.
     private property <MaterialScheme> scheme: root.dark ? MaterialSchemes.dark : MaterialSchemes.light;
-    out property <color> primary: root.scheme.primary;
-    out property <color> on-primary: root.scheme.on-primary;
-    out property <color> primary-container: root.scheme.primary-container;
-    out property <color> on-primary-container: root.scheme.on-primary-container;
-    out property <color> secondary: root.scheme.secondary;
     out property <color> on-secondary: root.scheme.on-secondary;
-    out property <color> secondary-container: root.scheme.secondary-container;
-    out property <color> on-secondary-container: root.scheme.on-secondary-container;
     out property <color> tertiary: root.scheme.tertiary;
     out property <color> on-tertiary: root.scheme.on-tertiary;
     out property <color> tertiary-container: root.scheme.tertiary-container;
     out property <color> on-tertiary-container: root.scheme.on-tertiary-container;
-    out property <color> error: root.scheme.error;
-    out property <color> on-error: root.scheme.on-error;
     out property <color> error-container: root.scheme.error-container;
     out property <color> on-error-container: root.scheme.on-error-container;
-    out property <color> surface: root.scheme.surface;
     out property <color> surface-dim: root.scheme.surface-dim;
     out property <color> surface-bright: root.scheme.surface-bright;
     out property <color> surface-container-lowest: root.scheme.surface-container-lowest;
     out property <color> surface-container-low: root.scheme.surface-container-low;
-    out property <color> surface-container: root.scheme.surface-container;
-    out property <color> surface-container-high: root.scheme.surface-container-high;
-    out property <color> surface-container-highest: root.scheme.surface-container-highest;
     out property <color> surface-variant: root.scheme.surface-variant;
-    out property <color> on-surface: root.scheme.on-surface;
-    out property <color> on-surface-variant: root.scheme.on-surface-variant;
-    out property <color> outline: root.scheme.outline;
-    out property <color> outline-variant: root.scheme.outline-variant;
     out property <color> inverse-surface: root.scheme.inverse-surface;
     out property <color> inverse-on-surface: root.scheme.inverse-on-surface;
     out property <color> inverse-primary: root.scheme.inverse-primary;
@@ -199,6 +236,15 @@ export global M3 {
 
 // Projects the Material roles onto the colors used throughout the app.
 export global AppTheme {
+    out property <color> light-link: root.light-primary;
+    out property <color> dark-link: root.dark-primary;
+    out property <color> accent-text <=> root.accent;
+    out property <color> on-accent: M3.on-primary;
+    out property <color> text-selection: M3.primary.with-alpha(0.4);
+    out property <color> on-text-selection: root.title;
+    out property <color> editor-selection <=> root.text-selection;
+    out property <color> selected-file: M3.secondary-container;
+    out property <color> dialog-bg: M3.surface-container-high;
     in-out property <string> preset: "default";
     in-out property <color> custom-light-primary: #0969da;
     in-out property <color> custom-light-page-bg: #f2f2f0;

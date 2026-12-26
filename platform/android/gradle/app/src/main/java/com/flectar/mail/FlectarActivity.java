@@ -473,7 +473,6 @@ public final class FlectarActivity extends NativeActivity {
     @Override
     @SuppressWarnings("deprecation")
     protected void onCreate(Bundle savedInstanceState) {
-        FlectarApplication.windowOpened();
         SharedCopies.sweep(this);
         super.onCreate(savedInstanceState);
         if (Build.VERSION.SDK_INT >= 35) {

@@ -134,12 +134,8 @@ fn run_app(app: slint::android::AndroidApp) {
     if let Err(error) = metered::install(&app) {
         tracing::warn!(%error, "whether the network is metered is unavailable");
     }
-    if let Err(error) = look::install(&app) {
-        tracing::warn!(%error, "the choice of look is unavailable");
-    }
-    #[cfg(feature = "look-material")]
-    if let Err(error) = wallpaper::install(&app) {
-        tracing::warn!(%error, "the wallpaper's colors are unavailable");
+    if let Err(error) = install_wallpaper_accent(&app) {
+        tracing::warn!(%error, "Android wallpaper accent unavailable");
     }
     let documents =
         documents::AndroidDocuments::new(&app).expect("failed to initialize document access");
@@ -225,5 +221,5 @@ mod signing;
 mod spelling;
 #[cfg(target_os = "android")]
 mod store;
-#[cfg(all(target_os = "android", feature = "look-material"))]
-mod wallpaper;
+#[cfg(target_os = "android")]
+mod embedded_webview;
