@@ -93,12 +93,12 @@ export global AppTheme {
 
     // Windows shows a contrast theme. Every color is one of its eight then, as
     // WinUI has them (Common_themeresources_any.xaml, HighContrast).
-    private property <bool> contrast: WindowsContrast.on;
+    private property <bool> windows-contrast: WindowsContrast.on;
 
     // "System" sets Palette.color-scheme to unknown, and Slint's style then
     // follows the OS. Slint gives app code no other view of the scheme it
     // picks than the palette it paints with, so read it from the background.
-    out property <bool> dark: root.contrast ? WindowsContrast.window.to-oklch().lightness < 0.5
+    out property <bool> dark: root.windows-contrast ? WindowsContrast.window.to-oklch().lightness < 0.5
         : Palette.color-scheme == ColorScheme.unknown
         ? Palette.background.to-oklch().lightness < 0.5
         : Palette.color-scheme == ColorScheme.dark;
@@ -142,9 +142,9 @@ export global AppTheme {
     // fill of TabView's selected tab, so a tab opens into it, and
     // LayerFillColorDefault, half white, over the base: (243 + 255) / 2 = 249
     // and 0.298 x 58 + 0.702 x 32 = 40.
-    out property <color> page-bg: contrast ? WindowsContrast.window
+    out property <color> page-bg: windows-contrast ? WindowsContrast.window
         : dark ? #202020 : #f3f3f3;
-    out property <color> surface: contrast ? WindowsContrast.window
+    out property <color> surface: windows-contrast ? WindowsContrast.window
         : dark ? #282828 : #f9f9f9;
     // What shows where the layer is cut away, under a message's card, under
     // the cards of Settings and in a well: the base again.
@@ -159,21 +159,21 @@ export global AppTheme {
     out property <color> sidebar-bg: root.top-bar ? transparent : root.surface;
     // SubtleFillColorTertiary, Secondary and a step stronger: what rows and
     // quiet buttons show at rest, under the pointer and pressed in.
-    out property <color> fill-subtle: contrast ? WindowsContrast.button-face
+    out property <color> fill-subtle: windows-contrast ? WindowsContrast.button-face
         : dark ? #ffffff0a : #00000006;
-    out property <color> fill-hover: contrast ? WindowsContrast.button-face
+    out property <color> fill-hover: windows-contrast ? WindowsContrast.button-face
         : dark ? #ffffff0f : #00000009;
-    out property <color> fill-pressed: contrast ? WindowsContrast.button-face
+    out property <color> fill-pressed: windows-contrast ? WindowsContrast.button-face
         : dark ? #ffffff14 : #0000000d;
     out property <color> control-bg: root.fill-subtle;
     out property <color> muted-control-bg: root.fill-hover;
     // AccentFillColorDefault, and Secondary and Tertiary under the pointer
     // and pressed.
-    out property <color> primary: contrast ? WindowsContrast.highlight
+    out property <color> primary: windows-contrast ? WindowsContrast.highlight
         : dark ? WindowsAccent.light-2 : WindowsAccent.dark-1;
-    out property <color> primary-hover: contrast ? WindowsContrast.button-text
+    out property <color> primary-hover: windows-contrast ? WindowsContrast.button-text
         : root.primary.mix(root.accent-layer, 0.9);
-    out property <color> primary-pressed: contrast ? WindowsContrast.button-text
+    out property <color> primary-pressed: windows-contrast ? WindowsContrast.button-text
         : root.primary.mix(root.accent-layer, 0.8);
     out property <color> accent: root.primary;
     out property <color> accent-hover: root.primary-hover;
@@ -181,108 +181,108 @@ export global AppTheme {
     // AccentTextFillColorPrimary: a link and other words in the accent. In the
     // light theme AccentTextFillColorSecondary is the next one. The darkest
     // ground they stand on is the tint of a chosen day.
-    out property <color> accent-text: contrast ? WindowsContrast.window-text
+    out property <color> accent-text: windows-contrast ? WindowsContrast.window-text
         : dark ? WindowsAccent.light-3
         : root.words(WindowsAccent.dark-2, WindowsAccent.dark-3, root.accent-soft, root.title);
     // TextOnAccentFillColorPrimary: what stands on a fill of the accent. It is
     // white in the light theme and black in the dark one, and black on a
     // bright accent in both, which WinUI leaves white.
-    out property <color> on-accent: contrast ? WindowsContrast.highlight-text
+    out property <color> on-accent: windows-contrast ? WindowsContrast.highlight-text
         : ThemeUtilities.contrasting-foreground(root.primary);
     // AccentFillColorSelectedTextBackground, under text that is selected,
     // and TextOnAccentFillColorSelectedText, which goes black likewise.
-    out property <color> text-selection: contrast ? WindowsContrast.highlight : WindowsAccent.base;
-    out property <color> on-text-selection: contrast ? WindowsContrast.highlight-text
+    out property <color> text-selection: windows-contrast ? WindowsContrast.highlight : WindowsAccent.base;
+    out property <color> on-text-selection: windows-contrast ? WindowsContrast.highlight-text
         : ThemeUtilities.contrasting-foreground(root.text-selection);
     out property <color> editor-selection <=> root.text-selection;
-    out property <color> accent-soft: contrast ? WindowsContrast.button-face
+    out property <color> accent-soft: windows-contrast ? WindowsContrast.button-face
         : dark ? root.tint(#1d3c53) : root.tint(#cfe4fa);
-    out property <color> accent-pale: contrast ? WindowsContrast.button-face
+    out property <color> accent-pale: windows-contrast ? WindowsContrast.button-face
         : dark ? root.tint(#1f2f3d) : root.tint(#ebf3fc);
     out property <color> selected-row: root.accent-soft;
     out property <color> selected-file: root.accent-soft;
-    out property <color> avatar-bg: contrast ? WindowsContrast.button-face
+    out property <color> avatar-bg: windows-contrast ? WindowsContrast.button-face
         : dark ? #3a3a3a : #e6e6e6;
-    out property <color> avatar-selected-bg: contrast ? WindowsContrast.button-face
+    out property <color> avatar-selected-bg: windows-contrast ? WindowsContrast.button-face
         : dark ? root.tint(#2f5673) : root.tint(#b4d6f7);
     // DividerStrokeColorDefault, and ControlStrokeColorSecondary around a
     // plain box that acts as a control: a chip, a section's header. A check
     // box has its own strong stroke in its face.
-    out property <color> border: contrast ? WindowsContrast.window-text
+    out property <color> border: windows-contrast ? WindowsContrast.window-text
         : dark ? #ffffff15 : #0000000f;
-    out property <color> border-subtle: contrast ? WindowsContrast.window-text
+    out property <color> border-subtle: windows-contrast ? WindowsContrast.window-text
         : dark ? #ffffff0f : #0000000a;
-    out property <color> control-border: contrast ? WindowsContrast.button-text
+    out property <color> control-border: windows-contrast ? WindowsContrast.button-text
         : dark ? #ffffff18 : #00000029;
-    out property <color> input-border: contrast ? WindowsContrast.button-text
+    out property <color> input-border: windows-contrast ? WindowsContrast.button-text
         : dark ? #ffffff12 : #0000000f;
     // TextFillColorPrimary, Secondary and Tertiary.
-    out property <color> title: contrast ? WindowsContrast.window-text
+    out property <color> title: windows-contrast ? WindowsContrast.window-text
         : dark ? #ffffff : #1a1a1a;
-    out property <color> heading: contrast ? WindowsContrast.window-text
+    out property <color> heading: windows-contrast ? WindowsContrast.window-text
         : dark ? #ffffff : #1a1a1a;
-    out property <color> body: contrast ? WindowsContrast.window-text
+    out property <color> body: windows-contrast ? WindowsContrast.window-text
         : dark ? #ffffff : #1a1a1a;
-    out property <color> secondary: contrast ? WindowsContrast.window-text
+    out property <color> secondary: windows-contrast ? WindowsContrast.window-text
         : dark ? #cecece : #5f5f5f;
-    out property <color> muted: contrast ? WindowsContrast.window-text
+    out property <color> muted: windows-contrast ? WindowsContrast.window-text
         : dark ? #cecece : #5f5f5f;
-    out property <color> faint: contrast ? WindowsContrast.window-text
+    out property <color> faint: windows-contrast ? WindowsContrast.window-text
         : dark ? #9a9a9a : #8a8a8a;
-    out property <color> disabled-bg: contrast ? WindowsContrast.button-face
+    out property <color> disabled-bg: windows-contrast ? WindowsContrast.button-face
         : dark ? #ffffff0b : #f9f9f94d;
-    out property <color> input-bg: contrast ? WindowsContrast.button-face
+    out property <color> input-bg: windows-contrast ? WindowsContrast.button-face
         : dark ? #ffffff0f : #ffffffb3;
-    out property <color> placeholder: contrast ? WindowsContrast.window-text
+    out property <color> placeholder: windows-contrast ? WindowsContrast.window-text
         : dark ? #cecece : #5f5f5f;
     // ControlStrokeColorDefault, and ControlFillColorDefault, Secondary and
     // Tertiary: a button at rest, under the pointer and pressed. WinUI's
     // faces are flat, so both ends of each are one color.
-    out property <color> control-edge: contrast ? WindowsContrast.button-text
+    out property <color> control-edge: windows-contrast ? WindowsContrast.button-text
         : dark ? #ffffff12 : #0000000f;
-    out property <color> control-face-top: contrast ? WindowsContrast.button-face
+    out property <color> control-face-top: windows-contrast ? WindowsContrast.button-face
         : dark ? #ffffff0f : #ffffffb3;
-    out property <color> control-face-bottom: contrast ? WindowsContrast.button-face
+    out property <color> control-face-bottom: windows-contrast ? WindowsContrast.button-face
         : dark ? #ffffff0f : #ffffffb3;
-    out property <color> control-hover-top: contrast ? WindowsContrast.button-face
+    out property <color> control-hover-top: windows-contrast ? WindowsContrast.button-face
         : dark ? #ffffff15 : #f9f9f980;
-    out property <color> control-hover-bottom: contrast ? WindowsContrast.button-face
+    out property <color> control-hover-bottom: windows-contrast ? WindowsContrast.button-face
         : dark ? #ffffff15 : #f9f9f980;
-    out property <color> control-on: contrast ? WindowsContrast.button-face
+    out property <color> control-on: windows-contrast ? WindowsContrast.button-face
         : dark ? #ffffff08 : #f9f9f94d;
     // WinUI's controls cast no shadow. The darker last line of their outline
     // is the look's own to draw.
     out property <color> control-shadow: transparent;
     out property <color> raised-shadow: transparent;
     // A flyout: its fill, the shadow under it and a row under the pointer.
-    out property <color> popover-bg: contrast ? WindowsContrast.window
+    out property <color> popover-bg: windows-contrast ? WindowsContrast.window
         : dark ? #2c2c2c : #f9f9f9;
-    out property <color> popover-shadow: contrast ? transparent
+    out property <color> popover-shadow: windows-contrast ? transparent
         : dark ? #00000066 : #00000024;
-    out property <color> popover-hover: contrast ? WindowsContrast.button-face
+    out property <color> popover-hover: windows-contrast ? WindowsContrast.button-face
         : dark ? #383838 : #f0f0f0;
     out property <color> primary-shadow: transparent;
     out property <color> destructive-shadow: transparent;
     // The focus rectangle (FocusStrokeColorOuter), one solid line.
-    out property <color> focus-ring: contrast ? WindowsContrast.window-text
+    out property <color> focus-ring: windows-contrast ? WindowsContrast.window-text
         : dark ? #ffffff : #1a1a1a;
     out property <color> focus-halo: root.focus-ring;
     // SystemFillColorCritical, as a fill and as text.
-    out property <color> destructive: contrast ? WindowsContrast.window-text
+    out property <color> destructive: windows-contrast ? WindowsContrast.window-text
         : dark ? #ff99a4 : #c42b1c;
-    out property <color> destructive-text: contrast ? WindowsContrast.window-text
+    out property <color> destructive-text: windows-contrast ? WindowsContrast.window-text
         : dark ? #ff99a4 : #c42b1c;
-    out property <color> destructive-hover: contrast ? WindowsContrast.window-text
+    out property <color> destructive-hover: windows-contrast ? WindowsContrast.window-text
         : dark ? #e98b95 : #ca4033;
-    out property <color> destructive-pressed: contrast ? WindowsContrast.window-text
+    out property <color> destructive-pressed: windows-contrast ? WindowsContrast.window-text
         : dark ? #d37e87 : #d05549;
     // What a dialog says stands on LayerFillColorAlt over the window's color:
     // 0.051 x 255 + 0.949 x 32 = 43.
-    out property <color> dialog-bg: contrast ? WindowsContrast.window
+    out property <color> dialog-bg: windows-contrast ? WindowsContrast.window
         : dark ? #2b2b2b : #ffffff;
     // ContentDialogSmokeFill, behind a dialog. A contrast theme's is the
     // window's color, and the window shows through it a little.
-    out property <color> scrim: contrast ? WindowsContrast.window.with-alpha(0.8) : #0000004d;
+    out property <color> scrim: windows-contrast ? WindowsContrast.window.with-alpha(0.8) : #0000004d;
 }
 
 // The sizes of WinUI's type ramp over the font size reported by the OS:
