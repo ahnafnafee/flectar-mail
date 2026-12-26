@@ -42,6 +42,13 @@ impl UiMessage {
         }
     }
 
+    /// [`detail`](Self::detail) for a failure, which the log tells as well.
+    pub(crate) fn failed(key: &'static str, error: impl ToString) -> Self {
+        let message = Self::detail(key, error);
+        log_failure(key, &message.argument);
+        message
+    }
+
     pub(crate) fn arguments(
         key: &'static str,
         argument: impl ToString,
@@ -84,6 +91,14 @@ impl UiMessage {
     }
 }
 
+/// Log what the window tells of a failure: `text` as it is in the source, so
+/// without what goes into it, and the kind of error. The log writes `text` as
+/// it is, so it is never anything but a text of the app's own.
+pub(crate) fn log_failure(text: &'static str, error: &str) {
+    let text = text.trim_end_matches(": {}").replace("{}", "...");
+    tracing::warn!(text = text.as_str(), error, "told in the window");
+}
+
 pub(crate) fn translated(app: &AppWindow, message: &UiMessage) -> SharedString {
     let message = message.as_slint();
     app.global::<I18n>().invoke_ui_message(
@@ -110,6 +125,11 @@ impl ComposerUi<'_> {
     pub(crate) fn set_notice(&self, message: UiMessage, error: bool) {
         self.set_message(message.as_slint());
         self.set_notice_is_error(error);
+    }
+
+    /// Whether `message` is what the message's notice says now.
+    pub(crate) fn notice_is(&self, message: &UiMessage) -> bool {
+        self.get_message() == message.as_slint()
     }
 }
 

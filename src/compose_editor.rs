@@ -10,16 +10,21 @@ use crate::rich_compose::{
     InlineImage, LayoutBlock, OBJECT_PLACEHOLDER, Rgb, RichComposeDocument, STRIKE, UNDERLINE,
 };
 use cosmic_text::{
-    Action, Attrs, Buffer, CacheKey, Color as CosmicColor, Cursor, Edit, Editor, Family,
-    FontSystem, Metrics, Motion, PhysicalGlyph, Renderer, Scroll, Selection, Style, SwashCache,
-    SwashContent, SwashImage, UnderlineStyle, Weight, Wrap, fontdb::Source,
+    Action, Affinity, Attrs, Buffer, BufferLine, CacheKey, Color as CosmicColor, Cursor, Edit,
+    Editor, Family, FontSystem, Metrics, Motion, PhysicalGlyph, Renderer, Scroll, Selection, Style,
+    SwashCache, SwashContent, SwashImage, UnderlineStyle, Weight, Wrap, fontdb::Source,
+};
+use i_slint_core::{
+    items::DrawnText,
+    lengths::{LogicalPoint, LogicalRect, LogicalSize},
 };
 use slint::{Color, Image, Rgba8Pixel, SharedPixelBuffer};
 use std::{
-    cell::OnceCell,
+    cell::{OnceCell, RefCell},
     collections::{BTreeMap, HashMap},
     hash::{DefaultHasher, Hash, Hasher},
     ops::{Deref, DerefMut, Range, RangeInclusive},
+    rc::{Rc, Weak},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -120,6 +125,10 @@ pub struct CosmicComposeEditor {
     pointer_down: bool,
     last_pointer_down: Option<(Instant, f32, f32)>,
     click_count: u8,
+    /// What the press selected at once, which a drag goes on from.
+    pressed: Option<PressedSelection>,
+    /// The selection as the last press or move left it.
+    pointer_selection: Option<ComposeSelection>,
     /// The images and layout blocks the layout shows, by the slot their space's metadata names.
     layout_objects: Vec<LaidOutObject>,
     /// Images decoded at the size they're shown, premultiplied RGBA, by image and size: only
@@ -148,6 +157,11 @@ impl LazyComposeEditor {
     pub fn release(&mut self) {
         self.0.take();
     }
+
+    /// Where `editor` shows its text, for the transparent TextInput over it.
+    pub fn drawn_text(editor: &Rc<RefCell<Self>>) -> Rc<dyn DrawnText> {
+        Rc::new(EditorText(Rc::downgrade(editor)))
+    }
 }
 
 impl Deref for LazyComposeEditor {
@@ -162,6 +176,23 @@ impl DerefMut for LazyComposeEditor {
     fn deref_mut(&mut self) -> &mut Self::Target {
         self.0.get_or_init(CosmicComposeEditor::default);
         self.0.get_mut().expect("compose editor was initialized")
+    }
+}
+
+/// The text of an editor, as long as there is one.
+struct EditorText(Weak<RefCell<LazyComposeEditor>>);
+
+impl DrawnText for EditorText {
+    fn cursor_and_anchor(&self) -> Option<(LogicalRect, LogicalRect)> {
+        let editor = self.0.upgrade()?;
+        let editor = editor.try_borrow().ok()?;
+        editor.0.get()?.cursor_and_anchor()
+    }
+
+    fn byte_offset_for_position(&self, position: LogicalPoint) -> Option<usize> {
+        let editor = self.0.upgrade()?;
+        let editor = editor.try_borrow().ok()?;
+        editor.0.get()?.offset_at(position)
     }
 }
 
@@ -221,6 +252,8 @@ impl CosmicComposeEditor {
             pointer_down: false,
             last_pointer_down: None,
             click_count: 0,
+            pressed: None,
+            pointer_selection: None,
             layout_objects: Vec::new(),
             image_pixels: HashMap::new(),
             layout_pictures: HashMap::new(),
@@ -241,6 +274,8 @@ impl CosmicComposeEditor {
         self.pointer_down = false;
         self.last_pointer_down = None;
         self.click_count = 0;
+        self.pressed = None;
+        self.pointer_selection = None;
         // Layout blocks' pictures are as large as the window is wide.
         self.layout_objects.clear();
         self.layout_pictures.clear();
@@ -478,6 +513,7 @@ impl CosmicComposeEditor {
         rendered
     }
 
+    /// Follows a press at `x`, `y`, by a finger when `touch`, and returns what it selects.
     #[allow(clippy::too_many_arguments)]
     pub fn handle_pointer(
         &mut self,
@@ -491,6 +527,7 @@ impl CosmicComposeEditor {
         y: f32,
         kind: &str,
         shift: bool,
+        touch: bool,
     ) -> Option<ComposeSelection> {
         let scale_factor = scale_factor.max(1.0);
         self.ensure_layout(
@@ -506,54 +543,61 @@ impl CosmicComposeEditor {
 
         let x_physical = (x.max(0.0) * scale_factor).round() as i32;
         let y_physical = (y.max(0.0) * scale_factor).round() as i32;
+        let drag = Action::Drag {
+            x: x_physical,
+            y: y_physical,
+        };
         match kind {
             "down" => {
                 self.pointer_down = true;
                 self.click_count = self.next_click_count(x, y);
-                let action = if shift {
-                    Action::Drag {
-                        x: x_physical,
-                        y: y_physical,
-                    }
-                } else if self.click_count >= 3 {
-                    Action::TripleClick {
-                        x: x_physical,
-                        y: y_physical,
-                    }
-                } else if self.click_count == 2 {
-                    Action::DoubleClick {
-                        x: x_physical,
-                        y: y_physical,
-                    }
+                self.pressed = None;
+                let press = if shift {
+                    drag
                 } else {
                     Action::Click {
                         x: x_physical,
                         y: y_physical,
                     }
                 };
-                // A click on an image selects it, as other editors select pictures.
-                if let (false, 1, Some((line, image))) = (
-                    shift,
-                    self.click_count,
-                    self.image_at(x_physical as f32, y_physical as f32),
-                ) {
-                    self.editor
-                        .set_selection(Selection::Normal(Cursor::new(line, image.start)));
-                    self.editor.set_cursor(Cursor::new(line, image.end));
-                    return Some(self.selection_from_editor());
-                }
                 self.paragraphs
-                    .pointer(&mut self.editor, &mut self.font_system, action);
+                    .pointer(&mut self.editor, &mut self.font_system, press);
+                if !shift {
+                    // A click on an image selects it, as other editors select pictures.
+                    let image = self.image_at(x_physical as f32, y_physical as f32);
+                    self.pressed = match (self.click_count, image) {
+                        (1 | 2, Some((line, image))) => {
+                            Some(PressedSelection::of(SelectBy::Characters, line, image))
+                        }
+                        (1, None) => None,
+                        (2, None) => Some(self.span_at_cursor(SelectBy::Words, touch)),
+                        _ => Some(self.span_at_cursor(SelectBy::Paragraphs, touch)),
+                    };
+                    if let Some(pressed) = self.pressed {
+                        self.select(pressed.start, pressed.end);
+                    }
+                }
             }
             "move" if self.pointer_down => {
-                self.paragraphs.pointer(
-                    &mut self.editor,
-                    &mut self.font_system,
-                    Action::Drag {
-                        x: x_physical,
-                        y: y_physical,
-                    },
-                );
+                // Android selects the word under a finger that holds still, and the finger goes
+                // on from it by words.
+                let left_a_cursor = self
+                    .pointer_selection
+                    .is_some_and(|left| left.start == left.end);
+                if left_a_cursor && selection.start != selection.end {
+                    self.pressed = Some(PressedSelection::new(
+                        SelectBy::Words,
+                        self.paragraphs.cursor(selection.start.min(selection.end)),
+                        self.paragraphs.cursor(selection.start.max(selection.end)),
+                    ));
+                }
+                self.paragraphs
+                    .pointer(&mut self.editor, &mut self.font_system, drag);
+                if let Some(pressed) = self.pressed {
+                    let (anchor, cursor) =
+                        pressed.dragged_to(self.span_at_cursor(pressed.by, touch));
+                    self.select(anchor, cursor);
+                }
             }
             "up" | "cancel" => {
                 self.pointer_down = false;
@@ -562,7 +606,8 @@ impl CosmicComposeEditor {
             _ => return None,
         }
 
-        Some(self.selection_from_editor())
+        self.pointer_selection = Some(self.selection_from_editor());
+        self.pointer_selection
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -808,6 +853,31 @@ impl CosmicComposeEditor {
         }
     }
 
+    /// What a double click takes at the cursor, or its paragraph, or only the cursor by characters.
+    fn span_at_cursor(&self, by: SelectBy, touch: bool) -> PressedSelection {
+        let cursor = self.editor.cursor();
+        let range = self.editor.with_buffer(|buffer| {
+            let paragraph = buffer.lines.get(cursor.line).map_or("", BufferLine::text);
+            match by {
+                SelectBy::Characters => cursor.index..cursor.index,
+                SelectBy::Words => word_at(paragraph, cursor.index, cursor.affinity, touch),
+                SelectBy::Paragraphs => 0..paragraph.len(),
+            }
+        });
+        PressedSelection::of(by, cursor.line, range)
+    }
+
+    /// Selects from `anchor` to `cursor`, either way round.
+    fn select(&mut self, anchor: Cursor, cursor: Cursor) {
+        self.editor.set_cursor(cursor);
+        let selection = if place(anchor) == place(cursor) {
+            Selection::None
+        } else {
+            Selection::Normal(anchor)
+        };
+        self.editor.set_selection(selection);
+    }
+
     fn caret_geometry(&self, scale_factor: f32) -> (f32, f32, f32) {
         let cursor = self.editor.cursor();
         self.editor.with_buffer(|buffer| {
@@ -816,6 +886,49 @@ impl CosmicComposeEditor {
                     (x / scale_factor, y / scale_factor, height / scale_factor)
                 })
         })
+    }
+
+    /// The cursor and the anchor of the selection as they show, relative to the caret.
+    fn cursor_and_anchor(&self) -> Option<(LogicalRect, LogicalRect)> {
+        let scale_factor = f32::from_bits(self.layout_key?.scale_bits);
+        let (caret_x, caret_y, _) = self.caret_geometry(scale_factor);
+        let shown = |cursor| {
+            let (x, y, height) = self
+                .editor
+                .with_buffer(|buffer| paragraphs::caret(buffer, cursor))?;
+            Some(LogicalRect::new(
+                LogicalPoint::new(x / scale_factor - caret_x, y / scale_factor - caret_y),
+                LogicalSize::new(0.0, height / scale_factor),
+            ))
+        };
+        let cursor = self.editor.cursor();
+        let anchor = match self.editor.selection() {
+            Selection::Normal(anchor) if place(anchor) != place(cursor) => anchor,
+            _ => {
+                let cursor = shown(cursor)?;
+                return Some((cursor, cursor));
+            }
+        };
+        // Each end shows beside the letter that is selected there. Where a line wraps, a
+        // selection starts on the next line.
+        let forward = place(anchor) < place(cursor);
+        let end = |cursor, starts| Cursor {
+            affinity: Affinity::from_after(starts),
+            ..cursor
+        };
+        Some((shown(end(cursor, !forward))?, shown(end(anchor, forward))?))
+    }
+
+    /// The offset in the document of the place in the text that is closest to `position`,
+    /// which is relative to the caret.
+    fn offset_at(&self, position: LogicalPoint) -> Option<usize> {
+        let scale_factor = f32::from_bits(self.layout_key?.scale_bits);
+        let (caret_x, caret_y, _) = self.caret_geometry(scale_factor);
+        let x = ((caret_x + position.x) * scale_factor).max(0.0);
+        let y = ((caret_y + position.y) * scale_factor).max(0.0);
+        let cursor = self.editor.with_buffer(|buffer| buffer.hit(x, y))?;
+        let cursor = self.paragraphs.snap(cursor);
+        usize::try_from(self.paragraphs.document_offset(cursor)).ok()
     }
 
     #[cfg(test)]
@@ -1440,6 +1553,97 @@ fn navigation_motion(key: &str, control: bool, alt: bool, meta: bool) -> Option<
     }
 }
 
+/// How far a press selects at once, and a drag after it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum SelectBy {
+    Characters,
+    Words,
+    Paragraphs,
+}
+
+/// What a press selected at once, such as the word of a double click.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PressedSelection {
+    by: SelectBy,
+    start: Cursor,
+    end: Cursor,
+}
+
+impl PressedSelection {
+    /// From `start` to `end`, which both show beside the letter that is selected there.
+    fn new(by: SelectBy, start: Cursor, end: Cursor) -> Self {
+        Self {
+            by,
+            start: Cursor {
+                affinity: Affinity::After,
+                ..start
+            },
+            end: Cursor {
+                affinity: Affinity::Before,
+                ..end
+            },
+        }
+    }
+
+    /// `range` of the paragraph `line`.
+    fn of(by: SelectBy, line: usize, range: Range<usize>) -> Self {
+        Self::new(
+            by,
+            Cursor::new(line, range.start),
+            Cursor::new(line, range.end),
+        )
+    }
+
+    /// The anchor and the cursor of a drag that has come to `span`. Whichever way it goes, what
+    /// was pressed stays selected, as in the system's own text fields.
+    fn dragged_to(self, span: Self) -> (Cursor, Cursor) {
+        if place(span.start) < place(self.start) {
+            (self.end, span.start)
+        } else if place(span.end) > place(self.end) {
+            (self.start, span.end)
+        } else {
+            (self.start, self.end)
+        }
+    }
+}
+
+/// Where a cursor is in the text, on whichever side of a border it shows.
+fn place(cursor: Cursor) -> (usize, usize) {
+    (cursor.line, cursor.index)
+}
+
+/// What a double click takes at `offset`: the word, the spaces or the mark that was pressed, by the
+/// word boundaries of Unicode (UAX #29). Where two of them meet, `affinity` tells which one it was.
+/// A finger isn't as exact as a mouse, so with `touch` a word that `offset` is at an end of comes
+/// before the spaces or the mark beside it.
+fn word_at(paragraph: &str, offset: usize, affinity: Affinity, touch: bool) -> Range<usize> {
+    let mut segments = paragraph
+        .split_word_bound_indices()
+        .map(|(start, segment)| start..start + segment.len())
+        .filter(|segment| (segment.start..=segment.end).contains(&offset));
+    let (pressed, beside) = match (segments.next(), segments.next()) {
+        (Some(before), Some(after)) if affinity.after() => (after, Some(before)),
+        (Some(pressed), beside) => (pressed, beside),
+        (None, _) => return offset..offset,
+    };
+    let is_word =
+        |segment: &Range<usize>| paragraph[segment.clone()].contains(char::is_alphanumeric);
+    // A narrow no-break space can be part of a word, as in "10 000".
+    if is_word(&pressed) {
+        return pressed;
+    }
+    if touch && let Some(word) = beside.filter(is_word) {
+        return word;
+    }
+    if !paragraph[pressed.clone()].contains(char::is_whitespace) {
+        return pressed;
+    }
+    // Unicode parts a tab or a no-break space from the spaces beside it.
+    let start = paragraph[..pressed.start].trim_end().len();
+    let end = paragraph.len() - paragraph[pressed.end..].trim_start().len();
+    start..end
+}
+
 fn cosmic_color(color: Color) -> CosmicColor {
     CosmicColor::rgba(color.red(), color.green(), color.blue(), color.alpha())
 }
@@ -1979,6 +2183,7 @@ mod tests {
                 y,
                 "down",
                 false,
+                false,
             )
             .unwrap();
         let next = document.text().find("next").unwrap() as i32;
@@ -1989,6 +2194,362 @@ mod tests {
                 end: next
             }
         );
+    }
+
+    /// A message shown in the editor, to press and drag in.
+    struct PressedText {
+        editor: CosmicComposeEditor,
+        document: RichComposeDocument,
+        /// A finger presses it, not a mouse.
+        touch: bool,
+    }
+
+    impl PressedText {
+        fn new(document: RichComposeDocument) -> Self {
+            let mut editor = CosmicComposeEditor::default();
+            painted(&mut editor, &document, 320.0, 1.0, spelling_style());
+            Self {
+                editor,
+                document,
+                touch: false,
+            }
+        }
+
+        fn with(text: &str) -> Self {
+            let mut document = RichComposeDocument::default();
+            document.load(text, 0, 0);
+            Self::new(document)
+        }
+
+        /// Sends `kind` at `along` of the width of the letter at `offset`. Returns the anchor and
+        /// the cursor of the selection it makes.
+        fn point(&mut self, kind: &str, offset: usize, along: f32) -> (i32, i32) {
+            let place = self.editor.paragraphs.cursor(offset as i32);
+            let (x, y) = self.editor.editor.with_buffer(|buffer| {
+                buffer
+                    .layout_runs()
+                    .filter(|run| run.line_i == place.line)
+                    .find_map(|run| {
+                        let glyph = run.glyphs.iter().find(|glyph| glyph.start == place.index)?;
+                        let y = run.line_top + run.line_height / 2.0;
+                        Some((glyph.x + glyph.w * along, y))
+                    })
+                    .expect("the letter in the layout")
+            });
+            // The clicks follow each other at once, however busy the machine is.
+            if let Some((last, ..)) = &mut self.editor.last_pointer_down {
+                *last = Instant::now();
+            }
+            let selection = self
+                .editor
+                .handle_pointer(
+                    &self.document,
+                    self.document.selection(),
+                    320.0,
+                    1.0,
+                    spelling_style(),
+                    "",
+                    x,
+                    y,
+                    kind,
+                    false,
+                    self.touch,
+                )
+                .unwrap();
+            self.document
+                .update_selection(selection.start, selection.end);
+            painted(
+                &mut self.editor,
+                &self.document,
+                320.0,
+                1.0,
+                spelling_style(),
+            );
+            (selection.start, selection.end)
+        }
+    }
+
+    #[test]
+    fn a_double_click_takes_the_word_it_lands_on() {
+        // A click left of a letter's middle puts the cursor before it, and right of it behind it.
+        // At the first and at the last letter that is an end of the word.
+        for (offset, along) in [(4, 0.2), (7, 0.5), (10, 0.8)] {
+            let mut text = PressedText::with("Ask Roadmap today");
+            text.point("down", offset, along);
+            assert_eq!(text.point("down", offset, along), (4, 11), "{offset}");
+        }
+        // From right to left, the cursor goes before a letter that is clicked right of its middle.
+        for (offset, along) in [(7, 0.8), (9, 0.5), (11, 0.2)] {
+            let mut text = PressedText::with("שאל מפה היום");
+            text.point("down", offset, along);
+            assert_eq!(text.point("down", offset, along), (7, 13), "{offset}");
+        }
+        // Chinese has no spaces between them.
+        for along in [0.2, 0.8] {
+            let mut text = PressedText::with("世界地图");
+            text.point("down", 3, along);
+            assert_eq!(text.point("down", 3, along), (3, 6), "{along}");
+        }
+    }
+
+    /// Double-clicking takes the word, the spaces or the mark the pointer is on, at either half
+    /// of a letter, and never the word beside it (#1523).
+    #[test]
+    fn a_double_click_selects_only_what_is_under_the_pointer() {
+        for (content, offset, along, expected) in [
+            ("alpha beta", 0, 0.25, "alpha"),
+            ("alpha beta", 2, 0.75, "alpha"),
+            ("alpha beta", 4, 0.75, "alpha"),
+            ("alpha beta", 5, 0.25, " "),
+            ("alpha beta", 5, 0.75, " "),
+            ("alpha beta", 6, 0.25, "beta"),
+            ("alpha beta", 9, 0.75, "beta"),
+            ("alpha, beta", 5, 0.25, ","),
+            ("alpha, beta", 5, 0.75, ","),
+            ("alpha  beta", 5, 0.25, "  "),
+            ("alpha  beta", 6, 0.75, "  "),
+            // From right to left, the left half of a letter is its end.
+            ("שאל מפה", 4, 0.25, "שאל"),
+            ("שאל מפה", 6, 0.25, " "),
+            ("שאל מפה", 6, 0.75, " "),
+            ("שאל מפה", 7, 0.75, "מפה"),
+        ] {
+            let mut text = PressedText::with(content);
+            text.point("down", offset, along);
+            let (start, end) = text.point("down", offset, along);
+            let taken = &content[start as usize..end as usize];
+            assert_eq!(taken, expected, "{along} of byte {offset} of {content:?}");
+        }
+    }
+
+    /// A finger covers more than a letter, so a word that it touches comes before a space.
+    #[test]
+    fn a_double_tap_beside_a_word_takes_the_word() {
+        for (content, offset, along, expected) in [
+            ("alpha beta", 5, 0.25, (0, 5)),
+            ("alpha beta", 5, 0.75, (6, 10)),
+            ("alpha, beta", 5, 0.25, (0, 5)),
+            ("alpha, beta", 5, 0.75, (5, 6)),
+            ("alpha   beta", 6, 0.25, (5, 8)),
+        ] {
+            let mut text = PressedText::with(content);
+            text.touch = true;
+            text.point("down", offset, along);
+            let taken = text.point("down", offset, along);
+            assert_eq!(taken, expected, "{along} of byte {offset} of {content:?}");
+        }
+    }
+
+    #[test]
+    fn a_drag_after_a_double_click_goes_by_words() {
+        let mut text = PressedText::with("Ask Roadmap today");
+        text.point("down", 7, 0.5);
+        text.point("down", 7, 0.5);
+        // A hand is never quite still, and the word stays whole.
+        assert_eq!(text.point("move", 7, 0.7), (4, 11));
+        assert_eq!(text.point("move", 13, 0.5), (4, 17));
+        assert_eq!(text.point("move", 1, 0.5), (11, 0));
+        assert_eq!(text.point("move", 6, 0.5), (4, 11));
+        // A space is a step of its own, and a pressed one stays too.
+        assert_eq!(text.point("move", 11, 0.5), (4, 12));
+        let mut text = PressedText::with("alpha beta");
+        text.point("down", 5, 0.25);
+        assert_eq!(text.point("down", 5, 0.25), (5, 6));
+        assert_eq!(text.point("move", 5, 0.75), (5, 6));
+        assert_eq!(text.point("move", 7, 0.5), (5, 10));
+        assert_eq!(text.point("move", 2, 0.5), (6, 0));
+    }
+
+    #[test]
+    fn a_drag_after_androids_long_press_goes_by_words() {
+        let mut text = PressedText::with("Ask Roadmap today");
+        text.touch = true;
+        assert_eq!(text.point("down", 7, 0.2), (7, 7));
+        // The backend selects the word at the cursor while the finger rests.
+        text.document.update_selection(4, 11);
+        assert_eq!(text.point("move", 7, 0.7), (4, 11));
+        assert_eq!(text.point("move", 13, 0.5), (4, 17));
+        assert_eq!(text.point("move", 1, 0.5), (11, 0));
+    }
+
+    #[test]
+    fn a_drag_after_a_click_goes_by_letters() {
+        let mut text = PressedText::with("Ask Roadmap today");
+        assert_eq!(text.point("down", 4, 0.2), (4, 4));
+        assert_eq!(text.point("move", 4, 0.3), (4, 4));
+        assert_eq!(text.point("move", 6, 0.8), (4, 7));
+        assert_eq!(text.point("move", 13, 0.2), (4, 13));
+        assert_eq!(text.point("move", 1, 0.2), (4, 1));
+    }
+
+    #[test]
+    fn a_drag_after_a_triple_click_goes_by_paragraphs() {
+        let mut text = PressedText::with("one two\nthree four\nnext");
+        for _ in 0..2 {
+            text.point("down", 14, 0.5);
+        }
+        assert_eq!(text.point("down", 14, 0.5), (8, 18));
+        assert_eq!(text.point("move", 9, 0.5), (8, 18));
+        assert_eq!(text.point("move", 20, 0.5), (8, 23));
+        assert_eq!(text.point("move", 5, 0.5), (18, 0));
+    }
+
+    /// They wrap between words, and where no space parts the lines.
+    const LINK: &str =
+        "The dog jumps over https://example.org/a/link/without/any/space.\n\nThe end";
+    const HEBREW: &str = "שלום אבגדהוזחטיכלמנסעפצקרשתאבגדהוזחטיכלמנסעפצקרשת\n\nסוף";
+    /// Most scales put every other line between two pixels.
+    const SHOWN: [(&str, f32); 4] = [(LINK, 1.0), (LINK, 1.25), (LINK, 2.625), (HEBREW, 2.625)];
+
+    /// A letter as it shows, in logical pixels.
+    #[derive(Clone, Copy, Debug)]
+    struct Letter {
+        start: i32,
+        end: i32,
+        place: LogicalRect,
+        rtl: bool,
+    }
+
+    impl Letter {
+        /// So much of its width from the edge that it is read from.
+        fn along(&self, part: f32) -> f32 {
+            let part = if self.rtl { 1.0 - part } else { part };
+            self.place.min_x() + self.place.width() * part
+        }
+    }
+
+    fn letters(editor: &CosmicComposeEditor, scale: f32) -> Vec<Letter> {
+        editor.editor.with_buffer(|buffer| {
+            let mut letters = Vec::new();
+            for run in buffer.layout_runs() {
+                for glyph in run.glyphs {
+                    let place = LogicalRect::new(
+                        LogicalPoint::new(glyph.x, run.line_top),
+                        LogicalSize::new(glyph.w, run.line_height),
+                    );
+                    let offset = |index| {
+                        let cursor = Cursor::new(run.line_i, index);
+                        editor.paragraphs.document_offset(cursor)
+                    };
+                    letters.push(Letter {
+                        start: offset(glyph.start),
+                        end: offset(glyph.end),
+                        place: place / scale,
+                        rtl: run.rtl,
+                    });
+                }
+            }
+            letters.sort_by_key(|letter| letter.start);
+            letters
+        })
+    }
+
+    #[test]
+    fn a_letter_is_found_by_its_place_from_the_caret() {
+        for (text, scale) in SHOWN {
+            let mut document = RichComposeDocument::default();
+            document.load(text, 0, 0);
+            let mut editor = CosmicComposeEditor::default();
+            for caret in (0..=text.len() as i32).step_by(12) {
+                document.update_selection(caret, caret);
+                painted(&mut editor, &document, 160.0, scale, spelling_style());
+                let (x, y, _) = editor.caret_geometry(scale);
+                for letter in letters(&editor, scale) {
+                    let place = LogicalPoint::new(letter.along(0.1), letter.place.center().y);
+                    let found = editor.offset_at(LogicalPoint::new(place.x - x, place.y - y));
+                    let about = format!("{letter:?} from {caret} at {scale}");
+                    assert_eq!(found, Some(letter.start as usize), "{about}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_selection_starts_on_the_line_with_its_first_letter() {
+        for (text, scale) in SHOWN {
+            let mut document = RichComposeDocument::default();
+            document.load(text, 0, 0);
+            let mut editor = CosmicComposeEditor::default();
+            painted(&mut editor, &document, 160.0, scale, spelling_style());
+            let letters = letters(&editor, scale);
+            let mut lines = 0;
+            for (at, first) in letters.iter().enumerate() {
+                let line = first.place.min_y();
+                if at > 0 && letters[at - 1].place.min_y() == line {
+                    continue;
+                }
+                lines += 1;
+                let last = letters[at + 1];
+                for (anchor, cursor) in [(first.start, last.end), (last.end, first.start)] {
+                    document.update_selection(anchor, cursor);
+                    painted(&mut editor, &document, 160.0, scale, spelling_style());
+                    let (x, y, _) = editor.caret_geometry(scale);
+                    let (cursor_rect, anchor_rect) = editor.cursor_and_anchor().unwrap();
+                    let (starts, ends) = if anchor < cursor {
+                        (anchor_rect, cursor_rect)
+                    } else {
+                        (cursor_rect, anchor_rect)
+                    };
+                    for (shown, edge) in [(starts, first.along(0.0)), (ends, last.along(1.0))] {
+                        let about = format!("{shown:?} from {anchor} to {cursor} at {scale}");
+                        assert!((shown.min_x() + x - edge).abs() < 0.1, "{about}");
+                        assert!((shown.min_y() + y - line).abs() < 0.1, "{about}");
+                        assert_eq!(shown.height(), first.place.height(), "{about}");
+                    }
+                }
+            }
+            assert!(lines > 3, "{text} wraps");
+        }
+    }
+
+    #[test]
+    fn a_pressed_image_stays_selected_as_the_pointer_moves() {
+        let mut document = RichComposeDocument::default();
+        document.load("ab", 1, 1);
+        document.insert_image(InlineImage::from_file_bytes(red_png(40, 30), "").unwrap());
+        let mut text = PressedText::new(document);
+        assert_eq!(text.point("down", 1, 0.2), (1, 4));
+        assert_eq!(text.point("move", 1, 0.3), (1, 4));
+        assert_eq!(text.point("move", 4, 0.8), (1, 5));
+        assert_eq!(text.point("move", 0, 0.2), (4, 0));
+    }
+
+    #[test]
+    fn a_double_click_goes_by_the_word_boundaries_of_unicode() {
+        // What it takes before and after the place with the bar.
+        for (text, before, after) in [
+            ("fo|o bar", "foo", "foo"),
+            ("foo| bar", "foo", " "),
+            ("foo |bar", " ", "bar"),
+            ("foo | bar", "  ", "  "),
+            ("foo \u{a0}|\t bar", " \u{a0}\t ", " \u{a0}\t "),
+            ("foo |", " ", " "),
+            ("| foo", " ", " "),
+            ("|", "", ""),
+            (".|..", ".", "."),
+            ("don|'t", "don't", "don't"),
+            ("1,|234.5 kg", "1,234.5", "1,234.5"),
+            ("a mo|t\u{202f}! b", "mot\u{202f}", "mot\u{202f}"),
+            ("a 10\u{202f}|000 b", "10\u{202f}000", "10\u{202f}000"),
+            ("ana|@example.org", "ana", "@"),
+            ("ana@exam|ple.org", "example.org", "example.org"),
+            ("well|-known", "well", "-"),
+            // A family, a skin tone and a flag, each of several characters.
+            ("a 👨\u{200d}👩\u{200d}👧| b", "👨\u{200d}👩\u{200d}👧", " "),
+            ("👍🏽|👍", "👍🏽", "👍"),
+            ("🇧🇪|🇳🇱", "🇧🇪", "🇳🇱"),
+            // Each ideograph is a word. Thai words need a dictionary, which these rules don't
+            // have, so a letter goes with its marks.
+            ("世|界", "世", "界"),
+            ("ที่|นี่", "ที่", "นี่"),
+        ] {
+            let offset = text.find('|').unwrap();
+            let text = text.replace('|', "");
+            for (affinity, expected) in [(Affinity::Before, before), (Affinity::After, after)] {
+                let found = &text[word_at(&text, offset, affinity, false)];
+                assert_eq!(found, expected, "{text:?} at {offset}, {affinity:?}");
+            }
+        }
     }
 
     #[test]
@@ -2009,6 +2570,33 @@ mod tests {
         assert_eq!(document.text(), "draft");
         editor.reset();
         assert!(editor.0.get().is_some());
+    }
+
+    #[test]
+    fn the_field_over_a_text_asks_only_an_editor_that_is_there() {
+        let editor = Rc::new(RefCell::new(LazyComposeEditor::default()));
+        let drawn = LazyComposeEditor::drawn_text(&editor);
+        let place = LogicalPoint::default();
+        let answers = || {
+            let ends = drawn.cursor_and_anchor().is_some();
+            assert_eq!(drawn.byte_offset_for_position(place).is_some(), ends);
+            ends
+        };
+        assert!(!answers());
+        assert!(editor.borrow().0.get().is_none(), "no fonts for that");
+
+        let mut document = RichComposeDocument::default();
+        document.load("draft", 0, 5);
+        let style = spelling_style();
+        painted(&mut editor.borrow_mut(), &document, 320.0, 1.0, style);
+        assert!(answers());
+        let busy = editor.borrow_mut();
+        assert!(!answers());
+        drop(busy);
+        editor.borrow_mut().release();
+        assert!(!answers());
+        drop(editor);
+        assert!(!answers());
     }
 
     #[test]
@@ -3684,6 +4272,7 @@ mod tests {
                 (left / 2.0) + 10.0,
                 10.0,
                 "down",
+                false,
                 false,
             )
             .unwrap();

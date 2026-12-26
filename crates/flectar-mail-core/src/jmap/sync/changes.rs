@@ -95,8 +95,8 @@ fn keyword_of(action: &PendingAction) -> Option<(&str, bool)> {
         "mark_unread" => ("$seen", false),
         "star" => ("$flagged", true),
         "unstar" => ("$flagged", false),
-        "add_label" => (action.payload["keyword"].as_str()?, true),
-        "remove_label" => (action.payload["keyword"].as_str()?, false),
+        "add_label" | "set_keyword" => (action.payload["keyword"].as_str()?, true),
+        "remove_label" | "clear_keyword" => (action.payload["keyword"].as_str()?, false),
         _ => return None,
     })
 }
@@ -248,8 +248,21 @@ impl Outcome {
         })
         .await?;
         refile(ctx, account_id, self.there).await?;
-        let gone = self.gone.iter().filter_map(|action| action.message_id);
-        crate::sync::finish_permanent_deletes(ctx, gone.collect()).await?;
+        let (deleted, gone): (Vec<_>, Vec<_>) = self
+            .gone
+            .iter()
+            .partition(|action| action.kind == "delete_permanently");
+        let mail = |actions: Vec<&PendingAction>| {
+            let mail = actions.into_iter().filter_map(|action| action.message_id);
+            mail.collect::<Vec<_>>()
+        };
+        crate::sync::finish_permanent_deletes(ctx, mail(deleted)).await?;
+        // Another device deleted these, or replaced a draft that says
+        // something else here by now (#1639).
+        crate::sync::remove_but(ctx, mail(gone), |tx, id| {
+            Ok(repo::actions::has_pending_remote_creation(tx, id)? || kept_as_draft(tx, id)?)
+        })
+        .await?;
         let mut outcome = Ok(());
         for (error, actions) in self.failed.into_values() {
             outcome = outcome.and(failed(ctx, account_id, c, &actions, error).await);

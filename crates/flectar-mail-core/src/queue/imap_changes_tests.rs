@@ -1220,6 +1220,50 @@ async fn undo_of_a_mark_reaches_the_server_after_a_lost_answer() {
     assert_eq!(world.server.mailbox("INBOX"), plain);
 }
 
+/// `$muted` goes to the folders that keep it. Elsewhere the choice stays this
+/// device's, whether the UIDs are known or not.
+#[tokio::test]
+async fn mute_goes_where_the_folder_keeps_it() {
+    for (permanent, kept) in [
+        (Some("\\Seen \\*"), true),
+        (Some("\\Seen $Muted"), true),
+        (Some("\\Seen"), false),
+        (None, false),
+    ] {
+        for uid_validity in [7, 8] {
+            let ways = Ways {
+                permanent,
+                uid_validity,
+                ..Default::default()
+            };
+            let mut world = World::new(1..=1, ways).await;
+            let threads = world.core.db.read(|conn| {
+                let mut threads = conn.prepare("SELECT id FROM threads WHERE id = 1")?;
+                let threads = threads.query_map([], |row| row.get(0))?;
+                Ok(threads.collect::<rusqlite::Result<Vec<i64>>>()?)
+            });
+            let threads = threads.await.unwrap();
+            let done = world.core.ignore_threads(threads).await.unwrap();
+            world.run().await;
+            let flags = |world: &World| world.server.mailbox("INBOX")[0].flags.clone();
+            let case = format!("{permanent:?} {uid_validity}");
+            let there: &[&str] = if kept { &["$muted"] } else { &[] };
+            assert_eq!(flags(&world), there, "{case}");
+            world.core.undo_ignore(done).await.unwrap();
+            world.run().await;
+            assert!(flags(&world).is_empty(), "{case}");
+            let outcomes = world.outcomes().await;
+            assert!(
+                outcomes.iter().all(|(_, state, _)| state == "done"),
+                "{case} {outcomes:?}"
+            );
+            let commands = world.server.commands();
+            let stored = commands.iter().any(|command| command.contains("STORE"));
+            assert_eq!(stored, kept, "{case} {commands:?}");
+        }
+    }
+}
+
 /// Undo of labels changes just what they changed: mail that had one keeps
 /// it, and so does mail that got another one since. One that was deleted
 /// since stays off, and the rest comes back.
