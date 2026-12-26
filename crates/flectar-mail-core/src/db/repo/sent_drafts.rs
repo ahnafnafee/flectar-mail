@@ -163,6 +163,8 @@ pub struct Arrived {
     /// The Exchange server's own copy of the draft. One that is linked to
     /// the copy that came during the send has that one's id now.
     pub server_draft: Option<String>,
+    /// Its version there, when it was last read here.
+    pub draft_version: Option<String>,
     /// The copy in Sent is a message of its own, besides the draft.
     pub filed: bool,
 }
@@ -184,7 +186,7 @@ pub fn arrived(conn: &Connection, account_id: i64) -> Result<Vec<Arrived>> {
                 CASE WHEN json_extract(pa.payload, '$.sent.arrived') IS 1
                      THEN NULLIF(json_extract(pa.payload, '$.sent.serverDraft'), m.ews_id)
                      ELSE m.ews_id END, {},
-                json_extract(pa.payload, '$.sent.draft')
+                json_extract(pa.payload, '$.sent.draft'), m.graph_draft_key
          FROM pending_actions pa JOIN messages m ON m.id = pa.message_id
          WHERE pa.account_id = ?1 AND {} AND m.is_draft = 1 AND NOT {}
            AND (json_extract(pa.payload, '$.sent.arrived') IS 1 OR {})
@@ -207,6 +209,7 @@ pub fn arrived(conn: &Connection, account_id: i64) -> Result<Vec<Arrived>> {
                     draft_id: row.get(1)?,
                     ended_at: row.get(2)?,
                     server_draft: row.get(3)?,
+                    draft_version: row.get(6)?,
                     filed: row.get(4)?,
                 },
                 row.get::<_, Option<String>>(5)?,

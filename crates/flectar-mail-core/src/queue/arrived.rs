@@ -121,7 +121,11 @@ fn replace_draft(
             "delete_permanently",
             None,
             None,
-            &serde_json::json!({ "ewsId": server_draft }),
+            &serde_json::json!({
+                "ewsId": server_draft,
+                "version": send.draft_version,
+                "size": draft.size,
+            }),
             None,
         )?;
     }
