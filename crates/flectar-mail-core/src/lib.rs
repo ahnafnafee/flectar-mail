@@ -1473,10 +1473,32 @@ pub struct MessagePageRequest {
     pub order: ListOrder,
 }
 
+type EmbeddedConsentBrowser = dyn Fn(String) -> std::result::Result<(), String> + Send + Sync;
+
 #[derive(Clone)]
 struct PendingOutlookGraphOob {
     pending: oauth::flow::PendingOobAuth,
     reauth_account_id: Option<i64>,
+    connect_links: bool,
+}
+
+#[derive(Default)]
+struct EmbeddedAttachReport {
+    warnings: Vec<(&'static str, CoreError)>,
+}
+
+impl EmbeddedAttachReport {
+    fn record<T>(&mut self, feature: &'static str, result: Result<T>) {
+        if let Err(error) = result {
+            self.warnings.push((feature, error));
+        }
+    }
+
+    fn log(self, account_id: i64) {
+        for (feature, error) in self.warnings {
+            tracing::warn!(account_id, feature, %error, "could not attach feature after embedded sign-in");
+        }
+    }
 }
 
 /// Outcome of an Outlook Graph out-of-band sign-in attempt that first tries
@@ -1564,6 +1586,7 @@ pub struct Core {
     pending_oob: Arc<std::sync::Mutex<Option<PendingOutlookGraphOob>>>,
     /// Active embedded-WebView (Gmail loopback / Microsoft OOB) sign-in.
     pending_embedded: Arc<std::sync::Mutex<Option<oauth::embedded::PendingEmbeddedAuth>>>,
+    embedded_consent_browser: Option<Arc<EmbeddedConsentBrowser>>,
     /// Fired by `notify_ui_ready` once the Slint UI has finished its startup
     /// show (the first-run intro). Account actors wait for this before
     /// touching OAuth tokens, so the OS keyring prompt never lands on top of
@@ -1775,6 +1798,7 @@ impl Core {
             oauth_cancel: Arc::new(tokio::sync::Notify::new()),
             pending_oob: Arc::new(std::sync::Mutex::new(None)),
             pending_embedded: Arc::new(std::sync::Mutex::new(None)),
+            embedded_consent_browser: None,
             ui_ready: Arc::new(tokio::sync::Notify::new()),
             ai_router_lock: Arc::new(tokio::sync::Mutex::new(())),
             worker_swap_lock: Arc::new(tokio::sync::Mutex::new(())),
@@ -4200,6 +4224,16 @@ impl Core {
         account_id: Option<i64>,
         open_url: impl FnOnce(String) -> std::result::Result<(), String> + Send,
     ) -> Result<oauth::flow::PendingOobAuth> {
+        self.prepare_outlook_graph_oob(account_id, open_url, false)
+            .await
+    }
+
+    async fn prepare_outlook_graph_oob(
+        &self,
+        account_id: Option<i64>,
+        open_url: impl FnOnce(String) -> std::result::Result<(), String> + Send,
+        connect_links: bool,
+    ) -> Result<oauth::flow::PendingOobAuth> {
         credentials::check_available_async(self.credentials.clone()).await?;
         self.recover_incomplete_account_credentials().await?;
 
@@ -4243,6 +4277,7 @@ impl Core {
         *guard = Some(PendingOutlookGraphOob {
             pending: pending.clone(),
             reauth_account_id: account_id,
+            connect_links: connect_links && account_id.is_none(),
         });
         Ok(pending)
     }
@@ -4287,7 +4322,9 @@ impl Core {
         F: FnOnce(String) -> FFut + Send,
         FFut: Future<Output = Result<Account>> + Send,
     {
-        let pending = self.start_outlook_graph_oob(account_id, |_| Ok(())).await?;
+        let pending = self
+            .prepare_outlook_graph_oob(account_id, |_| Ok(()), cfg!(target_os = "android"))
+            .await?;
         match capture_embedded(pending.clone()).await {
             oauth::oob_capture::OobCaptureResult::Captured(code) => {
                 let account = finish_code(code).await?;
@@ -4325,6 +4362,17 @@ impl Core {
     /// authorization code, persisting the refresh token and client ID into the
     /// account's OAuth credential bundle.
     pub async fn finish_outlook_graph_oob(&self, code: &str) -> Result<Account> {
+        self.finish_outlook_graph_oob_with_exchange(|pending| oauth::flow::finish_oob_code(pending, code))
+            .await
+    }
+
+    async fn finish_outlook_graph_oob_with_exchange<Fut>(
+        &self,
+        exchange: impl FnOnce(oauth::flow::PendingOobAuth) -> Fut + Send,
+    ) -> Result<Account>
+    where
+        Fut: Future<Output = Result<oauth::flow::OAuthOutcome>> + Send,
+    {
         let entry = {
             let guard = self
                 .pending_oob
@@ -4334,7 +4382,7 @@ impl Core {
         }
         .ok_or_else(|| CoreError::Auth("no Outlook Graph sign-in is in progress".into()))?;
 
-        let outcome = oauth::flow::finish_oob_code(entry.pending, code).await?;
+        let outcome = exchange(entry.pending).await?;
 
         {
             let mut guard = self
@@ -4344,8 +4392,30 @@ impl Core {
             *guard = None;
         }
 
-        self.complete_outlook_graph_sign_in(entry.reauth_account_id, outcome)
+        let added = self
+            .complete_outlook_graph_sign_in(entry.reauth_account_id, outcome)
+            .await?;
+        if entry.connect_links && entry.reauth_account_id.is_none() && !added.already_added {
+            self.attach_embedded_extras(&added.account, |url| {
+                let open_url = self.embedded_consent_browser.as_ref().ok_or_else(|| {
+                    "no browser opener is configured for embedded feature consent".to_owned()
+                })?;
+                open_url(url)
+            })
             .await
+            .log(added.account.id);
+        }
+        Ok(added.account)
+    }
+
+    /// Supply the host browser for interactive Graph feature consent after an
+    /// embedded sign-in. The initial OOB paste fallback has its own callback.
+    pub fn with_embedded_consent_browser(
+        mut self,
+        open_url: impl Fn(String) -> std::result::Result<(), String> + Send + Sync + 'static,
+    ) -> Self {
+        self.embedded_consent_browser = Some(Arc::new(open_url));
+        self
     }
 
     /// Start a Gmail embedded-WebView (loopback) sign-in, trying embedded
@@ -4373,6 +4443,7 @@ impl Core {
             client_secret.as_deref(),
             oauth::providers::GOOGLE.scopes,
             None,
+            cfg!(target_os = "android"),
             |_| Ok(()),
         )
         .await?;
@@ -4388,10 +4459,12 @@ impl Core {
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .take()
                     .ok_or_else(|| CoreError::Auth("no Gmail embedded sign-in is in progress".into()))?;
+                let connect_links = pending.connect_links;
                 let outcome = oauth::embedded::finish_embedded_code(pending, &code).await?;
-                Ok(GmailEmbeddedOutcome::Connected(
-                    self.complete_oauth_outcome(Provider::Gmail, outcome).await?,
-                ))
+                let added = self
+                    .complete_gmail_embedded_sign_in(outcome, connect_links)
+                    .await?;
+                Ok(GmailEmbeddedOutcome::Connected(added))
             }
             oauth::oob_capture::OobCaptureResult::Unavailable(reason) => {
                 let _ = open_browser(pending.auth_url.clone());
@@ -4428,6 +4501,7 @@ impl Core {
             guard.clone()
         }
         .ok_or_else(|| CoreError::Auth("no Gmail embedded sign-in is in progress".into()))?;
+        let connect_links = pending.connect_links;
         let outcome = oauth::embedded::finish_embedded_code(pending, code).await?;
         {
             let mut guard = self
@@ -4436,21 +4510,65 @@ impl Core {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             *guard = None;
         }
-        self.complete_oauth_outcome(Provider::Gmail, outcome).await
+        self.complete_gmail_embedded_sign_in(outcome, connect_links)
+            .await
+    }
+
+    async fn complete_gmail_embedded_sign_in(
+        &self,
+        outcome: oauth::flow::OAuthOutcome,
+        connect_links: bool,
+    ) -> Result<OAuthAccountAdded> {
+        let added = self.complete_oauth_outcome(Provider::Gmail, outcome).await?;
+        if connect_links && !added.already_added {
+            self.attach_embedded_extras(&added.account, |_| Ok(()))
+                .await
+                .log(added.account.id);
+        }
+        Ok(added)
+    }
+
+    async fn attach_embedded_extras(
+        &self,
+        account: &Account,
+        mut open_url: impl FnMut(String) -> std::result::Result<(), String> + Send,
+    ) -> EmbeddedAttachReport {
+        let mut report = EmbeddedAttachReport::default();
+        match account.provider {
+            Provider::Gmail => {
+                report.record("calendar", self.attach_google_calendar(account.id).await);
+                report.record("contacts", self.attach_google_contacts(account.id).await);
+            }
+            Provider::Microsoft => {
+                report.record(
+                    "calendar",
+                    self.connect_microsoft_calendar(account.id, &mut open_url).await,
+                );
+                report.record(
+                    "contacts",
+                    self.connect_outlook_contacts(account.id, open_url).await,
+                );
+            }
+            Provider::Generic => {}
+        }
+        report
     }
 
     async fn complete_outlook_graph_sign_in(
         &self,
         reauth_account_id: Option<i64>,
         outcome: oauth::flow::OAuthOutcome,
-    ) -> Result<Account> {
+    ) -> Result<OAuthAccountAdded> {
         if let Some(account_id) = reauth_account_id {
             let account = self
                 .db
                 .read(move |conn| repo::accounts::get(conn, account_id))
                 .await?
                 .ok_or_else(|| CoreError::NotFound("account".into()))?;
-            return self.reconnect(account, outcome).await;
+            return Ok(OAuthAccountAdded {
+                account: self.reconnect(account, outcome).await?,
+                already_added: true,
+            });
         }
 
         let email = outcome.email.clone();
@@ -4471,7 +4589,10 @@ impl Core {
                     existing.provider.as_str()
                 )));
             }
-            return self.reconnect(existing, outcome).await;
+            return Ok(OAuthAccountAdded {
+                account: self.reconnect(existing, outcome).await?,
+                already_added: true,
+            });
         }
 
         let servers = &accounts::providers::MICROSOFT_GRAPH;
@@ -4536,10 +4657,15 @@ impl Core {
             .ok_or_else(|| CoreError::NotFound("account".into()))?;
         self.spawn_actor(cfg).await;
 
-        self.db
+        let account = self
+            .db
             .read(move |conn| repo::accounts::get(conn, id))
             .await?
-            .ok_or_else(|| CoreError::NotFound("account".into()))
+            .ok_or_else(|| CoreError::NotFound("account".into()))?;
+        Ok(OAuthAccountAdded {
+            account,
+            already_added: false,
+        })
     }
 
     /// Re-run the OAuth consent for an existing account whose refresh token was

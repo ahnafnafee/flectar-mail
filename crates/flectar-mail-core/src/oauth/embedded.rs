@@ -37,6 +37,7 @@ pub struct PendingEmbeddedAuth {
     pub scopes: Vec<String>,
     pub client_id: String,
     pub client_secret: Option<String>,
+    pub connect_links: bool,
 }
 
 /// Pick a free loopback port and format the Desktop-client redirect. The
@@ -55,6 +56,7 @@ pub async fn authorize_embedded(
     client_secret: Option<&str>,
     scopes: &[&str],
     login_hint: Option<&str>,
+    connect_links: bool,
     open_url: impl FnOnce(String) -> std::result::Result<(), String> + Send,
 ) -> Result<PendingEmbeddedAuth> {
     let cfg = providers::for_provider(provider)
@@ -81,6 +83,17 @@ pub async fn authorize_embedded(
         .encode(sha2::Sha256::digest(verifier.as_bytes()));
     let state = random_string(32);
     let nonce = random_string(32);
+    let mut scopes = scopes.to_vec();
+    if provider == Provider::Gmail && connect_links {
+        for scope in [
+            providers::GOOGLE_CALENDAR_SCOPE,
+            providers::GOOGLE_CONTACTS_SCOPE,
+        ] {
+            if !scopes.contains(&scope) {
+                scopes.push(scope);
+            }
+        }
+    }
     let scope_param = scopes.join(" ");
 
     let mut auth_url = format!(
@@ -121,9 +134,10 @@ pub async fn authorize_embedded(
         code_verifier: verifier,
         nonce,
         state,
-        scopes: scopes.iter().map(|s| (*s).to_owned()).collect(),
+        scopes: scopes.into_iter().map(str::to_owned).collect(),
         client_id: client_id.to_owned(),
         client_secret,
+        connect_links,
     })
 }
 
@@ -224,6 +238,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Core, EmbeddedAttachReport};
 
     fn pending_loopback() -> PendingEmbeddedAuth {
         PendingEmbeddedAuth {
@@ -237,6 +252,7 @@ mod tests {
             scopes: Vec::new(),
             client_id: "test-client".into(),
             client_secret: None,
+            connect_links: false,
         }
     }
 
@@ -335,6 +351,7 @@ mod tests {
             Some(providers::GMAIL_THUNDERBIRD_DESKTOP_CLIENT_SECRET),
             providers::GOOGLE.scopes,
             None,
+            false,
             |url| {
                 opened = Some(url);
                 Ok(())
@@ -353,6 +370,112 @@ mod tests {
         assert!(q["scope"].contains("https://mail.google.com/"));
     }
 
+    #[tokio::test]
+    async fn gmail_embedded_url_requests_links_only_when_enabled() {
+        for connect_links in [false, true] {
+            let pending = authorize_embedded(
+                Provider::Gmail,
+                "test-client",
+                None,
+                providers::GOOGLE.scopes,
+                None,
+                connect_links,
+                |_| Ok(()),
+            )
+            .await
+            .unwrap();
+            let url = url::Url::parse(&pending.auth_url).unwrap();
+            let (_, scope) = url.query_pairs().find(|(key, _)| key == "scope").unwrap();
+            let scopes: Vec<_> = scope.split_whitespace().collect();
+            assert_eq!(pending.connect_links, connect_links);
+            assert_eq!(pending.scopes, scopes);
+            assert!(
+                providers::GOOGLE.scopes.iter().all(|scope| scopes.contains(scope))
+            );
+            assert_eq!(
+                scopes.contains(&providers::GOOGLE_CALENDAR_SCOPE),
+                connect_links
+            );
+            assert_eq!(
+                scopes.contains(&providers::GOOGLE_CONTACTS_SCOPE),
+                connect_links
+            );
+        }
+    }
+
+    #[test]
+    fn embedded_attach_report_collects_each_failure() {
+        let mut report = EmbeddedAttachReport::default();
+        report.record(
+            "calendar",
+            Err::<(), _>(CoreError::CalDav("unavailable".into())),
+        );
+        report.record("contacts", Err::<(), _>(CoreError::NeedsReauth));
+        report.record("mail", Ok(()));
+        assert!(matches!(
+            report.warnings.as_slice(),
+            [("calendar", CoreError::CalDav(_)), ("contacts", CoreError::NeedsReauth)]
+        ));
+    }
+
+    #[tokio::test]
+    async fn outlook_mail_connects_when_calendar_attach_fails() {
+        use crate::accounts::credentials::DevelopmentFileCredentialStore;
+        use crate::config::Paths;
+        use crate::graph::test_server::{MockGraph, Response, grant};
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let credentials = Arc::new(DevelopmentFileCredentialStore::new(
+            dir.path().join("credentials.json"),
+        ));
+        let core = Core::start_mail_ui_with_credentials(Paths::for_tests(dir.path()), credentials)
+            .await
+            .unwrap()
+            .with_embedded_consent_browser(|_| panic!("scoped refresh succeeded"));
+        core.prepare_outlook_graph_oob(None, |_| Ok(()), true)
+            .await
+            .unwrap();
+        // An empty calendar list makes discovery fail after the mail account
+        // has been saved.
+        let mut graph = MockGraph::start(vec![Response::json(serde_json::json!({"value": []}))]).await;
+        let refresh = format!("embedded-test-{}", graph.token);
+        grant(&refresh, providers::MS_CALENDARS_SCOPE, Some(&graph.token));
+
+        let account = core
+            .finish_outlook_graph_oob_with_exchange(|pending| async move {
+                Ok(crate::oauth::flow::OAuthOutcome {
+                    email: "embedded@example.test".into(),
+                    display_name: None,
+                    avatar_url: None,
+                    microsoft_tenant: None,
+                    access_token: "test-mail-token".into(),
+                    expires_in: Some(3600),
+                    refresh_token: Some(refresh),
+                    client_id: pending.client_id,
+                    client_secret: pending.client_secret,
+                })
+            })
+            .await
+            .unwrap();
+
+        let account_id = account.id;
+        let stored = core
+            .db
+            .read(move |conn| crate::repo::accounts::get(conn, account_id))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.email, "embedded@example.test");
+        assert_eq!(
+            stored.mail_protocol,
+            crate::models::MailProtocol::OutlookGraph
+        );
+        assert!(core.list_calendars(Some(account_id)).await.unwrap().is_empty());
+        let requests = graph.finish().await;
+        assert!(requests[0].path.starts_with("/v1.0/me/calendars?"));
+    }
+
     #[test]
     fn microsoft_embedded_url_is_oob_select_account() {
         let mut opened = None;
@@ -364,6 +487,7 @@ mod tests {
                 None,
                 providers::MICROSOFT.scopes,
                 None,
+                false,
                 |url| {
                     opened = Some(url);
                     Ok(())

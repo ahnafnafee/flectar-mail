@@ -598,6 +598,14 @@ pub struct AccountSnapshot {
     pub configs: Vec<AccountConfig>,
 }
 
+/// What an embedded sign-in could not connect besides mail. Mail is connected
+/// even when these are set.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct EmbeddedLinkWarnings {
+    pub calendar: Option<String>,
+    pub contacts: Option<String>,
+}
+
 impl CoreMailSource {
     pub fn account_revision(&self) -> u64 {
         self.account_revision
@@ -4240,12 +4248,42 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    /// Reports the calendar and contacts that a newly added account lacks,
+    /// when its sign-in was meant to connect them.
+    // shortcut: core picks whether to connect them by platform and only logs
+    // why it failed; pass `connect_links` on and use its report once public.
+    async fn embedded_link_warnings(
+        &self,
+        account_id: i64,
+        connect_links: bool,
+    ) -> EmbeddedLinkWarnings {
+        if !connect_links {
+            return EmbeddedLinkWarnings::default();
+        }
+        let (calendars, contacts) = tokio::join!(
+            self.load_calendar_connections(),
+            self.load_carddav_connections()
+        );
+        EmbeddedLinkWarnings {
+            calendar: calendars
+                .is_ok_and(|all| all.iter().all(|one| one.account_id != account_id))
+                .then(|| "Mail is connected, but the calendar could not be connected.".into()),
+            contacts: contacts
+                .is_ok_and(|all| all.iter().all(|one| one.account_id != account_id))
+                .then(|| "Mail is connected, but contacts could not be connected.".into()),
+        }
+    }
+
     pub async fn start_outlook_graph_oob_with_capture<C, CFut, O>(
         &self,
         account_id: Option<i64>,
+        connect_links: bool,
         capture_embedded: C,
         open_browser: O,
-    ) -> Result<flectar_mail_core::OutlookGraphOobConnectOutcome, String>
+    ) -> (
+        Result<flectar_mail_core::OutlookGraphOobConnectOutcome, String>,
+        EmbeddedLinkWarnings,
+    )
     where
         C: FnOnce(flectar_mail_core::oauth::flow::PendingOobAuth) -> CFut + Send + 'static,
         CFut: std::future::Future<Output = flectar_mail_core::oauth::oob_capture::OobCaptureResult>
@@ -4253,24 +4291,50 @@ impl CoreMailSource {
             + 'static,
         O: FnOnce(String) -> Result<(), String> + Send + 'static,
     {
-        self.core
+        let existing = self.load_accounts().await.unwrap_or_default();
+        let result = self
+            .core
             .start_outlook_graph_oob_with_capture(account_id, capture_embedded, open_browser)
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string());
+        let warnings = match &result {
+            Ok(flectar_mail_core::OutlookGraphOobConnectOutcome::Connected(account)) => {
+                let added = existing.iter().all(|one| one.id != account.id);
+                self.embedded_link_warnings(account.id, connect_links && added)
+                    .await
+            }
+            _ => EmbeddedLinkWarnings::default(),
+        };
+        (result, warnings)
     }
 
-    pub async fn finish_outlook_graph_oob(&self, code: &str) -> Result<Account, String> {
-        self.core
+    pub async fn finish_outlook_graph_oob(
+        &self,
+        code: &str,
+        connect_links: bool,
+    ) -> Result<(Account, EmbeddedLinkWarnings), String> {
+        let existing = self.load_accounts().await.unwrap_or_default();
+        let account = self
+            .core
             .finish_outlook_graph_oob(code)
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        let added = existing.iter().all(|one| one.id != account.id);
+        let warnings = self
+            .embedded_link_warnings(account.id, connect_links && added)
+            .await;
+        Ok((account, warnings))
     }
 
     pub async fn start_gmail_embedded_with_capture<C, CFut, O>(
         &self,
+        connect_links: bool,
         capture_embedded: C,
         open_browser: O,
-    ) -> Result<flectar_mail_core::GmailEmbeddedOutcome, String>
+    ) -> (
+        Result<flectar_mail_core::GmailEmbeddedOutcome, String>,
+        EmbeddedLinkWarnings,
+    )
     where
         C: FnOnce(flectar_mail_core::oauth::embedded::PendingEmbeddedAuth) -> CFut + Send + 'static,
         CFut: std::future::Future<Output = flectar_mail_core::oauth::oob_capture::OobCaptureResult>
@@ -4278,17 +4342,38 @@ impl CoreMailSource {
             + 'static,
         O: FnOnce(String) -> Result<(), String> + Send + 'static,
     {
-        self.core
+        let result = self
+            .core
             .start_gmail_embedded_with_capture(capture_embedded, open_browser)
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string());
+        let warnings = match &result {
+            Ok(flectar_mail_core::GmailEmbeddedOutcome::Connected(added)) => {
+                self.embedded_link_warnings(
+                    added.account.id,
+                    connect_links && !added.already_added,
+                )
+                .await
+            }
+            _ => EmbeddedLinkWarnings::default(),
+        };
+        (result, warnings)
     }
 
-    pub async fn finish_gmail_embedded(&self, code: &str) -> Result<flectar_mail_core::OAuthAccountAdded, String> {
-        self.core
+    pub async fn finish_gmail_embedded(
+        &self,
+        code: &str,
+        connect_links: bool,
+    ) -> Result<(flectar_mail_core::OAuthAccountAdded, EmbeddedLinkWarnings), String> {
+        let added = self
+            .core
             .finish_gmail_embedded(code)
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        let warnings = self
+            .embedded_link_warnings(added.account.id, connect_links && !added.already_added)
+            .await;
+        Ok((added, warnings))
     }
 
     pub async fn save_draft(&self, args: SaveDraftArgs) -> Result<i64, String> {
@@ -7599,6 +7684,27 @@ mod account_removal_snapshot_tests {
         let replacement = source.load_account_snapshot().await.unwrap();
         assert_eq!(replacement.accounts.len(), 1);
         assert_eq!(replacement.revision, source.account_revision());
+    }
+    #[tokio::test]
+    async fn embedded_sign_in_warns_about_missing_links_only_when_requested() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = CoreMailSource::start(
+            Paths::for_tests(dir.path()),
+            Arc::new(DevelopmentFileCredentialStore::new(
+                dir.path().join("credentials.json"),
+            )),
+            Arc::new(flectar_mail_core::oauth::redirect::LoopbackRedirectBroker::default()),
+        )
+        .await
+        .unwrap();
+        seed(&source).await;
+        assert_eq!(
+            source.embedded_link_warnings(1, false).await,
+            EmbeddedLinkWarnings::default()
+        );
+        let warnings = source.embedded_link_warnings(1, true).await;
+        assert!(warnings.calendar.is_some());
+        assert!(warnings.contacts.is_some());
     }
     #[tokio::test]
     async fn account_removal_late_failure_reflects_deleted_account() {

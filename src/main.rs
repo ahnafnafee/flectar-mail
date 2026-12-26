@@ -681,6 +681,26 @@ struct UiTaskUpdate {
     finishes_oauth: bool,
 }
 
+/// Whether an embedded sign-in also connects the account's calendar and
+/// contacts.
+fn embedded_sign_in_connects_links(app: &AppWindow, gmail: bool) -> bool {
+    cfg!(target_os = "android") && (!gmail || app.get_connect_calendar_on_add())
+}
+
+/// Shows why contacts were not connected under the account's Contacts row.
+fn show_contacts_link_warning(
+    app: &slint::Weak<AppWindow>,
+    account_id: i64,
+    warning: Option<String>,
+) {
+    if let (Some(warning), Ok(account_id)) = (warning, i32::try_from(account_id)) {
+        let _ = app.upgrade_in_event_loop(move |app| {
+            app.set_contacts_connect_error_account(account_id);
+            app.set_contacts_connect_error(warning.into());
+        });
+    }
+}
+
 #[derive(Clone, Default, PartialEq, Eq)]
 struct AccountPresentationSettings {
     profiles: Vec<MailProfile>,
@@ -8457,12 +8477,14 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             let browser_app = app.as_weak();
             let opener = opener_for_oauth.clone();
             let host_handle = embedded_host_for_oauth.clone();
+            let connect_links = embedded_sign_in_connects_links(&app, false);
             runtime_for_oauth.spawn(async move {
                 let ui_app_capture = browser_app.clone();
                 let ui_app_result = browser_app.clone();
-                let result = core
+                let (result, warnings) = core
                     .start_outlook_graph_oob_with_capture(
                         None,
+                        connect_links,
                         move |pending| async move {
                             let url_for_ui = pending.auth_url.clone();
                             let _ = ui_app_capture.upgrade_in_event_loop(move |app| {
@@ -8496,6 +8518,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     .await;
                 match result {
                     Ok(flectar_mail_core::OutlookGraphOobConnectOutcome::Connected(account)) => {
+                        show_contacts_link_warning(
+                            &ui_app_result,
+                            account.id,
+                            warnings.contacts,
+                        );
                         let accounts = core.load_account_snapshot().await.ok();
                         let _ = updates
                             .send(UiTaskUpdate {
@@ -8506,7 +8533,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                                 accounts,
                                 calendar_connections: core.load_calendar_connections().await.ok(),
                                 carddav_connections: core.load_carddav_connections().await.ok(),
-                                calendar_error: None,
+                                calendar_error: warnings
+                                    .calendar
+                                    .map(|error| (account.id, Some(error))),
                                 account_removal: None,
                                 clear_account_form: false,
                                 finishes_account_setup: false,
@@ -8599,11 +8628,13 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             let browser_app = app.as_weak();
             let opener = opener_for_oauth.clone();
             let host_handle = embedded_host_for_oauth.clone();
+            let connect_links = embedded_sign_in_connects_links(&app, true);
             runtime_for_oauth.spawn(async move {
                 let ui_app_capture = browser_app.clone();
                 let ui_app_result = browser_app.clone();
-                let result = core
+                let (result, warnings) = core
                     .start_gmail_embedded_with_capture(
+                        connect_links,
                         move |pending| async move {
                             let url_for_ui = pending.auth_url.clone();
                             let _ = ui_app_capture.upgrade_in_event_loop(move |app| {
@@ -8638,6 +8669,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     .await;
                 match result {
                     Ok(flectar_mail_core::GmailEmbeddedOutcome::Connected(added)) => {
+                        show_contacts_link_warning(
+                            &ui_app_result,
+                            added.account.id,
+                            warnings.contacts,
+                        );
                         let accounts = core.load_account_snapshot().await.ok();
                         let _ = updates
                             .send(UiTaskUpdate {
@@ -8648,7 +8684,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                                 accounts,
                                 calendar_connections: core.load_calendar_connections().await.ok(),
                                 carddav_connections: core.load_carddav_connections().await.ok(),
-                                calendar_error: None,
+                                calendar_error: warnings
+                                    .calendar
+                                    .map(|error| (added.account.id, Some(error))),
                                 account_removal: None,
                                 clear_account_form: false,
                                 finishes_account_setup: false,
@@ -8879,9 +8917,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 });
                 let ui_app_capture = browser_app.clone();
                 let ui_app_result = browser_app.clone();
-                let result = core
+                let (result, _) = core
                     .start_outlook_graph_oob_with_capture(
                         Some(id),
+                        false,
                         move |pending| async move {
                             let url_for_ui = pending.auth_url.clone();
                             let _ = ui_app_capture.upgrade_in_event_loop(move |app| {
@@ -9056,21 +9095,25 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let updates = ui_task_tx_for_oob_finish.clone();
         let ui_app = app.as_weak();
         let is_gmail = app.get_oauth_oob_provider() == "gmail";
+        let connect_links = embedded_sign_in_connects_links(&app, is_gmail);
         runtime_for_oob_finish.spawn(async move {
-            let result: Result<String, String> = if is_gmail {
-                core.finish_gmail_embedded(&code).await.map(|added| added.account.email).map_err(|e| e.to_string())
+            let result = if is_gmail {
+                core.finish_gmail_embedded(&code, connect_links)
+                    .await
+                    .map(|(added, warnings)| (added.account, warnings))
             } else {
-                core.finish_outlook_graph_oob(&code).await.map(|account| account.email).map_err(|e| e.to_string())
+                core.finish_outlook_graph_oob(&code, connect_links).await
             };
             match result {
-                Ok(email) => {
+                Ok((account, warnings)) => {
+                    show_contacts_link_warning(&ui_app, account.id, warnings.contacts);
                     let accounts = core.load_account_snapshot().await.ok();
                     let _ = updates.send(UiTaskUpdate {
-                        message: UiMessage::detail("Connected {}. Initial sync is running in the background.", email),
+                        message: UiMessage::detail("Connected {}. Initial sync is running in the background.", account.email),
                         accounts,
                         calendar_connections: core.load_calendar_connections().await.ok(),
                         carddav_connections: core.load_carddav_connections().await.ok(),
-                        calendar_error: None,
+                        calendar_error: warnings.calendar.map(|error| (account.id, Some(error))),
                         account_removal: None,
                         clear_account_form: false,
                         finishes_account_setup: false,
