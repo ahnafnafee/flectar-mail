@@ -204,7 +204,8 @@ where
         form.push(("scope".to_string(), pending.scopes.join(" ")));
     }
     let body = exchange(cfg.token_url, form).await?;
-    let tok = parse_exchange_response(&body)?;
+    let mut tok = parse_exchange_response(pending.provider, &body)?;
+    let granted = tok.take_mail_grant(pending.provider)?;
     crate::oauth::tokens::validate_token_fields(
         &tok.access_token,
         tok.expires_in,
@@ -229,11 +230,9 @@ where
         refresh_token: tok.refresh_token,
         client_id: pending.client_id,
         client_secret: pending.client_secret,
+        granted,
     })
 }
-
-// ExchangeResponse fields are private to flow.rs; re-export a local alias
-// via the parse helper is enough because finish reads through it.
 
 #[cfg(test)]
 mod tests {
@@ -452,6 +451,7 @@ mod tests {
                     access_token: "test-mail-token".into(),
                     expires_in: Some(3600),
                     refresh_token: Some(refresh),
+                    granted: None,
                     client_id: pending.client_id,
                     client_secret: pending.client_secret,
                 })

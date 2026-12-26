@@ -12,6 +12,7 @@
 //! selection.
 
 use super::*;
+use flectar_mail_core::models::ArchiveFrom;
 use move_picker::{MoveTarget, PickerMode};
 
 /// The rows one page of a read takes: the most the core lists at once.
@@ -26,6 +27,11 @@ struct ListedRow {
     unread: bool,
     starred: bool,
     labels: Box<[i64]>,
+    rights: RowRights,
+    in_trash: InTrash,
+    archives: Option<ArchiveFrom>,
+    deletes_for_good: bool,
+    account_uses_labels: bool,
 }
 
 impl ListedRow {
@@ -38,16 +44,33 @@ impl ListedRow {
             unread: row.unread,
             starred: row.starred,
             labels: row.labels.clone().into_boxed_slice(),
+            rights: row.rights,
+            in_trash: row.in_trash,
+            archives: row.archives(),
+            deletes_for_good: row.deletes_for_good(),
+            account_uses_labels: row.account_uses_labels,
         })
+    }
+
+    /// What a label's key goes by.
+    fn labeled(&self) -> label_keys::Labeled<'_> {
+        label_keys::Labeled {
+            account_id: self.account_id,
+            rights: self.rights,
+            labels: &self.labels,
+        }
     }
 
     /// The row as the list has it, with only what a move reads: `folder` is
     /// what the list calls its mailbox, and `account` names the account.
     fn message(&self, folder: &str, account: &str) -> MailMessage {
         let (thread_id, message_id) = match self.target {
-            MailTarget::Thread(thread_id) => (thread_id, None),
+            MailTarget::Thread(thread_id) | MailTarget::Drafts(thread_id) => (thread_id, None),
             MailTarget::Message { id, thread_id } => (thread_id, Some(id)),
         };
+        let of_drafts = matches!(self.target, MailTarget::Drafts(_))
+            || message_id.is_some() && self.rights.unsent;
+        let label = if of_drafts { "DRAFT" } else { "" };
         MailMessage {
             id: self.id,
             thread_id: Some(thread_id),
@@ -55,9 +78,13 @@ impl ListedRow {
             account_id: self.account_id,
             account: account.to_owned(),
             folder: folder.to_owned(),
+            label: label.to_owned(),
             unread: self.unread,
             starred: self.starred,
             labels: self.labels.to_vec(),
+            rights: self.rights,
+            in_trash: self.in_trash,
+            account_uses_labels: self.account_uses_labels,
             ..MailMessage::default()
         }
     }
@@ -199,6 +226,51 @@ impl WholeList {
         listed.rows.len() - unchecked.count() + self.more(checked).count()
     }
 
+    /// What the selected mail allows, as any of it does, with `checked` the
+    /// rows checked among the loaded ones, `messages`. Until the list is
+    /// read, that is everything.
+    fn rights(&self, messages: &[MailMessage], checked: &HashSet<i32>) -> RowRights {
+        if self.list.is_some() && self.listed.is_none() {
+            return RowRights::ALL;
+        }
+        let loaded = messages
+            .iter()
+            .filter(|message| checked.contains(&message.id))
+            .map(|message| message.rights);
+        mail_limits::any_of(loaded.chain(self.rows().map(|row| row.rights)))
+    }
+
+    /// Whether Archive has something to do with any of the selected mail, and
+    /// whether the folders of some of that let it go.
+    fn archives(&self, messages: &[MailMessage], checked: &HashSet<i32>) -> (bool, bool) {
+        if self.list.is_some() && self.listed.is_none() {
+            return (true, true);
+        }
+        let loaded = messages
+            .iter()
+            .filter(|message| checked.contains(&message.id))
+            .map(|message| (message.archives(), message.rights));
+        let mut archives = loaded
+            .chain(self.rows().map(|row| (row.archives, row.rights)))
+            .filter_map(|(archives, rights)| archives.map(|_| rights.archive))
+            .peekable();
+        (archives.peek().is_some(), archives.any(|goes| goes))
+    }
+
+    /// Whether Delete is for good for all the selected mail, as nothing of it
+    /// is left to move to Trash. Until the list is read, the loaded rows
+    /// decide.
+    fn deletes_for_good(&self, messages: &[MailMessage], checked: &HashSet<i32>) -> bool {
+        let loaded = messages
+            .iter()
+            .filter(|message| checked.contains(&message.id))
+            .map(MailMessage::deletes_for_good);
+        let mut rows = loaded
+            .chain(self.rows().map(|row| row.deletes_for_good))
+            .peekable();
+        rows.peek().is_some() && rows.all(|deletes| deletes)
+    }
+
     /// The rows `ids` left the list, so they're no longer selected.
     pub(super) fn left(&mut self, ids: &[i32]) {
         if let Some(listed) = &mut self.listed
@@ -231,6 +303,27 @@ impl InboxState {
     /// and, with all of the list selected, its rows.
     pub(super) fn checked_rows(&self, visible: &HashSet<i32>) -> HashSet<i32> {
         self.whole_list.checked_rows(&self.checked_ids, visible)
+    }
+
+    /// What the selected mail allows, as any of it does, past the loaded
+    /// rows too.
+    pub(super) fn selected_rights(&self) -> RowRights {
+        self.whole_list.rights(&self.messages, &self.checked_ids)
+    }
+
+    /// What the windows leave out for the selected mail, and what Delete does
+    /// to it.
+    pub(super) fn selected_limits(&self) -> MailLimits {
+        let (archives, goes) = self.whole_list.archives(&self.messages, &self.checked_ids);
+        let chosen = self.whole_list.count(&self.checked_ids) > 0;
+        MailLimits {
+            no_archive: chosen && !goes,
+            archives_nothing: chosen && !archives,
+            deletes_for_good: self
+                .whole_list
+                .deletes_for_good(&self.messages, &self.checked_ids),
+            ..mail_limits::limits(self.selected_rights())
+        }
     }
 
     pub(super) fn check(&mut self, id: i32) {
@@ -343,6 +436,7 @@ pub(super) fn show(app: &AppWindow, state: &Rc<RefCell<InboxState>>, loaded: usi
     let ui = app.global::<WholeListUi>();
     ui.set_all(loaded > 0 && state.checked_ids.len() == loaded && all);
     ui.set_past_loaded(state.selects_past_loaded());
+    mail_limits::show_checked(app, &state);
 }
 
 fn start_read(
@@ -476,6 +570,22 @@ pub(super) fn accounts(state: &InboxState) -> Vec<i64> {
     whole.rows().map(|row| row.account_id).chain(more).collect()
 }
 
+/// The mail of the selection, each with the folder of its account that the
+/// list shows.
+pub(super) fn filed_mail(state: &InboxState) -> Vec<(MailTarget, Option<i64>)> {
+    let whole = &state.whole_list;
+    let more = whole
+        .more(&state.checked_ids)
+        .filter_map(|id| state.messages.iter().find(|message| message.id == id))
+        .filter_map(|message| Some((MailTarget::of(message)?, message.account_id)));
+    whole
+        .rows()
+        .map(|row| (row.target, row.account_id))
+        .chain(more)
+        .map(|(target, account_id)| (target, listed_folder(state, account_id, state.scope)))
+        .collect()
+}
+
 /// What an action does to the selection.
 #[derive(Clone)]
 pub(super) enum Intent {
@@ -496,6 +606,8 @@ pub(super) enum Intent {
         folder_id: i64,
         name: String,
     },
+    /// The key of a label, or 0 for the one that takes all labels off.
+    Label(i32),
     /// A drop on a mailbox of the sidebar.
     Drop {
         scope: Scope,
@@ -508,10 +620,22 @@ pub(super) enum Intent {
 #[derive(Debug, PartialEq)]
 struct Question {
     /// "archive", "trash", "spam", "delete_permanently", "mark_read",
-    /// "mark_unread", "star", "unstar", "move", "copy" or "label".
+    /// "mark_unread", "star", "unstar", "move", "copy", "label", "labels",
+    /// "unlabel", "unlabels" or "unlabel_all".
     action: &'static str,
-    /// The folder or label a move, a copy or a label takes the mail to.
+    /// The folder a move or a copy takes the mail to, or the labels it gets
+    /// or loses.
     destination: String,
+}
+
+/// What an action would do to the selection.
+struct Planned {
+    question: Question,
+    /// The mail it goes to.
+    operations: Vec<(i32, MailTarget, mail_work::Operation)>,
+    /// How much of that its folders let it change. The core leaves the rest
+    /// as it is.
+    allowed: usize,
 }
 
 /// Asks before `intent` acts on the selection, once the list is read.
@@ -524,7 +648,7 @@ pub(super) fn ask(app: &AppWindow, state: &Rc<RefCell<InboxState>>, intent: Inte
 
 /// Shows the question before `intent` acts on the selection.
 fn question(app: &AppWindow, state: &Rc<RefCell<InboxState>>, intent: &Intent) {
-    let asked = {
+    let planned = {
         let state = state.borrow();
         let names = |scope: Scope| {
             let (mailbox, text) = scope_title(scope, &state.mailboxes, &state.labels).ui();
@@ -534,12 +658,19 @@ fn question(app: &AppWindow, state: &Rc<RefCell<InboxState>>, intent: &Intent) {
         };
         operations(&state, intent, &names)
     };
-    let (question, operations) = match asked {
-        Ok(Some(asked)) => asked,
-        // A forward or a snooze takes loaded mail only.
+    let Planned {
+        question,
+        operations,
+        allowed,
+    } = match planned {
+        Ok(Some(planned)) => planned,
+        // A forward, a snooze or saved files take loaded mail only.
         Ok(None) => return,
         Err(error) => return failed(app, &error),
     };
+    if allowed == 0 {
+        return crate::undo::not_allowed(app);
+    }
     let undoable = operations
         .first()
         .and_then(|(_, _, operation)| operation.undo_kind())
@@ -555,21 +686,19 @@ fn question(app: &AppWindow, state: &Rc<RefCell<InboxState>>, intent: &Intent) {
     ui.set_narrowed(list.narrowed());
     ui.set_action(question.action.into());
     ui.set_destination(question.destination.into());
-    ui.set_asked_count(i32::try_from(operations.len()).unwrap_or(i32::MAX));
+    ui.set_asked_count(i32::try_from(allowed).unwrap_or(i32::MAX));
     ui.set_undoable(undoable);
     ui.set_asking(true);
     state.whole_list.asking = Some(Asked { list, operations });
 }
 
-/// What `intent` does to the selection: the question that asks first, and
-/// the mail it acts on. `None` for an action that takes loaded mail only.
-/// `names` names a mailbox of the sidebar.
-#[allow(clippy::type_complexity)]
+/// What `intent` does to the selection. `None` for an action that takes
+/// loaded mail only. `names` names a mailbox of the sidebar.
 fn operations(
     state: &InboxState,
     intent: &Intent,
     names: &dyn Fn(Scope) -> String,
-) -> Result<Option<(Question, Vec<(i32, MailTarget, mail_work::Operation)>)>, String> {
+) -> Result<Option<Planned>, String> {
     let whole = &state.whole_list;
     let Some(listed) = &whole.listed else {
         return Err("no message is selected".to_owned());
@@ -589,23 +718,31 @@ fn operations(
             .map(mail::account_label)
             .unwrap_or_default()
     };
-    let moving = |from: Scope, scope: Scope, account_id: i32, folder_id: i32| {
+    let moving = |from: Scope, scope: Scope, account_id: i32, folder_id: i32, copies: bool| {
         // Mail with the label already has where it goes.
         let has_label = |row: &ListedRow| match scope {
             Scope::Label { id, .. } => row.labels.contains(&id),
             _ => false,
         };
-        rows.clone()
-            .filter(|row| !has_label(row))
-            .map(|row| {
-                let message = row.message(&listed.folder, &account(row.account_id));
-                let (target, destination) =
-                    resolve_mail_move(state, &message, from, scope, account_id, folder_id)?;
-                Ok((row.id, target, mail_work::Operation::Drop(destination)))
-            })
-            .collect::<Result<Vec<_>, String>>()
+        let moves = rows.clone().filter(|row| !has_label(row)).map(|row| {
+            let message = row.message(&listed.folder, &account(row.account_id));
+            let found = resolve_mail_move(state, &message, from, scope, account_id, folder_id);
+            let operation = found.map(|(_, destination)| {
+                let operation = drop_operation(state, row.account_id, destination, copies);
+                (row, operation)
+            });
+            (draft_stays(&message, scope, account_id), operation)
+        });
+        without_drafts_that_stay(moves, false)
     };
     let (question, operations) = match intent {
+        // Drafts have neither, so their keys do nothing there.
+        Intent::Action(action)
+            if matches!(action.as_str(), "archive" | "spam")
+                && rows.clone().all(|row| row.rights.unsent) =>
+        {
+            return Ok(None);
+        }
         Intent::Action(action) => {
             let local = state.local_mail.map(|local| local.account_id);
             let Some(acted) = acting(rows.collect(), action, local) else {
@@ -623,6 +760,7 @@ fn operations(
                 target.scope,
                 i32::try_from(target.account_id).unwrap_or(-1),
                 i32::try_from(target.folder_id).unwrap_or(-1),
+                false,
             )?;
             (dropped(target.scope, target.label.clone()), operations)
         }
@@ -637,7 +775,7 @@ fn operations(
                         folder_id: target.folder_id,
                         other_account: row.account_id != target.account_id,
                     };
-                    (row.id, row.target, operation)
+                    (row, operation)
                 })
                 .collect();
             let question = Question {
@@ -654,6 +792,10 @@ fn operations(
         } => {
             let folder_id = *folder_id;
             let operations = rows
+                .filter(|row| {
+                    let message = row.message(&listed.folder, "");
+                    !move_picker::stays_off_device(&message, *mode, *local, folder_id)
+                })
                 .map(|row| {
                     let other_account = Some(row.account_id) != *local;
                     let operation = match mode {
@@ -671,7 +813,7 @@ fn operations(
                             other_account,
                         },
                     };
-                    (row.id, row.target, operation)
+                    (row, operation)
                 })
                 .collect();
             let question = Question {
@@ -683,56 +825,118 @@ fn operations(
             };
             (question, operations)
         }
+        Intent::Label(key) => {
+            let rows = rows.map(|row| (row, row.labeled()));
+            let pressed = label_keys::press(&state.labels, rows, *key);
+            if pressed.changes.is_empty() && !pressed.refused {
+                return Ok(None);
+            }
+            let mut labels = Vec::new();
+            let operations = pressed.changes.into_iter().map(|(row, label)| {
+                if labels.last() != Some(&label) {
+                    labels.push(label);
+                }
+                (row, mail_work::Operation::Label(label, pressed.add))
+            });
+            let operations = operations.collect::<Vec<_>>();
+            let question = labeled(*key == 0, pressed.add, &labels, names);
+            if operations.is_empty() {
+                return Ok(Some(Planned {
+                    question,
+                    operations: Vec::new(),
+                    allowed: 0,
+                }));
+            }
+            (question, operations)
+        }
         Intent::Drop {
             scope,
             account_id,
             folder_id,
         } => {
-            let operations = moving(state.scope, *scope, *account_id, *folder_id)?;
-            (dropped(*scope, names(*scope)), operations)
+            // A copy goes where none of it may leave its folder.
+            let copies = !rows
+                .clone()
+                .any(|row| row.rights.remove || row.rights.unsent);
+            let operations = moving(state.scope, *scope, *account_id, *folder_id, copies)?;
+            let mut question = dropped(*scope, names(*scope));
+            if operations
+                .iter()
+                .any(|(_, operation)| matches!(operation, mail_work::Operation::Copy { .. }))
+            {
+                question.action = "copy";
+            }
+            (question, operations)
         }
     };
     if operations.is_empty() {
+        // Nothing here to archive: the key does nothing.
+        if question.action == "archive" {
+            return Ok(None);
+        }
         return Err("no message is selected".to_owned());
     }
-    Ok(Some((question, operations)))
+    Ok(Some(Planned {
+        question,
+        allowed: operations
+            .iter()
+            .filter(|(row, operation)| may_go(state, row.account_id, row.rights, operation))
+            // Mail that loses several labels is there for each of them.
+            .map(|(row, _)| row.id)
+            .collect::<HashSet<_>>()
+            .len(),
+        operations: operations
+            .into_iter()
+            .map(|(row, operation)| (row.id, row.target, operation))
+            .collect(),
+    }))
 }
 
 /// What the bulk toolbar's `action` does to `rows`, with `local` the account
 /// of the mail kept here, or `None` for an action that takes loaded mail
 /// only, such as a forward.
-#[allow(clippy::type_complexity)]
-fn acting(
-    rows: Vec<&ListedRow>,
+fn acting<'a>(
+    rows: Vec<&'a ListedRow>,
     action: &str,
     local: Option<i64>,
-) -> Option<(Question, Vec<(i32, MailTarget, mail_work::Operation)>)> {
+) -> Option<(Question, Vec<(&'a ListedRow, mail_work::Operation)>)> {
+    let changes = |row: &ListedRow| mail_limits::allows(row.rights, action);
     let action = match action {
         "archive" => "archive",
         "spam" => "spam",
-        "trash" => "trash",
-        "delete_permanently" => "delete_permanently",
+        // The rest of the list can hold mail that isn't in Trash where the
+        // loaded rows, which the button goes by, are.
+        "trash" | "delete_permanently" if rows.iter().all(|row| row.deletes_for_good) => {
+            "delete_permanently"
+        }
+        "trash" | "delete_permanently" => "trash",
         "mark_read" => "mark_read",
         "mark_unread" => "mark_unread",
         "star" => "star",
         "unstar" => "unstar",
         // The keys that toggle give all of it the state any of it lacks, as
-        // they do to checked rows.
-        "toggle_read" if rows.iter().any(|row| row.unread) => "mark_read",
+        // they do to checked rows. Mail that has to stay so doesn't count.
+        "toggle_read" if rows.iter().any(|row| row.unread && changes(row)) => "mark_read",
         "toggle_read" => "mark_unread",
-        "toggle_star" if rows.iter().any(|row| !row.starred) => "star",
+        "toggle_star" if rows.iter().any(|row| !row.starred && changes(row)) => "star",
         "toggle_star" => "unstar",
         _ => return None,
     };
     // Local mail has no archive or spam, so a selection that includes some
-    // moves only the rest.
+    // moves only the rest. Nor do drafts have them, or does Trash take what is
+    // there already.
     let needs_roles = matches!(action, "archive" | "spam");
     let operations = rows
         .into_iter()
-        .filter(|row| !(needs_roles && Some(row.account_id) == local))
-        .map(|row| {
-            let operation = mail_work::Operation::Action(action.to_owned());
-            (row.id, row.target, operation)
+        .filter(|row| !(needs_roles && (row.rights.unsent || Some(row.account_id) == local)))
+        .filter(|row| !(action == "trash" && row.in_trash == InTrash::All))
+        // And Archive takes only what it has something to do with.
+        .filter_map(|row| {
+            let operation = match action {
+                "archive" => mail_work::Operation::Archive(row.archives?),
+                action => mail_work::Operation::Action(action.to_owned()),
+            };
+            Some((row, operation))
         })
         .collect();
     let question = Question {
@@ -763,6 +967,38 @@ fn dropped(scope: Scope, name: String) -> Question {
         } else {
             String::new()
         },
+    }
+}
+
+/// The most labels the question names.
+const MAX_LABELS: usize = 4;
+
+/// What a key does that puts `labels` on mail (`add`) or takes them off it,
+/// or `all` it has. Each name is there once: two accounts can both have a
+/// label of that name.
+fn labeled(all: bool, add: bool, labels: &[i64], names: &dyn Fn(Scope) -> String) -> Question {
+    let mut named: Vec<String> = Vec::new();
+    for id in labels {
+        let kind = mail_scope::LabelKind::Account;
+        let name = names(Scope::Label { kind, id: *id });
+        if !named.contains(&name) {
+            named.push(name);
+        }
+    }
+    let action = match (add, named.len()) {
+        _ if all => "unlabel_all",
+        (true, 0 | 1) => "label",
+        (true, _) => "labels",
+        (false, 0 | 1) => "unlabel",
+        (false, _) => "unlabels",
+    };
+    let mut destination = named[..named.len().min(MAX_LABELS)].join(", ");
+    if named.len() > MAX_LABELS {
+        destination.push('…');
+    }
+    Question {
+        action,
+        destination,
     }
 }
 
@@ -905,6 +1141,17 @@ mod tests {
             (back.folder.as_str(), back.account.as_str()),
             ("Inbox", "Work")
         );
+        // Nor does a row in Drafts act on more than its drafts.
+        let mut draft = row(7);
+        draft.label = "DRAFT".into();
+        draft.rights = RowRights::ALL.for_drafts(false);
+        let listed = ListedRow::of(&draft).unwrap();
+        assert_eq!(listed.target, MailTarget::Drafts(70));
+        let back = listed.message("Drafts", "Work");
+        assert_eq!(MailTarget::of(&back), Some(MailTarget::Drafts(70)));
+        assert!(back.rights.unsent);
+        let acts_on = |action| acting(vec![&listed], action, None).unwrap().1.len();
+        assert_eq!(["archive", "spam", "trash"].map(acts_on), [0, 0, 1]);
         // A row the core doesn't list can't be acted on.
         let mut fixture = row(8);
         fixture.thread_id = None;
@@ -970,20 +1217,190 @@ mod tests {
         assert_eq!(
             operations
                 .iter()
-                .map(|(id, target, _)| (*id, *target))
+                .map(|(row, _)| (row.id, row.target))
                 .collect::<Vec<_>>(),
             [(1, MailTarget::Thread(10)), (2, MailTarget::Thread(20))]
         );
         assert_eq!(act("toggle_star").unwrap().0.action, "star");
         assert_eq!(act("archive").unwrap().0.action, "archive");
-        // A forward takes loaded mail only.
+        // A forward and saved files take loaded mail only.
         assert!(act("forward_attachment").is_none());
+        assert!(act("save_eml").is_none());
 
         // Local mail has no archive or spam, but goes to Trash.
         let (_, archive) = acting(rows.clone(), "archive", Some(1)).unwrap();
         assert!(archive.is_empty());
         let (_, trash) = acting(rows, "trash", Some(1)).unwrap();
-        assert_eq!(ids(&trash), [1, 2]);
+        assert_eq!(
+            trash.iter().map(|(row, _)| row.id).collect::<Vec<_>>(),
+            [1, 2]
+        );
+
+        // Unread mail that has to stay so doesn't count.
+        let mut kept = row(3);
+        kept.unread = true;
+        kept.rights.mark_read = false;
+        let whole = selected(&[row(1), kept]);
+        let (question, _) = acting(whole.rows().collect(), "toggle_read", None).unwrap();
+        assert_eq!(question.action, "mark_unread");
+    }
+
+    #[test]
+    fn a_selection_is_archived_where_any_of_it_can_be() {
+        use crate::mail::ArchiveList;
+        let sent = |id| MailMessage {
+            archive_list: ArchiveList::InboxPart,
+            ..row(id)
+        };
+        let mut kept = row(4);
+        kept.rights.archive = false;
+        let on_device = MailMessage {
+            archive_list: ArchiveList::Folder(7),
+            archivable: flectar_mail_core::models::Archivable::Never,
+            ..row(5)
+        };
+        let rows = [sent(1), row(2), sent(3), kept, on_device];
+        let checked = |ids: &[i32]| ids.iter().copied().collect::<HashSet<_>>();
+        let by_hand = WholeList::default();
+        let archives = |ids: &[i32]| by_hand.archives(&rows, &checked(ids));
+        assert_eq!(archives(&[1, 3, 5]), (false, false));
+        assert_eq!(archives(&[1, 2]), (true, true));
+        // Something is there to archive, but its folder keeps it.
+        assert_eq!(archives(&[1, 4]), (true, false));
+
+        // The same once the whole list is read, and the rest is left alone.
+        let whole = selected(&rows);
+        assert_eq!(whole.archives(&[], &HashSet::new()), (true, true));
+        let whole_sent = selected(&rows[..1]);
+        assert_eq!(whole_sent.archives(&[], &HashSet::new()), (false, false));
+        let (_, operations) = acting(whole.rows().collect(), "archive", None).unwrap();
+        let ids = operations.iter().map(|(row, _)| row.id);
+        assert_eq!(ids.collect::<Vec<_>>(), [2, 4]);
+    }
+
+    #[test]
+    fn a_selection_is_deleted_for_good_once_all_of_it_is_in_trash() {
+        let thrown_away = |id| MailMessage {
+            in_trash: InTrash::All,
+            ..row(id)
+        };
+        let rows = [thrown_away(1), row(2), thrown_away(3)];
+        let checked = |ids: &[i32]| ids.iter().copied().collect::<HashSet<_>>();
+        let by_hand = WholeList::default();
+        assert!(by_hand.deletes_for_good(&rows, &checked(&[1, 3])));
+        assert!(!by_hand.deletes_for_good(&rows, &checked(&[1, 2])));
+        assert!(!by_hand.deletes_for_good(&rows, &checked(&[])));
+
+        // Row 1 is the only one loaded, so the button deletes for good until
+        // the rest is read. Then what isn't in Trash goes there.
+        let mut whole = selected(&rows);
+        let acts = |whole: &WholeList, action| {
+            let (question, operations) = acting(whole.rows().collect(), action, None).unwrap();
+            let rows = operations.iter().map(|(row, _)| row.id);
+            (question.action, rows.collect::<Vec<_>>())
+        };
+        assert!(!whole.deletes_for_good(&rows[..1], &checked(&[1])));
+        assert_eq!(acts(&whole, "delete_permanently"), ("trash", vec![2]));
+        assert_eq!(acts(&whole, "trash"), ("trash", vec![2]));
+        whole.except.insert(2);
+        assert!(whole.deletes_for_good(&rows[..1], &checked(&[1])));
+        assert_eq!(acts(&whole, "trash"), ("delete_permanently", vec![1, 3]));
+    }
+
+    /// Mail that its folder keeps.
+    const KEPT: RowRights = RowRights {
+        archive: false,
+        spam: false,
+        trash: false,
+        remove: false,
+        ..RowRights::ALL
+    };
+
+    #[test]
+    fn a_selection_allows_what_any_of_it_does_past_the_loaded_rows_too() {
+        let mut kept = row(1);
+        kept.rights = KEPT;
+        let rows = [kept, row(2)];
+        let loaded = &rows[..1];
+        let checked = HashSet::from([1]);
+        assert_eq!(WholeList::default().rights(loaded, &checked), KEPT);
+
+        // Row 2 isn't loaded, but in the list.
+        let mut whole = selected(&rows);
+        assert_eq!(whole.rights(loaded, &checked), RowRights::ALL);
+        whole.except.insert(2);
+        assert_eq!(whole.rights(loaded, &checked), KEPT);
+        // Nobody knows until the list is read.
+        whole.listed = None;
+        assert_eq!(whole.rights(loaded, &checked), RowRights::ALL);
+    }
+
+    #[test]
+    fn the_question_counts_only_mail_that_may_go() {
+        let (_alive, mut state) = crate::mail_drop_tests::inbox();
+        let mut kept = state.messages[0].clone();
+        kept.rights = KEPT;
+        let mut free = kept.clone();
+        free.id += 1;
+        free.thread_id = Some(78);
+        free.rights = RowRights::ALL;
+        let archive = || Intent::Action("archive".into());
+        let drop = |scope, folder_id| Intent::Drop {
+            scope,
+            account_id: 1,
+            folder_id,
+        };
+        let trash = Scope::Account {
+            account_id: 1,
+            mailbox: StandardMailbox::Trash,
+        };
+        let asks = |state: &InboxState, intent: Intent| {
+            let named = |_| "Named".to_owned();
+            let planned = operations(state, &intent, &named)
+                .unwrap()
+                .expect("it takes more than loaded mail");
+            let count = planned.operations.len();
+            (planned.question.action, count, planned.allowed)
+        };
+
+        state.whole_list = selected(&[kept.clone(), free.clone()]);
+        assert_eq!(asks(&state, archive()), ("archive", 2, 1));
+        assert_eq!(asks(&state, drop(Scope::Folder(12), 12)), ("move", 2, 1));
+        assert_eq!(asks(&state, drop(trash, 11)), ("trash", 2, 1));
+
+        // Drafts stay in their account as the rest goes to another.
+        let mut elsewhere = state.mailboxes[3].clone();
+        elsewhere.account_id = 2;
+        elsewhere.folder_id = 20;
+        elsewhere.scope = Some(Scope::Folder(20));
+        state.mailboxes.push(elsewhere);
+        let to_other_account = || Intent::Drop {
+            scope: Scope::Folder(20),
+            account_id: 2,
+            folder_id: 20,
+        };
+        let mut draft = free.clone();
+        draft.id += 1;
+        draft.thread_id = Some(79);
+        draft.rights = RowRights::ALL.for_drafts(false);
+        state.whole_list = selected(&[draft.clone(), free]);
+        assert_eq!(asks(&state, to_other_account()), ("move", 1, 1));
+        let to_new_folder = Intent::DeviceFolder {
+            mode: PickerMode::Move,
+            local: None,
+            folder_id: 40,
+            name: "New".into(),
+        };
+        assert_eq!(asks(&state, to_new_folder).1, 1);
+        state.whole_list = selected(&[draft]);
+        let named = |_| "Named".to_owned();
+        assert!(operations(&state, &to_other_account(), &named).is_err());
+
+        // Where none of it may go, a drop on a folder copies it there.
+        state.whole_list = selected(&[kept]);
+        assert_eq!(asks(&state, archive()), ("archive", 1, 0));
+        assert_eq!(asks(&state, drop(Scope::Folder(12), 12)), ("copy", 1, 1));
+        assert_eq!(asks(&state, drop(trash, 11)), ("trash", 1, 0));
     }
 
     #[test]
@@ -1013,6 +1430,71 @@ mod tests {
             }
         );
         assert_eq!(dropped(Scope::Folder(5), "Work".into()).action, "move");
+    }
+
+    /// The keys of labels take the whole list too, and the question names
+    /// what they do.
+    #[test]
+    fn a_label_key_goes_to_all_of_the_list() {
+        let (_alive, mut state) = crate::mail_drop_tests::inbox();
+        let label = |id: i64, owner_account_id| flectar_mail_core::models::Label {
+            id,
+            name: id.to_string(),
+            color: String::new(),
+            keyword: id.to_string(),
+            position: id,
+            owner_account_id,
+            is_auto: false,
+            list_visibility: Default::default(),
+        };
+        state.labels = vec![label(4, Some(1)), label(5, Some(1)), label(6, Some(2))];
+        let mail = |id, account_id, labels: &[i64]| MailMessage {
+            account_id,
+            labels: labels.to_vec(),
+            ..row(id)
+        };
+        let asks = |state: &InboxState, key| {
+            let named = |scope| match scope {
+                Scope::Label { id, .. } => format!("Named {id}"),
+                _ => unreachable!(),
+            };
+            let planned = operations(state, &Intent::Label(key), &named).unwrap()?;
+            let changes = planned.operations.iter().map(|(id, _, operation)| {
+                let mail_work::Operation::Label(label, add) = operation else {
+                    panic!("{operation:?}");
+                };
+                (*id, *label, *add)
+            });
+            let changes = changes.collect::<Vec<_>>();
+            let Question {
+                action,
+                destination,
+            } = planned.question;
+            Some((action, destination, planned.allowed, changes))
+        };
+
+        state.whole_list = selected(&[mail(1, 1, &[4]), mail(2, 1, &[]), mail(3, 1, &[4, 5])]);
+        let adds = ("label", "Named 4".to_owned(), 1, vec![(2, 4, true)]);
+        assert_eq!(asks(&state, 1), Some(adds));
+        // Mail that loses two labels counts once.
+        let taken = vec![(1, 4, false), (3, 4, false), (3, 5, false)];
+        let all = ("unlabel_all", "Named 4, Named 5".to_owned(), 2, taken);
+        assert_eq!(asks(&state, 0), Some(all));
+        // No label is at that place.
+        assert_eq!(asks(&state, 3), None);
+
+        // One key, and a label of each account.
+        state.whole_list = selected(&[mail(1, 1, &[]), mail(2, 2, &[])]);
+        let both = vec![(1, 4, true), (2, 6, true)];
+        let both = ("labels", "Named 4, Named 6".to_owned(), 2, both);
+        assert_eq!(asks(&state, 1), Some(both));
+
+        // Mail whose labels can't be changed says so.
+        let mut kept = mail(1, 1, &[4]);
+        kept.rights.set_keywords = false;
+        state.whole_list = selected(&[kept]);
+        let (_, _, allowed, changes) = asks(&state, 1).unwrap();
+        assert_eq!((allowed, changes), (0, vec![]));
     }
 
     #[test]

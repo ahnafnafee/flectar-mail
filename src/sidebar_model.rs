@@ -186,7 +186,7 @@ impl SidebarModel {
     }
 }
 
-fn collapse_new_account_sections(
+pub(crate) fn collapse_new_account_sections(
     account_ids: impl IntoIterator<Item = i64>,
     initialized: &mut HashSet<i64>,
     collapsed: &mut HashSet<String>,
@@ -251,7 +251,7 @@ pub(super) fn toggle_all_accounts(state: &mut InboxState) {
     SidebarAccounts::for_view(state).toggle_all(&mut state.collapsed_sidebar_sections);
 }
 
-fn collapse_new_folder_sections(
+pub(crate) fn collapse_new_folder_sections(
     folder_ids: impl IntoIterator<Item = i64>,
     initialized: &mut HashSet<i64>,
     collapsed: &mut HashSet<i64>,
@@ -275,6 +275,9 @@ fn same_row(a: &SidebarRow, b: &SidebarRow) -> bool {
         expanded,
         role,
         is_selectable,
+        no_adding,
+        no_removing,
+        no_marking,
         can_create_children,
         can_rename,
         can_delete,
@@ -313,6 +316,9 @@ fn same_row(a: &SidebarRow, b: &SidebarRow) -> bool {
         && *expanded == other.expanded
         && *role == other.role
         && *is_selectable == other.is_selectable
+        && *no_adding == other.no_adding
+        && *no_removing == other.no_removing
+        && *no_marking == other.no_marking
         && *can_create_children == other.can_create_children
         && *can_rename == other.can_rename
         && *can_delete == other.can_delete
@@ -472,16 +478,24 @@ pub(super) fn refresh_sidebar_with_motion(state: &Rc<RefCell<InboxState>>, anima
             make_filtered_sidebar_rows(mailboxes, labels, query, &gmail_account_ids, names)
         })
     } else {
+        let mut unified = make_mailbox_rows(
+            &state.unified_mailboxes,
+            &state.profile_avatar_images,
+            &state.labels,
+            &no_collapsed_folders,
+            state.exclude_spam_trash_from_account_unread,
+        );
+        for row in &mut unified {
+            row.no_removing = row.role == MailboxRole::Trash
+                && crate::mail_limits::trash_kept(
+                    &state.mailboxes,
+                    Scope::Unified(StandardMailbox::Trash),
+                );
+        }
         make_sidebar_rows(
             &accounts,
             mailboxes,
-            make_mailbox_rows(
-                &state.unified_mailboxes,
-                &state.profile_avatar_images,
-                &state.labels,
-                &no_collapsed_folders,
-                state.exclude_spam_trash_from_account_unread,
-            ),
+            unified,
             labels,
             &gmail_account_ids,
             &state.collapsed_sidebar_sections,
@@ -506,17 +520,7 @@ pub(super) fn refresh_sidebar_with_motion(state: &Rc<RefCell<InboxState>>, anima
         );
     }
     set_label_badges(&mut rows, &state.labels, &state.sidebar_badges);
-    if !state.mail_favorites.is_empty() {
-        let pinned = state
-            .mail_favorites
-            .iter()
-            .map(String::as_str)
-            .collect::<HashSet<_>>();
-        for row in &mut rows {
-            row.favorited = sidebar_scope(row).is_some_and(|scope| pinned.contains(scope.as_str()));
-        }
-    }
-    rows.splice(0..0, favorites);
+    crate::sidebar_state::changed(&state);
     // Model notifications can synchronously inspect application state.
     let model = Rc::clone(&state.sidebar_rows);
     let animation = Rc::clone(&state.sidebar_animation);
@@ -2813,6 +2817,8 @@ mod interaction_tests {
                 is_default: id == 1,
                 last_synced_at: None,
                 connection_id: 1,
+                plain_events_only: false,
+                shared_in: false,
             })
             .collect();
         let calendar = Rc::new(RefCell::new(calendar));

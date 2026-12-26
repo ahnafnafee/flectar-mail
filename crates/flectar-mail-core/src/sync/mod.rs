@@ -7,8 +7,12 @@ pub mod gmail;
 pub(crate) mod graph;
 pub(crate) mod ingest;
 pub(crate) mod local;
+#[cfg(test)]
+pub(crate) mod outage;
 pub mod pacing;
 pub(crate) mod pop3;
+pub(crate) mod server_wait;
+pub(crate) mod stored_body;
 pub mod threading;
 
 use crate::{
@@ -33,16 +37,16 @@ pub(crate) async fn complete_device_actions(ctx: &SyncCtx, account_id: i64) -> R
 /// Only a draft made here (`drafts_meta`), by the composer or kept from
 /// another device's cancelled send, with no provider identity can be moved
 /// or removed locally once nothing can still create it remotely. A synced draft
-/// whose UID was invalidated has no `drafts_meta` row, while IMAP moves retain
-/// their source UID in the action log; neither can be mistaken for a local-only
-/// draft.
+/// whose UID was invalidated waits to be matched with its copy on the server,
+/// while IMAP moves retain their source UID in the action log; neither can be
+/// mistaken for a local-only draft.
 pub(crate) async fn is_local_only_draft(ctx: &SyncCtx, message_id: i64) -> Result<bool> {
     ctx.db
         .read(move |conn| {
             let identity = conn
                 .query_row(
                     "SELECT m.is_draft, m.uid, m.gm_msgid, m.gmail_draft_id,
-                            m.jmap_id, a.mail_protocol, m.ews_id, m.graph_id
+                            m.jmap_id, a.mail_protocol, m.ews_id, m.relink_pending, m.graph_id
                      FROM messages m JOIN accounts a ON a.id = m.account_id
                      WHERE m.id = ?1",
                     params![message_id],
@@ -55,13 +59,23 @@ pub(crate) async fn is_local_only_draft(ctx: &SyncCtx, message_id: i64) -> Resul
                             row.get::<_, Option<String>>(4)?,
                             row.get::<_, MailProtocol>(5)?,
                             row.get::<_, Option<String>>(6)?,
-                            row.get::<_, Option<String>>(7)?,
+                            row.get::<_, bool>(7)?,
+                            row.get::<_, Option<String>>(8)?,
                         ))
                     },
                 )
                 .optional()?;
-            let Some((is_draft, uid, gm_msgid, gmail_draft_id, jmap_id, protocol, ews_id, graph_id)) =
-                identity
+            let Some((
+                is_draft,
+                uid,
+                gm_msgid,
+                gmail_draft_id,
+                jmap_id,
+                protocol,
+                ews_id,
+                waits_for_copy,
+                graph_id,
+            )) = identity
             else {
                 return Ok(false);
             };
@@ -79,10 +93,10 @@ pub(crate) async fn is_local_only_draft(ctx: &SyncCtx, message_id: i64) -> Resul
                     Ok(gm_msgid.is_none() && gmail_draft_id.is_none() && !creating()?)
                 }
                 MailProtocol::Jmap => Ok(jmap_id.is_none() && !creating()?),
-                // An IMAP draft is local until its filing in Drafts has a
-                // UID; a filing still under way removes its copy itself.
+                // An IMAP account never uploads a draft, and its send only
+                // removes one that the server has.
                 MailProtocol::Imap => {
-                    if uid.is_some() {
+                    if uid.is_some() || waits_for_copy {
                         return Ok(false);
                     }
                     let moved_from_server: bool = conn.query_row(
@@ -150,36 +164,61 @@ pub(crate) async fn drop_agent_save(ctx: &SyncCtx, draft_id: i64) -> Result<bool
 /// Remove the cache entry only after the provider confirms permanent deletion.
 /// Keeping it until then lets a failed queued action be retried safely.
 pub(crate) async fn finish_permanent_delete(ctx: &SyncCtx, message_id: Option<i64>) -> Result<()> {
-    let Some(message_id) = message_id else {
-        return Ok(());
-    };
-    let (changed, raw_path, staged_paths) = ctx
-        .db
-        .write(move |conn| {
-            let tx = conn.transaction()?;
-            let Some(row) = repo::messages::get_row(&tx, message_id)? else {
-                return Ok((None, None, Vec::new()));
-            };
-            let raw_path = row.raw_path;
-            let staged_paths = repo::messages::take_draft_attachment_paths(&tx, message_id)?;
-            repo::messages::delete(&tx, message_id)?;
-            if let Some(thread_id) = row.thread_id {
-                repo::threads::recompute(&tx, thread_id)?;
-            }
-            tx.commit()?;
-            Ok((row.thread_id, raw_path, staged_paths))
-        })
-        .await?;
-    if let Some(path) = raw_path {
-        let _ = tokio::fs::remove_file(path).await;
-    }
-    for path in staged_paths {
-        crate::remove_staged_attachment(&ctx.paths.draft_attachments_dir(), &path).await;
-    }
-    if let Some(thread_id) = changed {
-        ctx.bus.emit(CoreEvent::MailUpdated {
-            thread_ids: vec![thread_id],
-        });
+    finish_permanent_deletes(ctx, Vec::from_iter(message_id)).await
+}
+
+/// [`finish_permanent_delete`] for each of `message_ids`.
+pub(crate) async fn finish_permanent_deletes(ctx: &SyncCtx, message_ids: Vec<i64>) -> Result<()> {
+    remove_but(ctx, message_ids, |_, _| Ok(false)).await
+}
+
+/// Remove `message_ids` from the cache, but for each that `stays`, which is
+/// asked as it would go.
+pub(crate) async fn remove_but(
+    ctx: &SyncCtx,
+    message_ids: Vec<i64>,
+    stays: fn(&rusqlite::Transaction<'_>, i64) -> Result<bool>,
+) -> Result<()> {
+    for some in message_ids.chunks(crate::CHANGES_AT_ONCE) {
+        let some = some.to_vec();
+        let (changed, raw_paths, staged_paths) = ctx
+            .db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                let mut changed = std::collections::BTreeSet::new();
+                let (mut raw_paths, mut staged_paths) = (Vec::new(), Vec::new());
+                for message_id in some {
+                    let Some(row) = repo::messages::get_row(&tx, message_id)? else {
+                        continue;
+                    };
+                    if stays(&tx, message_id)? {
+                        continue;
+                    }
+                    raw_paths.extend(row.raw_path);
+                    staged_paths.extend(repo::messages::take_draft_attachment_paths(
+                        &tx, message_id,
+                    )?);
+                    repo::messages::delete(&tx, message_id)?;
+                    changed.extend(row.thread_id);
+                }
+                for thread_id in &changed {
+                    repo::threads::recompute(&tx, *thread_id)?;
+                }
+                tx.commit()?;
+                Ok((changed, raw_paths, staged_paths))
+            })
+            .await?;
+        for path in raw_paths {
+            let _ = tokio::fs::remove_file(path).await;
+        }
+        for path in staged_paths {
+            crate::remove_staged_attachment(&ctx.paths.draft_attachments_dir(), &path).await;
+        }
+        if !changed.is_empty() {
+            ctx.bus.emit(CoreEvent::MailUpdated {
+                thread_ids: Vec::from_iter(changed),
+            });
+        }
     }
     Ok(())
 }

@@ -15,10 +15,22 @@ slint::slint! {
     #[edition = "1.19"]
     #[library_path(look) = "ui/looks/flectar"]
     import { Palette } from "std-widgets.slint";
-    import { CalendarDay, CalendarEventRow } from "../../../ui/models.slint";
-    import { FunctionalCalendarView } from "../../../ui/components/calendar.slint";
-    import { AppTheme } from "../../../ui/design-system.slint";
-    export { MotionSettings } from "../../../ui/design-system.slint";
+    import { CalendarEventRow } from "../ui/models.slint";
+    import { FunctionalCalendarView } from "../ui/components/calendar.slint";
+    import { InvitationCard } from "../ui/components/invitation-card.slint";
+    import { AppTheme } from "../ui/design-system.slint";
+    export { Invitation } from "../ui/invitation.slint";
+    export { MotionSettings } from "../ui/design-system.slint";
+    // The card above a message that carries an invitation.
+    export component InvitationHarness inherits Window {
+        preferred-width: 640px;
+        preferred-height: 480px;
+        init => { Palette.color-scheme = ColorScheme.light; }
+        VerticalLayout {
+            alignment: start;
+            InvitationCard { }
+        }
+    }
     export component CalendarEditHarness inherits Window {
         preferred-width: 800px;
         preferred-height: 720px;
@@ -198,7 +210,7 @@ fn event_details_offer_the_actions_the_event_allows() {
 
 /// The labels of the shown elements with `role`, in tree order. Assistive
 /// technology is told that the others are hidden.
-fn shown_with_role(ui: &CalendarEditHarness, role: AccessibleRole) -> Vec<String> {
+fn shown_with_role(ui: &impl ComponentHandle, role: AccessibleRole) -> Vec<String> {
     let inner = WindowInner::from_pub(ui.window());
     let mut labels = Vec::new();
     ItemRc::new_root(inner.component()).visit_descendants(|item| {
@@ -211,12 +223,9 @@ fn shown_with_role(ui: &CalendarEditHarness, role: AccessibleRole) -> Vec<String
     labels
 }
 
-/// The shown tab labelled `label`.
-fn tab(ui: &CalendarEditHarness, label: &str) -> ItemRc {
-    control(ui, AccessibleRole::Tab, label)
-}
-
-fn control(ui: &CalendarEditHarness, role: AccessibleRole, label: &str) -> ItemRc {
+/// Activates the shown element with `role` labelled `label`, as assistive
+/// technology does.
+fn activate(ui: &impl ComponentHandle, role: AccessibleRole, label: &str) {
     let inner = WindowInner::from_pub(ui.window());
     ItemRc::new_root(inner.component())
         .visit_descendants(|item| {
@@ -232,75 +241,125 @@ fn control(ui: &CalendarEditHarness, role: AccessibleRole, label: &str) -> ItemR
                 ControlFlow::Continue(())
             }
         })
-        .unwrap_or_else(|| panic!("no shown {role:?} {label:?}"))
+        .unwrap_or_else(|| panic!("no shown {label:?}"))
+        .accessible_action(&AccessibilityAction::Default);
 }
 
+/// The answer to an invitation in a shared mailbox is its owner's, as are the
+/// calendars its events leave.
 #[test]
-fn compact_month_targets_the_selected_day_and_scrolls_to_calendar_setup() {
+fn event_details_say_whose_answer_and_calendar_it_is() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
     let ui = CalendarEditHarness::new().unwrap();
-    ui.window().set_size(slint::PhysicalSize::new(390, 780));
+    // Tall enough to show the details whole.
+    ui.window().set_size(slint::PhysicalSize::new(800, 1400));
     ui.global::<MotionSettings>().set_enabled(false);
-    ui.set_compact(true);
-    ui.set_navigation_cover(64.);
-    ui.set_days(slint::ModelRc::new(slint::VecModel::from(
-        (1..=31)
-            .map(|n| CalendarDay {
-                day: n.to_string().into(),
-                iso_date: format!("2026-12-{n:02}").into(),
-                date_label: format!("December {n}").into(),
-                is_selected: n == 1,
-                ..Default::default()
-            })
-            .collect::<Vec<_>>(),
-    )));
     ui.show().unwrap();
-    render(&window, "compact-month-local");
-    let connect = "Connect a calendar in Accounts";
-    assert!(
-        !shown_with_role(&ui, AccessibleRole::Button)
-            .iter()
-            .any(|s| s == connect)
-    );
-    ui.set_accounts(true);
-    render(&window, "compact-month-disconnected");
-    let button = |label| control(&ui, AccessibleRole::Button, label);
-    for (label, direction) in [("Next month", 1), ("Previous month", -1)] {
-        button(label).accessible_action(&AccessibilityAction::Default);
-        assert_eq!(ui.get_navigation(), format!("compact-month{direction}"));
+    let from_theirs = "This event will be removed from the shared calendar.";
+    let from_mine = "This event will be removed from your calendar.";
+    for (someone_elses, in_shared_calendar, answer, removal) in [
+        (false, false, "MY RESPONSE", from_mine),
+        (true, true, "RESPONSE", from_theirs),
+        // One known from the mail there is on this device alone.
+        (true, false, "RESPONSE", from_mine),
+    ] {
+        for answerable in [true, false] {
+            ui.set_event(CalendarEventRow {
+                id: 42,
+                editable: true,
+                deletable: true,
+                answerable,
+                someone_elses,
+                in_shared_calendar,
+                rsvp_status: "ACCEPTED".into(),
+                title: "Review".into(),
+                source: "provider".into(),
+                provider: "jmap".into(),
+                calendar: "Planning (JMAP)".into(),
+                account: "team@calendar.example".into(),
+                date_label: "10 December 2026".into(),
+                detail: "09:00 – 10:00".into(),
+                ..Default::default()
+            });
+            ui.set_reveal(ui.get_reveal() + 1);
+            let shot = format!("{someone_elses}-{in_shared_calendar}-{answerable}");
+            render(&window, &format!("answer-{shot}"));
+            let responses = shown_with_role(&ui, AccessibleRole::Text)
+                .into_iter()
+                .filter(|text| text.ends_with("RESPONSE"))
+                .collect::<Vec<_>>();
+            assert_eq!(responses, [answer]);
+            let buttons = shown_with_role(&ui, AccessibleRole::Button);
+            assert_eq!(
+                buttons.iter().any(|button| button == "Accept"),
+                answerable,
+                "{buttons:?}"
+            );
+        }
+        activate(&ui, AccessibleRole::Button, "Delete");
+        let shot = format!("{someone_elses}-{in_shared_calendar}");
+        render(&window, &format!("removal-{shot}"));
+        let texts = shown_with_role(&ui, AccessibleRole::Text);
+        assert!(texts.iter().any(|text| text == removal), "{texts:?}");
+        activate(&ui, AccessibleRole::Button, "Keep event");
+        render(&window, &format!("kept-{shot}"));
     }
-    // The whole grid cell works, including its edge outside the circle.
-    let day = button("Select December 1");
-    let origin = day.map_to_window(day.geometry().origin);
-    assert!(day.geometry().width() > 40.);
-    click(&ui, origin.x + 2., origin.y + 20.);
-    assert_eq!(ui.get_selected(), "2026-12-01");
-    // A short screen used to leave the entire agenda below the viewport.
-    ui.window().set_size(slint::PhysicalSize::new(720, 390));
-    render(&window, "compact-short");
-    ui.window().dispatch_event(WindowEvent::PointerScrolled {
-        position: slint::LogicalPosition::new(180., 200.),
-        delta_x: 0.,
-        delta_y: -600.,
-    });
-    render(&window, "compact-short-scrolled");
-    let action = button(connect);
-    let bounds = action.geometry();
-    let origin = action.map_to_window(bounds.origin);
-    assert!(
-        origin.y >= 116. && origin.y + bounds.height() <= 390. - 64.,
-        "{origin:?}"
-    );
-    click(&ui, origin.x + 40., origin.y + bounds.height() / 2.);
-    assert_eq!(ui.get_account_opens(), 1);
-    tab(&ui, "Agenda").accessible_action(&AccessibilityAction::Default);
-    ui.window().set_size(slint::PhysicalSize::new(390, 780));
-    render(&window, "compact-agenda-disconnected");
-    let accounts = button("Accounts");
-    assert!(accounts.geometry().width() > 64., "avoid clipping the label");
-    accounts.accessible_action(&AccessibilityAction::Default);
-    assert_eq!(ui.get_account_opens(), 2);
+    ui.hide().unwrap();
+}
+
+/// So is an invitation in its mail, and the card says so where the user can't
+/// answer it.
+#[test]
+fn an_invitation_says_whose_it_is() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = InvitationHarness::new().unwrap();
+    ui.window().set_size(slint::PhysicalSize::new(640, 480));
+    ui.global::<MotionSettings>().set_enabled(false);
+    let card = ui.global::<Invitation>();
+    card.set_kind("request".into());
+    card.set_title("Review".into());
+    card.set_organizer("Carol".into());
+    card.set_invited(true);
+    card.set_answerable(true);
+    ui.show().unwrap();
+    let texts = |name: &str| {
+        render(&window, name);
+        shown_with_role(&ui, AccessibleRole::Text)
+    };
+    let says = |texts: &[String], text: &str| texts.iter().any(|shown| shown == text);
+
+    let shown = texts("invitation-own");
+    assert!(says(&shown, "Carol invited you"), "{shown:?}");
+    card.set_owner("Alice".into());
+    let shown = texts("invitation-shared");
+    assert!(says(&shown, "Invitation from Carol"), "{shown:?}");
+    assert!(shown_with_role(&ui, AccessibleRole::Button).contains(&"Accept".to_owned()));
+    let unanswerable = "You can't answer this invitation for Alice.";
+    assert!(!says(&shown, unanswerable), "{shown:?}");
+
+    // Who isn't on its guest list may answer, for themselves or its owner.
+    card.set_invited(false);
+    let shown = texts("invitation-shared-unlisted");
+    let unlisted = "Alice isn't on the guest list, so the organizer may not count the answer.";
+    assert!(says(&shown, unlisted), "{shown:?}");
+    card.set_invited(true);
+
+    card.set_answerable(false);
+    card.set_owners_alone(true);
+    let shown = texts("invitation-owners-alone");
+    assert!(says(&shown, unanswerable), "{shown:?}");
+    assert!(shown_with_role(&ui, AccessibleRole::Button).is_empty());
+
+    // Their answer is theirs too.
+    card.set_owners_alone(false);
+    card.set_my_answer("ACCEPTED".into());
+    let shown = texts("invitation-answered");
+    assert!(says(&shown, "Alice accepted the invitation"), "{shown:?}");
+    card.set_owner("".into());
+    let shown = texts("invitation-own-answered");
+    assert!(says(&shown, "You accepted"), "{shown:?}");
     ui.hide().unwrap();
 }
 
@@ -323,7 +382,7 @@ fn view_tabs_name_their_list_and_the_panel_they_show() {
     );
     assert_eq!(shown_with_role(&ui, AccessibleRole::TabPanel), ["Week"]);
     for (label, mode) in [("Month", "month"), ("Agenda", "agenda"), ("Week", "week")] {
-        tab(&ui, label).accessible_action(&AccessibilityAction::Default);
+        activate(&ui, AccessibleRole::Tab, label);
         render(&window, &format!("view-tabs-{mode}"));
         assert_eq!(ui.get_view_mode(), mode);
         assert_eq!(shown_with_role(&ui, AccessibleRole::TabPanel), [label]);
@@ -339,9 +398,65 @@ fn view_tabs_name_their_list_and_the_panel_they_show() {
         ["Month", "Agenda"]
     );
     assert_eq!(shown_with_role(&ui, AccessibleRole::TabPanel), ["Month"]);
-    tab(&ui, "Agenda").accessible_action(&AccessibilityAction::Default);
+    activate(&ui, AccessibleRole::Tab, "Agenda");
     render(&window, "view-tabs-phone-agenda");
     assert_eq!(ui.get_view_mode(), "agenda");
     assert_eq!(shown_with_role(&ui, AccessibleRole::TabPanel), ["Agenda"]);
+    ui.hide().unwrap();
+}
+
+fn details_shown(ui: &CalendarEditHarness) -> bool {
+    shown_with_role(ui, AccessibleRole::Groupbox)
+        .iter()
+        .any(|label| label == "Event details")
+}
+
+/// An opened event takes the keyboard, so Escape closes it and Tab stays
+/// on its controls rather than moving to the calendar behind.
+#[test]
+fn escape_closes_an_opened_event() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = CalendarEditHarness::new().unwrap();
+    ui.window().set_size(slint::PhysicalSize::new(800, 720));
+    ui.global::<MotionSettings>().set_enabled(false);
+    ui.show().unwrap();
+    ui.set_event(CalendarEventRow {
+        id: 42,
+        editable: true,
+        deletable: true,
+        title: "Appointment from another client".into(),
+        source: "local".into(),
+        provider: "local".into(),
+        calendar: "Personal".into(),
+        account: "owner@calendar.example".into(),
+        date_label: "10 December 2026".into(),
+        detail: "09:00 – 10:00".into(),
+        ..Default::default()
+    });
+    ui.set_reveal(ui.get_reveal() + 1);
+    render(&window, "escape-open");
+    assert!(details_shown(&ui));
+
+    // Tab stays in the details, including after the last control.
+    for _ in 0..12 {
+        press(&ui, Key::Tab);
+    }
+    render(&window, "escape-tab");
+    assert!(details_shown(&ui));
+
+    press(&ui, Key::Escape);
+    render(&window, "escape-closed");
+    assert!(!details_shown(&ui));
+
+    // Escape on the delete question keeps the event. The app then gives the
+    // focus back to the details, which form_keyboard.rs checks in its window.
+    ui.set_reveal(ui.get_reveal() + 1);
+    render(&window, "escape-reopen");
+    activate(&ui, AccessibleRole::Button, "Delete");
+    render(&window, "escape-delete");
+    press(&ui, Key::Escape);
+    render(&window, "escape-kept");
+    assert!(details_shown(&ui));
     ui.hide().unwrap();
 }

@@ -116,7 +116,7 @@ impl Mail {
         if let Some(upload) = upload {
             let id = self.create_upload_draft(raw, upload).await?;
             if let Err(error) = self.attach_files(&id, upload).await {
-                let _ = self.delete_draft(&id).await;
+                let _ = self.delete_draft("drafts", &id).await;
                 return Err(error);
             }
             return Ok(id);

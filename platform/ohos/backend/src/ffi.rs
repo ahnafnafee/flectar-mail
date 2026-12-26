@@ -138,6 +138,14 @@ unsafe extern "C" {
         bufsize: usize,
         result: *mut usize,
     ) -> napi_status;
+    /// The bytes of an `ArrayBuffer`, which stay the runtime's: they may only
+    /// be read during the call that got it.
+    pub fn napi_get_arraybuffer_info(
+        env: napi_env,
+        arraybuffer: napi_value,
+        data: *mut *mut c_void,
+        byte_length: *mut usize,
+    ) -> napi_status;
     /// Wrap a JS function so it can be invoked from any thread (the Slint
     /// thread opening the system browser, in this backend).
     pub fn napi_create_threadsafe_function(
@@ -323,6 +331,9 @@ pub const OH_NATIVEXCOMPONENT_MOVE: c_int = 2;
 pub const OH_NATIVEXCOMPONENT_CANCEL: c_int = 3;
 pub const OH_NATIVEXCOMPONENT_UNKNOWN: c_int = 4;
 
+/// `OH_NativeXComponent_EventSourceType` of a mouse or a touchpad's button.
+pub const OH_NATIVEXCOMPONENT_SOURCE_TYPE_MOUSE: c_int = 1;
+
 pub const OH_NATIVE_XCOMPONENT_MAX_TOUCH_POINTS_NUMBER: usize = 10;
 
 #[repr(C)]
@@ -458,6 +469,12 @@ unsafe extern "C" {
         component: *mut OH_NativeXComponent,
         window: *const c_void,
         touchEvent: *mut OH_NativeXComponent_TouchEvent,
+    ) -> i32;
+    /// What the touch of the current callback came from, by that touch's id.
+    pub fn OH_NativeXComponent_GetTouchEventSourceType(
+        component: *mut OH_NativeXComponent,
+        pointId: i32,
+        sourceType: *mut c_int,
     ) -> i32;
     pub fn OH_NativeXComponent_RegisterCallback(
         component: *mut OH_NativeXComponent,

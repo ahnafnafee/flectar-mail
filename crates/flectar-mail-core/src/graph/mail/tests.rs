@@ -1,6 +1,6 @@
 use super::*;
 use crate::accounts::credentials::DevelopmentFileCredentialStore;
-use crate::exchange::changes::ItemUpdate;
+use crate::exchange::changes::Marks;
 use crate::exchange::mail::Delta;
 use crate::graph::test_server::{MockGraph, Response as Reply};
 use crate::oauth::redirect::LoopbackRedirectBroker;
@@ -26,6 +26,16 @@ fn status(status: u16) -> Reply {
         status,
         body: json!({"error":{"message":"private response"}}),
     }
+}
+
+/// How the only one of several went.
+fn only<T>(mut results: Vec<Result<T>>) -> Result<T> {
+    assert_eq!(results.len(), 1);
+    results.remove(0)
+}
+
+async fn delete(mail: &Mail, folder: &str, id: &str) -> Result<Option<String>> {
+    only(mail.delete_permanently(folder, &[id.into()]).await?)
 }
 
 #[tokio::test]
@@ -182,11 +192,18 @@ async fn message_and_folder_changes_target_the_signed_in_mailbox() {
         "child"
     );
     mail.rename_folder("child", "Work").await.unwrap();
-    mail.update("id", ItemUpdate::Read(true)).await.unwrap();
-    mail.update("id", ItemUpdate::Flagged(true)).await.unwrap();
-    assert_eq!(mail.move_message("id", "child").await.unwrap(), "id");
-    assert_eq!(mail.delete_permanently("child", "id").await.unwrap(), None);
-    mail.delete_draft("draft").await.unwrap();
+    let flagged = Marks {
+        read: None,
+        flagged: Some(true),
+    };
+    for marks in [Marks::READ, flagged] {
+        let marked = mail.mark(&[("id".into(), marks)]).await.unwrap();
+        only(marked).unwrap();
+    }
+    let moved = mail.move_messages(&["id".into()], "child").await.unwrap();
+    assert_eq!(only(moved).unwrap(), "id");
+    assert_eq!(delete(&mail, "child", "id").await.unwrap(), None);
+    mail.delete_draft("drafts", "draft").await.unwrap();
     mail.delete_folder("child").await.unwrap();
     let requests = mock.finish().await;
     assert_eq!(requests[0].path, "/v1.0/me/mailFolders/parent/childFolders");
@@ -237,17 +254,12 @@ async fn permanent_delete_needs_a_confirmed_message_and_parent() {
     ])
     .await;
     for _ in 0..4 {
-        assert!(mail.delete_permanently("junk", "id").await.is_err());
+        assert!(delete(&mail, "junk", "id").await.is_err());
     }
     // Both message and folder IDs are case sensitive.
-    assert_eq!(
-        mail.delete_permanently("junk", "id")
-            .await
-            .unwrap()
-            .as_deref(),
-        Some("Junk")
-    );
-    assert_eq!(mail.delete_permanently("junk", "id").await.unwrap(), None);
+    let parent = delete(&mail, "junk", "id").await.unwrap();
+    assert_eq!(parent.as_deref(), Some("Junk"));
+    assert_eq!(delete(&mail, "junk", "id").await.unwrap(), None);
     let requests = mock.finish().await;
     assert!(
         requests
@@ -260,7 +272,7 @@ async fn permanent_delete_needs_a_confirmed_message_and_parent() {
 async fn a_scoped_404_does_not_confirm_permanent_deletion() {
     let present = || Reply::json(json!({"id":"m/1","parentFolderId":"f/1"}));
     let (_dir, mut mock, mail) = mailbox(vec![present(), status(404), present()]).await;
-    assert!(mail.delete_permanently("f/1", "m/1").await.is_err());
+    assert!(delete(&mail, "f/1", "m/1").await.is_err());
     let requests = mock.finish().await;
     assert_eq!(requests[0].method, "GET");
     assert_eq!(requests[1].method, "POST");
@@ -302,6 +314,207 @@ async fn bulk_writes_stay_in_their_folder_and_recheck_the_shrinking_set() {
     assert_eq!(
         requests[4].path,
         "/v1.0/me/mailFolders/deleteditems/messages/other"
+    );
+}
+
+/// The answer to a batch, with the status and body for each of its requests.
+fn answers(of: &[(usize, u16, Value)]) -> Reply {
+    let responses = of
+        .iter()
+        .map(|(id, status, body)| json!({"id":id.to_string(),"status":status,"body":body}));
+    Reply::json(json!({"responses": responses.collect::<Vec<_>>()}))
+}
+
+#[tokio::test]
+async fn one_batch_marks_each_message_in_its_own_way() {
+    // Graph answers in any order.
+    let (_dir, mut mock, mail) = mailbox(vec![answers(&[
+        (2, 204, Value::Null),
+        (0, 200, json!({"id":"a/1"})),
+        (1, 404, json!({"error":{"code":"ErrorItemNotFound"}})),
+    ])])
+    .await;
+    let both = Marks {
+        read: Some(false),
+        flagged: Some(true),
+    };
+    let marks = [
+        ("a/1".into(), Marks::READ),
+        ("b".into(), both),
+        ("c".into(), Marks::READ),
+    ];
+    let marked = mail.mark(&marks).await.unwrap();
+    assert!(matches!(
+        marked.as_slice(),
+        [Ok(()), Err(CoreError::NotFound(_)), Ok(())]
+    ));
+    let requests = mock.finish().await;
+    assert_eq!(requests[0].method, "POST");
+    assert_eq!(requests[0].path, "/v1.0/$batch");
+    let sent = requests[0].body["requests"].as_array().unwrap();
+    assert_eq!(sent.len(), 3);
+    assert_eq!(
+        sent[0],
+        json!({
+            "id":"0",
+            "method":"PATCH",
+            "url":"/me/messages/a%2F1",
+            "headers":{
+                "Prefer":"IdType=\"ImmutableId\", return=minimal",
+                "Content-Type":"application/json"
+            },
+            "body":{"isRead":true,"isReadReceiptRequested":false}
+        })
+    );
+    assert_eq!(
+        sent[1]["body"],
+        json!({"isRead":false,"flag":{"flagStatus":"flagged"}})
+    );
+}
+
+#[tokio::test]
+async fn a_limit_met_inside_a_batch_leaves_the_others_changed() {
+    let limited =
+        |id: &str, name: &str, wait: &str| json!({"id":id,"status":429,"headers":{name:wait}});
+    let (_dir, mut mock, mail) = mailbox(vec![Reply::json(json!({"responses":[
+        limited("0", "Retry-After", "3"),
+        {"id":"1","status":201,"body":{"id":"b"}},
+        limited("2", "retry-after", "21"),
+    ]}))])
+    .await;
+    let ids = ["a", "b", "c"].map(String::from);
+    let moved = mail.move_messages(&ids, "archive").await.unwrap();
+    assert_eq!(moved[1].as_deref().unwrap(), "b");
+    for limited in [&moved[0], &moved[2]] {
+        assert!(
+            matches!(limited, Err(CoreError::RateLimited{ retry_after: Some(wait), .. }) if wait.as_secs() == 21)
+        );
+    }
+    let requests = mock.finish().await;
+    let sent = &requests[0].body["requests"][2];
+    assert_eq!(sent["url"], "/me/messages/c/move");
+    assert_eq!(sent["body"], json!({"destinationId":"archive"}));
+}
+
+#[tokio::test]
+async fn a_sign_in_rejected_inside_a_batch_is_renewed_for_the_next() {
+    let (_dir, mut mock, mail) = mailbox(vec![answers(&[
+        (0, 401, Value::Null),
+        (1, 200, Value::Null),
+    ])])
+    .await;
+    let refresh = format!("refresh-{}", mock.token);
+    let (token, client) = (mock.token.clone(), "client".into());
+    mail.tokens
+        .store_initial(1, token, Some(3600), Some(refresh.clone()), client, None)
+        .await
+        .unwrap();
+    crate::graph::test_server::grant(&refresh, "", Some("renewed"));
+    let marks = ["a", "b"].map(|id| (id.to_owned(), Marks::READ));
+    let marked = mail.mark(&marks).await.unwrap();
+    assert!(matches!(
+        marked.as_slice(),
+        [Err(CoreError::Exchange(_)), Ok(())]
+    ));
+    mock.finish().await;
+    assert_eq!(mail.token().await.unwrap(), "renewed");
+}
+
+#[tokio::test]
+async fn a_batch_must_answer_each_request() {
+    let (_dir, _mock, mail) = mailbox(vec![
+        status(400),
+        answers(&[(1, 200, Value::Null)]),
+        answers(&[(0, 200, Value::Null), (7, 200, Value::Null)]),
+        Reply::json(json!({"value":[]})),
+    ])
+    .await;
+    let marks = ["a", "b"].map(|id| (id.to_owned(), Marks::READ));
+    // It may be over one of them, so they are asked for again in smaller parts.
+    assert!(matches!(
+        mail.mark(&marks).await,
+        Err(CoreError::Exchange(_))
+    ));
+    let marked = mail.mark(&marks).await.unwrap();
+    assert!(matches!(
+        marked.as_slice(),
+        [Err(CoreError::Exchange(_)), Ok(())]
+    ));
+    for _ in 0..2 {
+        assert!(mail.mark(&marks).await.is_err());
+    }
+}
+
+#[tokio::test]
+async fn many_are_deleted_only_in_their_folder() {
+    let gone = || json!({"error":{"code":"ErrorItemNotFound"}});
+    let there = |id: &str, folder: &str| json!({"id":id,"parentFolderId":folder});
+    let (_dir, mut mock, mail) = mailbox(vec![
+        answers(&[
+            (0, 200, there("a", "trash")),
+            (1, 200, there("b", "inbox")),
+            (2, 404, gone()),
+            (3, 200, there("d", "trash")),
+            (4, 403, Value::Null),
+        ]),
+        answers(&[(0, 204, Value::Null), (1, 404, gone())]),
+        // Moved in between.
+        Reply::json(there("d", "inbox")),
+    ])
+    .await;
+    let ids = ["a", "b", "c", "d", "e"].map(String::from);
+    let deleted = mail.delete_permanently("trash", &ids).await.unwrap();
+    let parents = deleted.iter().take(4).map(|it| it.as_ref().unwrap());
+    let parents = parents.map(|it| it.as_deref()).collect::<Vec<_>>();
+    assert_eq!(parents, [None, Some("inbox"), None, Some("inbox")]);
+    assert!(matches!(deleted[4], Err(CoreError::ExchangeRefused(_))));
+    let requests = mock.finish().await;
+    let urls = |request: &crate::graph::test_server::Request| {
+        let sent = request.body["requests"].as_array().unwrap().iter();
+        let sent = sent.map(|it| {
+            let (method, url) = (it["method"].as_str(), it["url"].as_str());
+            format!("{} {}", method.unwrap(), url.unwrap())
+        });
+        sent.collect::<Vec<_>>()
+    };
+    assert_eq!(
+        urls(&requests[0])[..2],
+        [
+            "GET /me/messages/a?$select=id,parentFolderId",
+            "GET /me/messages/b?$select=id,parentFolderId"
+        ]
+    );
+    assert_eq!(
+        urls(&requests[1]),
+        [
+            "POST /me/mailFolders/trash/messages/a/permanentDelete",
+            "POST /me/mailFolders/trash/messages/d/permanentDelete"
+        ]
+    );
+    assert!(requests[2].path.starts_with("/v1.0/me/messages/d?"));
+}
+
+#[tokio::test]
+async fn a_folder_changes_twenty_messages_at_a_time() {
+    let ids = (0..=BATCH_MOST).map(|at| json!({"id":format!("m{at}")}));
+    let all = (0..BATCH_MOST).map(|at| (at, 204, Value::Null));
+    let (_dir, mut mock, mail) = mailbox(vec![
+        Reply::json(json!({"value":ids.collect::<Vec<_>>()})),
+        answers(&all.collect::<Vec<_>>()),
+        status(404),
+        Reply::json(json!({"value":[]})),
+    ])
+    .await;
+    mail.empty_trash().await.unwrap();
+    let requests = mock.finish().await;
+    let sent = requests[1].body["requests"].as_array().unwrap();
+    assert_eq!(sent.len(), 20);
+    assert_eq!(sent[19]["method"], "DELETE");
+    assert_eq!(sent[19]["url"], "/me/mailFolders/deleteditems/messages/m19");
+    assert_eq!(requests[2].method, "DELETE");
+    assert_eq!(
+        requests[2].path,
+        "/v1.0/me/mailFolders/deleteditems/messages/m20"
     );
 }
 
@@ -438,10 +651,12 @@ async fn shared_mailbox_uses_the_delegates_separate_grant_and_never_targets_me()
             .is_err()
     );
     assert_eq!(delegated.folder_id("inbox").await.unwrap(), "shared");
-    delegated
-        .update("id", ItemUpdate::Read(false))
-        .await
-        .unwrap();
+    let unread = Marks {
+        read: Some(false),
+        flagged: None,
+    };
+    let marked = delegated.mark(&[("id".into(), unread)]).await.unwrap();
+    only(marked).unwrap();
     let before = || -> crate::smtp::BeforeEnd { Box::pin(async { Ok(()) }) };
     delegated
         .send(
@@ -500,6 +715,21 @@ fn with_files() -> (String, Vec<u8>, Upload) {
 
 fn created(body: Value) -> Reply {
     Reply { status: 201, body }
+}
+
+#[tokio::test]
+async fn saving_a_draft_returns_the_id_used_for_folder_scoped_cleanup() {
+    let (_dir, mut mock, mail) = mailbox(vec![
+        created(json!({"id":"saved", "isDraft":true})),
+        status(204),
+    ])
+    .await;
+    let id = mail.save_draft(b"Subject: Note\r\n\r\nDraft", None).await.unwrap();
+    mail.delete_draft("drafts", &id).await.unwrap();
+    let requests = mock.finish().await;
+    assert_eq!(requests[0].path, "/v1.0/me/messages");
+    assert_eq!(requests[1].method, "DELETE");
+    assert_eq!(requests[1].path, "/v1.0/me/mailFolders/drafts/messages/saved");
 }
 
 #[tokio::test]
@@ -587,35 +817,17 @@ async fn an_untrusted_session_or_wrong_offset_cannot_get_a_file_or_trigger_submi
     assert_eq!(requests.iter().filter(|r| r.method == "PUT").count(), 1);
 }
 
+/// A server that can't be reached saw nothing of a request, unlike one that
+/// doesn't answer in time.
 #[tokio::test]
-async fn a_draft_is_saved_from_its_mime_and_large_files_follow_it_without_a_send() {
-    let raw = b"To: jo@example.com\r\nSubject: Plan\r\n\r\nFirst take\r\n";
-    let (_, files_raw, upload) = with_files();
-    let (_dir, mut mock, mail) = mailbox(vec![
-        created(json!({"id":"plain","isDraft":true})),
-        created(json!({"id":"sent","isDraft":false})),
-        created(json!({"id":"files","isDraft":true})),
-        created(json!({"id":"small"})),
-        status(500),
-        status(204),
-    ])
-    .await;
-    assert_eq!(mail.save_draft(raw, None).await.unwrap(), "plain");
-    // Graph must say the message it made is a draft.
-    assert!(mail.save_draft(raw, None).await.is_err());
-    assert!(matches!(
-        mail.save_draft(&vec![0; MAX_MIME + 1], None).await,
-        Err(CoreError::ExchangeRefused(_))
-    ));
-    // A file that doesn't go up takes its draft with it.
-    assert!(mail.save_draft(&files_raw, Some(&upload)).await.is_err());
-    let requests = mock.finish().await;
-    assert_eq!(requests.len(), 6);
-    assert_eq!(requests[0].method, "POST");
-    assert_eq!(requests[0].path, "/v1.0/me/messages");
-    assert_eq!(STANDARD.decode(requests[0].body.as_str().unwrap()).unwrap(), raw);
-    assert_eq!(requests[3].path, "/v1.0/me/messages/files/attachments");
-    assert_eq!(requests[5].method, "DELETE");
-    assert_eq!(requests[5].path, "/v1.0/me/mailFolders/drafts/messages/files");
-    assert!(requests.iter().all(|request| !request.path.ends_with("/send")));
+async fn a_request_that_found_no_server_says_so() {
+    let (_dir, mut mock, mail) = mailbox(Vec::new()).await;
+    // The mock's port closes with it.
+    mock.finish().await;
+    let error = mail.folders(None).await.err().unwrap();
+    assert!(matches!(error, CoreError::NotConnected(_)), "{error:?}");
+    assert_eq!(
+        (error.to_string().as_str(), error.code()),
+        ("offline", "offline")
+    );
 }

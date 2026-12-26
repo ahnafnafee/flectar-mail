@@ -69,11 +69,17 @@ const SHARED_MAILBOX_SCHEMA: u32 = 2;
 const JMAP_SHARED_MAILBOX_SCHEMA: u32 = 3;
 const _: () = assert!(JMAP_SHARED_MAILBOX_SCHEMA > SHARED_MAILBOX_SCHEMA);
 
+/// The schema of the account record of a JMAP shared mailbox the user can't
+/// send from. Versions that open only those they can send from would add it
+/// and never sync it, so they leave its record alone until they update.
+const RECEIVING_SHARED_MAILBOX_SCHEMA: u32 = 4;
+const _: () = assert!(RECEIVING_SHARED_MAILBOX_SCHEMA > JMAP_SHARED_MAILBOX_SCHEMA);
+
 /// The newest schema of `collection` this version reads, which for accounts
-/// is that of JMAP shared mailboxes.
+/// is that of JMAP shared mailboxes the user can't send from.
 fn newest_schema(collection: &str) -> Option<u32> {
     match collection {
-        ACCOUNT => Some(JMAP_SHARED_MAILBOX_SCHEMA),
+        ACCOUNT => Some(RECEIVING_SHARED_MAILBOX_SCHEMA),
         _ => schema(collection),
     }
 }
@@ -82,7 +88,9 @@ fn newest_schema(collection: &str) -> Option<u32> {
 fn account_entry(config: &crate::models::AccountConfig, body: Value) -> Entry {
     Entry {
         collection: ACCOUNT.to_owned(),
-        schema: if config.jmap_shared_mailbox() {
+        schema: if config.jmap_shared_mailbox() && !config.sends_mail() {
+            RECEIVING_SHARED_MAILBOX_SCHEMA
+        } else if config.jmap_shared_mailbox() {
             JMAP_SHARED_MAILBOX_SCHEMA
         } else if config.is_shared_mailbox() {
             SHARED_MAILBOX_SCHEMA
@@ -127,6 +135,8 @@ pub(crate) const SYNCED_PREFERENCES: &[&str] = &[
     "listDensity",
     "tightListSpacing",
     "previewLines",
+    "swipeLeftAction",
+    "swipeRightAction",
     "composeFont",
     "composeTextSize",
     "composeInWindow",
@@ -288,6 +298,7 @@ const PER_DEVICE_ACCOUNT_SETTINGS: &[&str] = &[
     "checkInterval",
     "push",
     "security",
+    "archiveRefused",
 ];
 
 /// Connection settings each device keeps to itself, the proxy and how long
@@ -336,9 +347,7 @@ fn account_body(
 /// missing from it is one this version doesn't know. Each device writes
 /// all of its own record.
 fn keep_unknown_fields(entry: &mut Entry, mirrored: &Entry) {
-    if entry.collection == DEVICE
-        || entry.collection != mirrored.collection
-        || entry.schema != mirrored.schema
+    if entry.collection == DEVICE || entry.collection != mirrored.collection || !readable(mirrored)
     {
         return;
     }
@@ -660,8 +669,11 @@ fn profile_accounts<'a>(
 }
 
 /// Work the app must do after the transaction that applied records.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FollowUp {
+    /// Another device changed the user name or a server of the account: what
+    /// it is sending can't go on there. Comes before its restart.
+    EndSends(i64),
     /// Another device changed how the account connects.
     RestartAccount(i64),
 }
@@ -688,6 +700,8 @@ pub(crate) struct Applied {
     /// Conversations whose state changed here, such as one another device
     /// snoozed: the mail lists show them again.
     pub threads_changed: Vec<i64>,
+    /// Sends here that another device says may have gone out.
+    pub maybe_sent: Vec<i64>,
     /// Another device blocked a sender, or stopped blocking one.
     pub blocked_changed: bool,
     /// Another device chose other folders for an account's roles, such as
@@ -697,7 +711,8 @@ pub(crate) struct Applied {
     pub settled: Vec<RecordId>,
 }
 
-fn readable(entry: &Entry) -> bool {
+/// Whether this version reads the record, rather than leaving it alone.
+pub(super) fn readable(entry: &Entry) -> bool {
     newest_schema(&entry.collection).is_some_and(|known| entry.schema <= known)
 }
 
@@ -1089,14 +1104,15 @@ fn apply_account(
                 return Ok(Outcome::Ignored);
             }
             let settings_json = merged_account_settings(&current.settings, &config.settings);
-            let reconnect = current.auth_kind != config.auth_kind
-                || current.username != config.username
+            let elsewhere = current.username != config.username
                 || current.jmap_url != config.jmap_url
                 || current.ews_url != config.ews_url
                 || current.incoming_host != config.incoming_host
                 || current.incoming_port != config.incoming_port
                 || current.smtp_host != config.smtp_host
-                || current.smtp_port != config.smtp_port
+                || current.smtp_port != config.smtp_port;
+            let reconnect = elsewhere
+                || current.auth_kind != config.auth_kind
                 || current.settings.connection != config.settings.connection;
             conn.execute(
                 "UPDATE accounts SET display_name = ?1, username = ?2, jmap_url = ?3,
@@ -1118,6 +1134,9 @@ fn apply_account(
                     config.auth_kind
                 ],
             )?;
+            if elsewhere {
+                applied.follow_ups.push(FollowUp::EndSends(local_id));
+            }
             if reconnect {
                 applied.follow_ups.push(FollowUp::RestartAccount(local_id));
             }
@@ -1552,6 +1571,15 @@ fn apply_scheduled(
     if let Some(thread) = super::scheduled::put(conn, &sync_id, &shared, crate::models::now_ms())? {
         applied.threads_changed.push(thread);
     }
+    if shared.error == Some(super::scheduled::MAYBE_SENT) {
+        let send = repo::synced_sends::get(conn, &sync_id)?;
+        let action = send.and_then(|send| send.action_id);
+        let untold = repo::actions::untold_uncertain_sends(conn)?.into_iter();
+        let untold = untold.map(|send| send.action_id);
+        applied
+            .maybe_sent
+            .extend(untold.filter(|send| Some(*send) == action));
+    }
     // An IMAP or POP3 message travels with its schedule, or in a file. A
     // message in a file stays here once fetched, while the record names that
     // file: another one holds the message as it was edited since.
@@ -1601,7 +1629,8 @@ fn set_or_remove(
 }
 
 /// The synced account settings over this device's own mail history, POP3
-/// retention and OpenPGP settings.
+/// retention and OpenPGP settings, and over whether the user can send from
+/// it, which this device asks the server itself.
 fn merged_account_settings(current: &AccountSettings, synced: &AccountSettings) -> AccountSettings {
     let mut merged = AccountSettings {
         mail_history: current.mail_history,
@@ -1613,6 +1642,11 @@ fn merged_account_settings(current: &AccountSettings, synced: &AccountSettings) 
         check_interval: current.check_interval,
         push: current.push,
         security: current.security.clone(),
+        receives_only: current.receives_only,
+        archive_refused: current.archive_refused.clone(),
+        // Mail stays in those folders whatever a device that never had the
+        // choice says.
+        archived_by_date: current.archived_by_date || synced.archived_by_date,
         ..synced.clone()
     };
     merged.connection.proxy = current.connection.proxy.clone();
@@ -1658,6 +1692,14 @@ fn apply_delete(
                 )
                 .optional()?
             {
+                // One that the server no longer shares goes here as well.
+                // Until then nothing of it syncs, and what another device
+                // scheduled in it stays that device's.
+                if repo::accounts::get_config(conn, local_id)?
+                    .is_some_and(|config| config.jmap_shared_mailbox())
+                {
+                    super::store::forget_sends_of_others(conn, local_id)?;
+                }
                 conn.execute(
                     "UPDATE accounts SET sync_id = NULL WHERE id = ?1",
                     params![local_id],
@@ -1946,10 +1988,66 @@ mod tests {
             JMAP_SHARED_MAILBOX_SCHEMA
         );
         assert!(readable(&account_entry(&config, json!({}))));
+        // So has one the user can't send from, which versions that know only
+        // those they can send from leave alone.
+        config.settings.receives_only = true;
+        assert_eq!(
+            account_entry(&config, json!({})).schema,
+            RECEIVING_SHARED_MAILBOX_SCHEMA
+        );
+        assert!(readable(&account_entry(&config, json!({}))));
         assert!(!readable(&Entry {
-            schema: JMAP_SHARED_MAILBOX_SCHEMA + 1,
+            schema: RECEIVING_SHARED_MAILBOX_SCHEMA + 1,
             ..record
         }));
+    }
+
+    /// The schema of a shared mailbox's record goes up and down with
+    /// whether the user can send from it.
+    #[test]
+    fn a_shared_mailbox_syncs_on_when_it_starts_or_stops_sending() {
+        use super::super::store::track;
+        let conn = testutil::conn();
+        let sync_id = "ce".repeat(16);
+        let local = account(&conn, "team@example.com", &sync_id);
+        let id = sync_id_bytes(&sync_id).unwrap();
+        conn.execute(
+            "UPDATE accounts SET mail_protocol = 'jmap', jmap_account_id = 't1'",
+            [],
+        )
+        .unwrap();
+        let mut config = repo::accounts::get_config(&conn, local).unwrap().unwrap();
+        config.settings.connection.oauth_login_email = Some("me@example.com".into());
+        for receives_only in [true, false] {
+            // As every device had it, with a newer version's field.
+            config.settings.receives_only = receives_only;
+            let mut body = account_body(&config, &Settings::default(), 0).unwrap();
+            body["vacationReply"] = json!("Away until Monday");
+            let before = account_entry(&config, body);
+            mirror_row(&conn, &id, &before);
+            set_local_hash(&conn, &id, Some(body_hash(&before))).unwrap();
+
+            config.settings.receives_only = !receives_only;
+            repo::accounts::set_settings(&conn, local, &config.settings).unwrap();
+            let ours = own_record(&conn, id, Some(&before));
+            assert_ne!(ours.schema, before.schema);
+            assert_eq!(ours.body["vacationReply"], "Away until Monday");
+            let records = BTreeMap::from([(id, ours)]);
+            let clock = Clock::new([1; 16], None);
+            assert_eq!(track(&conn, &records, &clock).unwrap(), 1);
+
+            // Another device that hasn't noticed yet doesn't change it back.
+            apply_incoming(
+                &conn,
+                id,
+                Incoming {
+                    previous: None,
+                    next: Some(before),
+                },
+            );
+            let kept = repo::accounts::get_config(&conn, local).unwrap().unwrap();
+            assert_eq!(kept.settings.receives_only, !receives_only);
+        }
     }
 
     #[test]
@@ -2026,6 +2124,45 @@ mod tests {
         let ours = own_record(&conn, id, Some(&theirs));
         assert!(ours.body["color"].is_null());
         assert!(ours.body["settings"].get("keepOnServer").is_none());
+    }
+
+    /// How an account archives goes to its other devices, and a version that
+    /// doesn't know of it keeps it when it writes the account back. What the
+    /// server refused this device is its own.
+    #[test]
+    fn archiving_by_date_travels_and_outlives_older_versions() {
+        use crate::archive_by_date::ArchiveBy;
+        let conn = testutil::conn();
+        let sync_id = "ab".repeat(16);
+        let local = account(&conn, "ada@example.com", &sync_id);
+        let id = sync_id_bytes(&sync_id).unwrap();
+        let mut config = repo::accounts::get_config(&conn, local).unwrap().unwrap();
+        config.settings.archive_by = ArchiveBy::Month;
+        config.settings.archived_by_date = true;
+        config.settings.archive_refused = Some("No folders in here".into());
+        repo::accounts::set_settings(&conn, local, &config.settings).unwrap();
+        let theirs = own_record(&conn, id, None);
+        let settings = theirs.body["settings"].as_object().unwrap();
+        assert_eq!(settings["archiveBy"], "month");
+        assert_eq!(settings["archivedByDate"], true);
+        assert!(!settings.contains_key("archiveRefused"));
+
+        // An older version writes what it knows.
+        let mut older = theirs.clone();
+        older.body["name"] = json!("Ada");
+        let known = older.body["settings"].as_object_mut().unwrap();
+        known.remove("archiveBy");
+        known.remove("archivedByDate");
+        keep_unknown_fields(&mut older, &theirs);
+        assert_eq!(older.body["settings"], theirs.body["settings"]);
+
+        let merged = merged_account_settings(&testutil::account_settings(), &config.settings);
+        assert_eq!(merged.archive_by, ArchiveBy::Month);
+        assert!(merged.archived_by_date);
+        assert_eq!(merged.archive_refused, None);
+        let merged = merged_account_settings(&config.settings, &testutil::account_settings());
+        assert_eq!(merged.archive_by, ArchiveBy::OneFolder);
+        assert!(merged.archived_by_date);
     }
 
     /// The shared accounts a JMAP account declined travel even when none is
@@ -2960,6 +3097,135 @@ mod tests {
         assert_eq!(fetched(), None);
     }
 
+    /// Another device says that a send waiting here may have gone out: the app
+    /// hears of it at once, and only once the user hasn't been told (#1621).
+    #[test]
+    fn a_send_another_device_calls_uncertain_is_told_of_here() {
+        let account = "cc".repeat(16);
+        let (phone, _) = device_with(&account, Some("plans@example.com"), 10);
+        phone
+            .execute("UPDATE messages SET is_draft = 1", [])
+            .unwrap();
+        let draft = phone
+            .query_row("SELECT id FROM messages", [], |row| row.get::<_, i64>(0))
+            .unwrap();
+        let id = [5u8; 16];
+        let record = |state: &str, error: Value| {
+            entry(
+                SCHEDULED,
+                json!({
+                    "account": account, "messageId": "plans@example.com",
+                    "sendAt": 4_000_000_000_000_i64, "origin": "aa", "draft": "v1",
+                    "state": state, "error": error, "claim": null,
+                }),
+            )
+        };
+        let change = |next: Entry| {
+            let next = Some(next);
+            let incoming = BTreeMap::from([(
+                id,
+                Incoming {
+                    previous: None,
+                    next,
+                },
+            )]);
+            let none = BTreeMap::new();
+            apply(&phone, &incoming, &none, &BTreeMap::new(), &BTreeMap::new())
+                .unwrap()
+                .maybe_sent
+        };
+        assert!(change(record("scheduled", Value::Null)).is_empty());
+        let payload = json!({"draftId": draft});
+        let held = Some(4_000_000_000_000);
+        let send =
+            repo::actions::enqueue(&phone, 1, "send", Some(draft), None, &payload, held).unwrap();
+        repo::synced_sends::set_action(&phone, &sync_id_hex(&id), Some(send)).unwrap();
+
+        let failed = record("failed", json!(super::super::scheduled::MAYBE_SENT));
+        assert_eq!(change(failed.clone()), [send]);
+        repo::actions::told_of_uncertain_send(&phone, send).unwrap();
+        assert!(change(failed).is_empty());
+    }
+
+    /// A shared mailbox that its server no longer shares goes from one device
+    /// after the other. What a device scheduled in it is that device's to end,
+    /// so no other one deletes it (#1494).
+    #[test]
+    fn a_send_another_device_scheduled_stays_when_its_mailbox_goes_here() {
+        const OWN: RecordId = [1; 16];
+        for heard_from_another in [false, true] {
+            let conn = testutil::conn();
+            let owner = account(&conn, "me@example.com", &"ab".repeat(16));
+            let shared = "cd".repeat(16);
+            let mailbox = account(&conn, "team@example.com", &shared);
+            conn.execute(
+                "UPDATE accounts SET mail_protocol = 'jmap', jmap_account_id = 't1',
+                        settings_json = json_set(settings_json,
+                            '$.connection.oauthLoginEmail', 'me@example.com')
+                 WHERE id = ?1",
+                [mailbox],
+            )
+            .unwrap();
+            let config = |id| repo::accounts::get_config(&conn, id).unwrap().unwrap();
+            assert!(config(mailbox).jmap_shared_mailbox());
+            let (theirs, ours) = ([5u8; 16], [6u8; 16]);
+            for (id, origin) in [(theirs, [9; 16]), (ours, OWN)] {
+                let send = repo::synced_sends::Shared {
+                    account_id: mailbox,
+                    message_id: "plans@example.com",
+                    send_at: 4_000_000_000_000,
+                    origin: &sync_id_hex(&origin),
+                    draft_ref: Some("E1"),
+                    state: "scheduled",
+                    error: None,
+                    claimed_by: None,
+                    claim_until: None,
+                    sending: None,
+                };
+                repo::synced_sends::put_shared(&conn, &sync_id_hex(&id), &send, 0).unwrap();
+            }
+            let local = || {
+                let mirror = super::super::store::load_mirror(&conn).unwrap();
+                snapshot(&conn, &Names::default(), &mirror, (OWN, json!({}))).unwrap()
+            };
+            let clock = Clock::new(OWN, None);
+            let track = || super::super::store::track(&conn, &local(), &clock).unwrap();
+            // The server has all of it.
+            track();
+            for (id, entry) in &local() {
+                mirror_row(&conn, id, entry);
+            }
+            conn.execute("DELETE FROM device_sync_outbox", []).unwrap();
+            assert_eq!(track(), 0);
+
+            if heard_from_another {
+                let id = sync_id_bytes(&shared).unwrap();
+                let previous = local().remove(&id);
+                let next = None;
+                apply_incoming(&conn, id, Incoming { previous, next });
+            } else {
+                let group = super::super::GroupView {
+                    me: Some(sync_id_hex(&OWN)),
+                    reach: super::super::scheduled::Reach::Usable,
+                    others: true,
+                };
+                let (mailbox, owner) = (config(mailbox), config(owner));
+                crate::unshared_drafts::move_unsent(&conn, &mailbox, &owner, &group).unwrap();
+                // A run before the mailbox is gone doesn't take it on again.
+                let server_has = super::super::store::mirrored_entry(&conn, &theirs).unwrap();
+                let waiting = BTreeMap::from([(theirs, server_has.unwrap())]);
+                let now = local();
+                apply(&conn, &BTreeMap::new(), &waiting, &now, &now).unwrap();
+                repo::accounts::delete(&conn, mailbox.id).unwrap();
+            }
+            track();
+            let outbox = super::super::store::load_outbox(&conn).unwrap();
+            assert!(!outbox.contains_key(&theirs), "{heard_from_another}");
+            // This device's own goes from the others with its mailbox.
+            assert!(outbox[&ours].content.entry().is_none());
+        }
+    }
+
     #[test]
     fn a_snooze_waits_for_its_conversations_mail() {
         let account = "cc".repeat(16);
@@ -3364,6 +3630,50 @@ mod tests {
         id
     }
 
+    /// What an account is sending ends when another device changed its user
+    /// name or a server, before the account starts over there. A change of the
+    /// connection alone reaches the same server, where it goes on (#1443).
+    #[test]
+    fn an_account_moved_to_another_server_ends_its_sends_first() {
+        let sync_id = "e6".repeat(16);
+        let id = sync_id_bytes(&sync_id).unwrap();
+        let other_security = json!(crate::models::ConnectionSecurity::Starttls);
+        for (field, value, ends) in [
+            ("username", json!("other"), true),
+            ("smtpHost", json!("smtp.elsewhere.example"), true),
+            ("incomingHost", json!("imap.elsewhere.example"), true),
+            ("smtpSecurity", other_security, false),
+        ] {
+            let conn = testutil::conn();
+            let here = account(&conn, "ana@example.com", &sync_id);
+            let config = repo::accounts::get_config(&conn, here).unwrap().unwrap();
+            let before = account_body(&config, &Settings::default(), 0).unwrap();
+            let mut after = before.clone();
+            let changed = if ends {
+                &mut after[field]
+            } else {
+                &mut after["settings"]["connection"][field]
+            };
+            assert!(!changed.is_null() && *changed != value, "{field}");
+            *changed = value;
+            let applied = apply_incoming(
+                &conn,
+                id,
+                Incoming {
+                    previous: Some(entry(ACCOUNT, before)),
+                    next: Some(entry(ACCOUNT, after)),
+                },
+            );
+            let restarts = FollowUp::RestartAccount(here);
+            let expected = if ends {
+                vec![FollowUp::EndSends(here), restarts]
+            } else {
+                vec![restarts]
+            };
+            assert_eq!(applied.follow_ups, expected, "{field}");
+        }
+    }
+
     #[test]
     fn an_account_signed_in_with_kerberos_arrives_ready_to_try_this_computers() {
         let sync_id = "e5".repeat(16);
@@ -3628,6 +3938,41 @@ mod tests {
         assert!(!merged.push);
         assert_eq!(merged.connection.proxy, AccountProxy::Direct);
         assert_eq!(merged.connection.server_timeout_secs, Some(120));
+    }
+
+    /// The name chosen for the sign-in address goes to the user's other
+    /// devices, and so does clearing it (#1219).
+    #[test]
+    fn the_sign_in_address_name_travels_with_the_account() {
+        let conn = testutil::conn();
+        let id = account(&conn, "me@example.com", &"b".repeat(32));
+        let mut config = repo::accounts::get_config(&conn, id).unwrap().unwrap();
+        config.settings.sender_name = Some("Alex Rivera".into());
+        let body = account_body(&config, &Settings::default(), 0).unwrap();
+        assert_eq!(body["settings"]["senderName"], "Alex Rivera", "{body}");
+        let here = config.settings.clone();
+        let mut synced = here.clone();
+        synced.sender_name = Some("Alex R.".into());
+        assert_eq!(
+            merged_account_settings(&here, &synced)
+                .sender_name
+                .as_deref(),
+            Some("Alex R.")
+        );
+
+        // A cleared name is written as null, so the server's copy of the old
+        // one isn't carried over as a field this version doesn't know.
+        config.settings.sender_name = None;
+        let body = account_body(&config, &Settings::default(), 0).unwrap();
+        assert!(body["settings"]["senderName"].is_null(), "{body}");
+        assert!(
+            body["settings"]
+                .as_object()
+                .unwrap()
+                .contains_key("senderName")
+        );
+        synced.sender_name = None;
+        assert_eq!(merged_account_settings(&here, &synced).sender_name, None);
     }
 
     #[test]

@@ -11,7 +11,7 @@ export global MessageColors {
         : dark ? AppTheme.dark-surface : AppTheme.light-surface;
     out property <color> foreground: self.use-original ? #202120
         : dark ? AppTheme.dark-text : AppTheme.light-text;
-    out property <color> link: dark ? AppTheme.dark-primary.mix(white, 0.62) : AppTheme.light-primary;
+    out property <color> link: dark ? AppTheme.dark-link : AppTheme.light-link;
     callback refresh();
     callback choose(string);
     changed preference => { self.original = false; self.refresh(); }

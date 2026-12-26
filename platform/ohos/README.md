@@ -94,8 +94,9 @@ The port builds in two flavours, chosen with `SCAN_KIT`.
   flavour scans QR codes on phones and tablets. Its minimum is HarmonyOS
   `6.1.0(23)`.
 - **OpenHarmony** (`SCAN_KIT=openharmony`) compiles it with the OpenHarmony
-  SDK. Scan Kit is not part of that SDK, so this flavour has no scanner, and
-  Sync still pairs through codes and displayed QR codes. The profile keeps
+  SDK. Scan Kit is not part of that SDK, so this flavour looks for the QR code
+  with `rqrr`, in a photo from Camera Kit's system camera picker or a picture
+  from the gallery. The profile keeps
   `compatibleSdkVersion: '18'` for its build, but the port's packaging keeps
   the HarmonyOS manifest coordinates the device loads, so the packaged hap
   still carries the HarmonyOS minimum. There is no OpenHarmony phone target
@@ -123,7 +124,7 @@ hdc file send platform/ohos/build/flectar_mail_ohos-signed.hap /data/local/tmp/f
 hdc shell "bm install -r -d -p /data/local/tmp/flectar.hap"
 hdc shell "aa start -a EntryAbility -b com.flectar.mail"
 
-# OpenHarmony, without a scanner. Codes and displayed QR codes still pair.
+# OpenHarmony, which finds QR codes in a photo or a picture.
 SCAN_KIT=openharmony APP=mail PROFILE=release CARGO_BUILD_JOBS=4 \
     sh platform/ohos/scripts/build-hap.sh
 ```
@@ -224,7 +225,9 @@ handled (and asserted) in the script, do not "simplify" them away:
 ## Runtime notes
 
 - **Logs**: `hdc shell "hilog -T slint-ohos,flectar-mail"` for the backend and
-  application, `-T JSAPP` for the ArkTS console.
+  application, `-T JSAPP` for the ArkTS console. A debug build shows the app's
+  own messages in full. For those of a library, add it to `OWN_CRATES` in
+  `src/app_log.rs`.
 - **GPU rendering**: the femtovg/wgpu path (EGL/GLES) is attempted by default
   and falls back to the software renderer automatically — before the surface
   exists, after a failed attach, and permanently once an attach failed. Local
@@ -263,7 +266,9 @@ handled (and asserted) in the script, do not "simplify" them away:
   keyboard events are translated (key codes to text, modifiers, auto-repeat)
   in `backend/src/xcomponent.rs`, and wheel/touchpad axis events reach the
   same module through the XComponent UI input callback (Slint's flickables
-  then scroll without any application-side change).
+  then scroll without any application-side change). ArkUI reports the left
+  button of a mouse as a touch and again as a mouse event, so the module passes
+  it on once, as the mouse's.
 - **Privacy**: Flectar publishes the app-specific policy at
   `https://flectar.com/mail/privacy/`. The shared app links it from the
   welcome screen and Settings > About, in the UI language. The port also shows
@@ -354,6 +359,35 @@ handled (and asserted) in the script, do not "simplify" them away:
   (`'Family', sans-serif|serif|monospace`), and renders it in the composer.
   Other form factors keep the default/serif/fixed-width choices and preserve a
   named font chosen on another device.
+- **File drops**: the XComponent takes files other apps drag onto it. While a
+  drag holds anything but text, links, HTML, a picture without a file or a
+  folder, it shows the copy badge and the shared UI shows where the files
+  would go (`dragHover`). The drop reads the FileUri entries, or the older File
+  records, and opens every file at once, since the drop lets the app read
+  them only while it lasts. The page then copies them as the picker copies
+  several: into the app cache under generated names, within the free space.
+  Rust removes each copy once the message no longer needs it
+  (`filesDropped`), and a drop that couldn't be copied says why in the open
+  message or at the foot of the window (`dropFailed`). Files dropped on an
+  open message attach (or insert as pictures in rich text); files dropped on
+  the main window start a new message with them.
+- **Selection magnifier**: while a finger drags a selection in the compose
+  editor, the host shows ArkUI's native magnifier (`UIContext.getMagnifier()`,
+  API 22 and later) bound to the XComponent, as ArkUI's text fields do for
+  touch. It appears once the finger has moved off where it pressed, at the
+  finger's x on the line being selected, and goes when the finger lifts or the
+  page disappears. A mouse or touchpad drag shows none.
+- **QR scanning**: HarmonyOS uses Scan Kit. On OpenHarmony, the Sync scan
+  button offers **Take a photo** (Camera Kit's system camera picker) and
+  **Choose a picture** (the system's photo picker). Neither needs a
+  permission. The words come from the app, so they follow its language. Image
+  Kit decodes the picture off the UI thread, to at most 3200 pixels on the
+  longer side, so every format the device reads works, HEIC included. The
+  page hands the pixels to the NAPI `findQrCode` hook, and `rqrr` looks for
+  the code on a thread of its own, at half, full and double size in turn. The
+  photo is written to the app's cache and removed after decoding, or at the
+  next start when the app stopped in between. A picture from the gallery isn't
+  copied.
 - **Spell checking**: OpenHarmony has no system spell-checking service for
   third-party apps, so the app bundles the `en_US` Hunspell dictionary from
   `resources/spelling/en_US` and checks with `flectar-spell`. The host names
@@ -421,9 +455,25 @@ HarmonyOS 7.0.0.111 (API 26), 2-in-1 (HUAWEI MateBook Pro):
   populates from `/system/fonts`, the chosen font is saved as the new-message
   default, and the composer Font menu applies a system family to selected
   text (verified with FT GreisSans and FT KliphSerif).
+- File drops: a file from Files dropped on the main window starts a new
+  message with it under its own name, files dropped on an open message attach
+  (two at once too), a picture from Gallery goes into the text, a folder or
+  dragged text does nothing, and removing an attachment deletes the app's copy.
 - NetStack's system certificate checks on API 26 (`backend=system`), the
   foreground state flipping on Home and return, and a custom-scheme callback
   reaching the broker (a callback with no waiting sign-in is rejected).
+
+OpenHarmony 6.0.2.130 (API 22), foldable phone (HUAWEI Mate X7):
+
+- Native text-selection magnifier: once a finger dragging the selection in the
+  composer moves past the touch slop, the magnifier shows the selected line at
+  the finger's x, and it goes when the finger lifts while the selection stays
+  highlighted. A long press, a smaller move or a mouse drag shows none.
+- OpenHarmony QR scanning, in its first version: the Sync scan action showed
+  its menu, taking a photo opened Camera Kit's system camera picker, and
+  scanning a pairing QR shown on another screen and approving the new device
+  completed the join flow. A code that isn't for pairing was rejected as not
+  a Flectar Mail Sync code.
 
 ## Known limitations
 
@@ -432,8 +482,9 @@ HarmonyOS 7.0.0.111 (API 26), 2-in-1 (HUAWEI MateBook Pro):
   installs only with a signing profile whose `acls.allowed-acls` lists it.
 - Backup and snapshot import and multi-account setups are not yet exercised on
   device.
-- The clipboard carries text and HTML only, so pictures can't be pasted, and
-  nothing can be dragged in.
+- The clipboard carries text and HTML only, so pictures can't be pasted.
+- Drops take files from other apps. Text, links and pictures without a file
+  can't be dropped, and folders are left out.
 - The soft keyboard is summoned explicitly (Alt+Shift on 2-in-1) because the
   system suppresses it for native surfaces with a physical keyboard.
 - Alternate app icons need API 26, so Settings offers them only from there,
@@ -455,6 +506,9 @@ HarmonyOS 7.0.0.111 (API 26), 2-in-1 (HUAWEI MateBook Pro):
   chosen in Settings.
 - The email renderer runs on the CPU (upstream enables the GPU path only on
   desktop).
+- On OpenHarmony, choosing a picture from the gallery, decoding with Image Kit
+  and the removal of a leftover photo at the next start are not yet exercised
+  on device.
 - AI agents are offered on 2-in-1 devices only, and answer only while
   Flectar Mail stays open. MCP apps use the Streamable HTTP address the AI
   agents page shows, which changes each time the app starts or access is

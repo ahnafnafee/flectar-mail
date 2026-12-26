@@ -6,6 +6,7 @@
 //! from accumulating one closure per setting.
 
 use super::*;
+use flectar_mail_core::models::{CustomTheme, SwipeAction};
 
 /// Account colors, short names, profiles and mail-list markers.
 pub(super) fn apply_account_presentation_settings(
@@ -1110,6 +1111,41 @@ pub(super) fn register_settings_preference_callbacks(
     });
 
     let app_weak = app.as_weak();
+    let state_for_swipes = Rc::clone(state);
+    let runtime_for_swipes = runtime.clone();
+    app.global::<SwipeSettings>().on_choose(move |left, right| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        let (Some(left_action), Some(right_action)) =
+            (SwipeAction::parse(&left), SwipeAction::parse(&right))
+        else {
+            return;
+        };
+        let swipes = app.global::<SwipeSettings>();
+        let previous = (swipes.get_left(), swipes.get_right());
+        swipes.set_left(left);
+        swipes.set_right(right);
+        let Some(core) = state_for_swipes.borrow().core.clone() else {
+            app.set_sync_status(UiMessage::plain(
+                "Message list preference updated for this session.",
+            ));
+            return;
+        };
+        match runtime_for_swipes.block_on(core.set_swipe_actions(left_action, right_action)) {
+            Ok(()) => app.set_sync_status(UiMessage::plain("Message list preference saved.")),
+            Err(error) => {
+                swipes.set_left(previous.0);
+                swipes.set_right(previous.1);
+                app.set_sync_status(UiMessage::detail(
+                    "Could not save message list preference: {}",
+                    error,
+                ));
+            }
+        }
+    });
+
+    let app_weak = app.as_weak();
     let state_for_spelling = Rc::clone(state);
     let runtime_for_spelling = runtime.clone();
     app.on_save_spelling_enabled(move |enabled| {
@@ -1306,6 +1342,22 @@ pub(super) fn register_settings_preference_callbacks(
         profile.id.into()
     });
 
+    let checked = |app: &AppWindow| {
+        app.get_profile_members()
+            .iter()
+            .filter(|member| member.checked)
+            .map(|member| member.id)
+            .collect::<Vec<_>>()
+    };
+    let prepared = Rc::new(RefCell::new(Vec::new()));
+    let app_weak = app.as_weak();
+    let members_opened = Rc::clone(&prepared);
+    app.global::<ProfileEditor>().on_members_changed(move || {
+        app_weak
+            .upgrade()
+            .is_some_and(|app| checked(&app) != *members_opened.borrow())
+    });
+
     let app_weak = app.as_weak();
     app.on_prepare_profile_members(move |profile_id, checked_account| {
         let Some(app) = app_weak.upgrade() else {
@@ -1333,6 +1385,7 @@ pub(super) fn register_settings_preference_callbacks(
             })
             .collect::<Vec<_>>();
         app.set_profile_members(ModelRc::new(VecModel::from(rows)));
+        *prepared.borrow_mut() = checked(&app);
     });
 
     let app_weak = app.as_weak();
@@ -1537,22 +1590,21 @@ pub(super) fn register_settings_preference_callbacks(
     });
 
     let app_weak = app.as_weak();
-    let sidebar_state = Rc::clone(state);
-    let sidebar_runtime = runtime.clone();
-    app.on_save_mail_sidebar_width(move |width| {
+    let state_for_sidebar_width = Rc::clone(state);
+    let runtime_for_sidebar_width = runtime.clone();
+    app.global::<crate::SidebarPane>().on_save(move |width| {
         let Some(app) = app_weak.upgrade() else {
             return;
         };
-        let width = flectar_mail_core::models::normalized_mail_sidebar_width(width.round() as i64);
-        app.set_mail_sidebar_width(width as f32);
-        let core = sidebar_state.borrow().core.clone();
-        if let Some(core) = core
-            && let Err(error) = sidebar_runtime.block_on(core.set_mail_sidebar_width(width))
+        // The interface says 0 for the look's own width.
+        let width = (width > 0.0).then_some(width.round() as i64);
+        let Some(core) = state_for_sidebar_width.borrow().core.clone() else {
+            return;
+        };
+        if let Err(error) =
+            runtime_for_sidebar_width.block_on(core.set_workspace_sidebar_width(width))
         {
-            app.set_sync_status(UiMessage::detail(
-                "Could not save folder sidebar width: {}",
-                error,
-            ));
+            app.set_sync_status(UiMessage::detail("Could not save the sidebar: {}", error));
         }
     });
 

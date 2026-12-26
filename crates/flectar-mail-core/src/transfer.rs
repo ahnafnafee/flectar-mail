@@ -18,10 +18,14 @@ use crate::mail_import::{Uploaded, Uploads};
 use crate::models::{
     ActionKind, ActionTarget, ForwardedMessage, MailProtocol, PerformActionArgs, now_ms, roles,
 };
+use crate::waiting::large_step;
 use crate::{imap, jmap, queue, sync};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashMap;
 use std::time::Duration;
+
+mod save;
+pub use save::SavedMessages;
 
 /// Tries at a stage that failed for want of a connection before the
 /// transfer gives up.
@@ -65,19 +69,29 @@ enum Next {
     },
 }
 
+/// What [`Core::transfer_mail`](crate::Core::transfer_mail) did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Transferring {
+    /// How many messages are on their way.
+    pub started: usize,
+    /// The messages a move left where they are, because a folder they are in
+    /// doesn't let them out.
+    pub refused: Vec<i64>,
+}
+
 impl crate::Core {
     /// Copies or moves mail to a folder of another account. Mail of the
-    /// folder's own account and drafts are left out. Returns how many
-    /// messages are on their way.
+    /// folder's own account, drafts, and mail a move may not take out of its
+    /// folders are left out.
     pub async fn transfer_mail(
         &self,
         target: ActionTarget,
         folder_id: i64,
         is_move: bool,
-    ) -> Result<usize> {
+    ) -> Result<Transferring> {
         self.credentials.ask_again();
         let now = now_ms();
-        let started = self
+        let transferring = self
             .db
             .write(move |conn| {
                 let tx = conn.transaction()?;
@@ -96,6 +110,9 @@ impl crate::Core {
                         folder.path
                     )));
                 }
+                if !folder.mail_rights.add {
+                    return Err(CoreError::NotAllowed(ActionKind::Copy));
+                }
                 // Graph's create-message endpoint creates drafts. It can't
                 // preserve an imported message as received or sent mail.
                 if repo::accounts::protocol(&tx, folder.account_id)? == Some(MailProtocol::Graph) {
@@ -103,34 +120,47 @@ impl crate::Core {
                         "Copying messages from another account into a Microsoft Graph mailbox isn't supported.".into(),
                     ));
                 }
-                let mut started = 0;
+                let mut transferring = Transferring::default();
+                // What Drafts has of a conversation stays in its account.
+                if let ActionTarget::Drafts(thread_ids) = &target {
+                    for thread_id in thread_ids {
+                        let drafts = repo::threads::drafts_of(&tx, *thread_id)?;
+                        transferring.refused.extend(drafts);
+                    }
+                }
                 for mut source in transfer_sources(&tx, &target)? {
                     if source.source_account_id == folder.account_id {
                         continue;
                     }
-                    if is_move
-                        && repo::accounts::protocol(&tx, source.source_account_id)?
-                            == Some(MailProtocol::OutlookGraph)
-                    {
-                        return Err(sync::graph::unsupported("Moving mail from this account"));
+                    // A move takes the original out of every folder it is in.
+                    if is_move {
+                        let id = source.source_message_id;
+                        let folders = crate::folder_ids(&tx, id)?;
+                        if !repo::rights::can_refile(&tx, id, &folders, &[])? {
+                            transferring.refused.push(id);
+                            continue;
+                        }
                     }
                     source.target_folder_id = folder_id;
                     source.is_move = is_move;
                     if repo::transfers::insert(&tx, &source, now)?.is_some() {
-                        started += 1;
+                        transferring.started += 1;
                     }
                 }
-                if started > 0 {
+                if transferring.started == 0 && !transferring.refused.is_empty() {
+                    return Err(CoreError::NotAllowed(ActionKind::Move));
+                }
+                if transferring.started > 0 {
                     repo::folders::mark_moved_to(&tx, folder_id, now)?;
                 }
                 tx.commit()?;
-                Ok(started)
+                Ok(transferring)
             })
             .await?;
-        if started > 0 {
+        if transferring.started > 0 {
             self.transfers.notify_one();
         }
-        Ok(started)
+        Ok(transferring)
     }
 
     /// Long-lived loop: runs transfers as they come due, one at a time, and
@@ -149,8 +179,8 @@ impl crate::Core {
                 .await
             {
                 Ok(Some(transfer)) => {
-                    self.run_transfer(run.get_or_insert_with(Run::default), transfer)
-                        .await;
+                    let run = run.get_or_insert_with(Run::default);
+                    large_step(self.run_transfer(run, transfer)).await;
                     continue;
                 }
                 Ok(None) => {}
@@ -426,31 +456,58 @@ impl crate::Core {
         message_id: i64,
         source: &Source,
     ) -> Result<Vec<u8>> {
-        let raw = match source.full_original() {
-            Some(path) => {
-                self.read_original(
-                    source.account_id,
-                    message_id,
-                    path,
-                    crate::MAX_CACHED_MESSAGE_BYTES,
-                    "original message",
-                )
-                .await?
+        match self.kept_original(message_id, source).await? {
+            Some(raw) => Ok(raw),
+            None => self.original_from_server(run, source).await,
+        }
+    }
+
+    /// The source's raw message from the file this app keeps of it, or `None` for its server to
+    /// be asked: when there is no such file, and when it's gone or can't be read. The server's
+    /// copy of mail sent from here may lack its Bcc field.
+    async fn kept_original(&self, message_id: i64, source: &Source) -> Result<Option<Vec<u8>>> {
+        let Some(path) = source.full_original() else {
+            return Ok(None);
+        };
+        let read = self
+            .read_original(
+                source.account_id,
+                message_id,
+                path,
+                crate::MAX_CACHED_MESSAGE_BYTES,
+                "original message",
+            )
+            .await;
+        match (read, source.protocol) {
+            (Ok(raw), _) => Ok(Some(raw)),
+            // The first was asked for it again already, and the other has no server.
+            (Err(error), MailProtocol::Pop3 | MailProtocol::Local) => Err(error),
+            (Err(error), _) => {
+                tracing::warn!(message_id, %error, "a kept original could not be read");
+                Ok(None)
             }
-            None => match source.protocol {
-                MailProtocol::Imap => self.fetch_from_imap(run, source).await?,
-                MailProtocol::Jmap => self.fetch_from_jmap(run, source).await?,
-                MailProtocol::Gmail => self.fetch_from_gmail(run, source).await?,
-                MailProtocol::OutlookGraph => {
-                    return Err(sync::graph::unsupported("Fetching original messages"));
-                }
-                MailProtocol::Pop3 | MailProtocol::Local => {
-                    return Err(CoreError::NotFound("the message's original".into()));
-                }
-                MailProtocol::Exchange | MailProtocol::Graph => {
-                    self.fetch_from_exchange(run, source).await?
-                }
-            },
+        }
+    }
+
+    async fn original_from_server(&self, run: &mut Run, source: &Source) -> Result<Vec<u8>> {
+        let raw = match source.protocol {
+            MailProtocol::Imap => self.fetch_from_imap(run, source).await?,
+            MailProtocol::Jmap => self.fetch_from_jmap(run, source).await?,
+            MailProtocol::Gmail => self.fetch_from_gmail(run, source).await?,
+            MailProtocol::Pop3 | MailProtocol::Local => {
+                return Err(CoreError::NotFound("the message's original".into()));
+            }
+            MailProtocol::Exchange | MailProtocol::Graph => {
+                self.fetch_from_exchange(run, source).await?
+            }
+            MailProtocol::OutlookGraph => {
+                let remote = source
+                    .graph_id
+                    .as_deref()
+                    .ok_or_else(|| CoreError::NotFound("the message's Outlook ID".into()))?;
+                let config = self.folder_account_config(source.account_id).await?;
+                sync::graph::download_original(&self.sync_ctx(), &config, remote).await?
+            }
         };
         if raw.len() > crate::MAX_CACHED_MESSAGE_BYTES {
             return Err(CoreError::Other("the message is too large".into()));
@@ -511,6 +568,9 @@ impl crate::Core {
             let current = match *selected {
                 Some((selected_id, current)) if selected_id == folder_id => current,
                 _ => {
+                    // Whatever was open closes, also when this folder is
+                    // refused (RFC 9051 6.3.2).
+                    *selected = None;
                     let mailbox = imap::select(session, &folder.path).await?;
                     let current =
                         folder.uidvalidity.is_some() && folder.uidvalidity == mailbox.uid_validity;
@@ -800,6 +860,7 @@ struct Source {
     jmap_blob_id: Option<String>,
     gm_msgid: Option<String>,
     ews_id: Option<String>,
+    graph_id: Option<String>,
 }
 
 impl Source {
@@ -808,7 +869,7 @@ impl Source {
             .query_row(
                 "SELECT m.account_id, a.mail_protocol, m.folder_id, m.uid, m.message_id,
                         m.size, m.raw_path, m.is_outgoing, m.jmap_blob_id, m.gm_msgid,
-                        m.ews_id
+                        m.ews_id, m.graph_id
                  FROM messages m JOIN accounts a ON a.id = m.account_id
                  WHERE m.id = ?1",
                 params![message_id],
@@ -825,6 +886,7 @@ impl Source {
                         jmap_blob_id: row.get(8)?,
                         gm_msgid: row.get(9)?,
                         ews_id: row.get(10)?,
+                        graph_id: row.get(11)?,
                     })
                 },
             )
@@ -845,15 +907,16 @@ impl Source {
 fn forwarded_messages(conn: &Connection, target: &ActionTarget) -> Result<Vec<ForwardedMessage>> {
     let (sql, ids) = match target {
         ActionTarget::Threads(ids) => (
-            "SELECT id, account_id, thread_id, COALESCE(subject, '') FROM messages
+            "SELECT id, account_id, thread_id, COALESCE(subject, ''), date FROM messages
              WHERE thread_id = ?1 AND is_draft = 0 ORDER BY date, id",
             ids,
         ),
         ActionTarget::Messages(ids) => (
-            "SELECT id, account_id, thread_id, COALESCE(subject, '') FROM messages
+            "SELECT id, account_id, thread_id, COALESCE(subject, ''), date FROM messages
              WHERE id = ?1 AND is_draft = 0",
             ids,
         ),
+        ActionTarget::Drafts(_) => return Ok(Vec::new()),
     };
     let mut statement = conn.prepare_cached(sql)?;
     let mut messages = Vec::new();
@@ -864,6 +927,7 @@ fn forwarded_messages(conn: &Connection, target: &ActionTarget) -> Result<Vec<Fo
                 account_id: row.get(1)?,
                 thread_id: row.get(2)?,
                 subject: row.get(3)?,
+                date: row.get(4)?,
             })
         })?;
         for message in rows {
@@ -889,6 +953,7 @@ fn transfer_sources(conn: &Connection, target: &ActionTarget) -> Result<Vec<NewT
              FROM messages WHERE id = ?1 AND is_draft = 0",
             ids,
         ),
+        ActionTarget::Drafts(_) => return Ok(Vec::new()),
     };
     let mut statement = conn.prepare_cached(sql)?;
     let mut sources = Vec::new();
@@ -916,7 +981,10 @@ fn transfer_sources(conn: &Connection, target: &ActionTarget) -> Result<Vec<NewT
 /// asked to slow down.
 fn retryable(error: &CoreError) -> bool {
     match error {
-        CoreError::Network(_) | CoreError::Offline | CoreError::RateLimited { .. } => true,
+        CoreError::Network(_)
+        | CoreError::NotConnected(_)
+        | CoreError::Offline
+        | CoreError::RateLimited { .. } => true,
         CoreError::Imap(reason) | CoreError::Jmap(reason) => queue::is_connection_failure(reason),
         _ => false,
     }

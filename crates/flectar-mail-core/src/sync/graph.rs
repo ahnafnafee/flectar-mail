@@ -751,8 +751,12 @@ async fn fetch_body(api: &GraphMail<'_>, id: i64) -> Result<()> {
     result
 }
 
-async fn download_body(api: &GraphMail<'_>, id: i64, remote: &str) -> Result<()> {
-    let account = api.account.id;
+pub(crate) async fn download_original(
+    ctx: &SyncCtx,
+    account: &AccountConfig,
+    remote: &str,
+) -> Result<Vec<u8>> {
+    let api = GraphMail { ctx, account };
     let token = api.token().await?;
     // The message's MIME contains the body and attachment part IDs together.
     // This keeps inline images, embedded messages and calendar parts intact.
@@ -766,7 +770,12 @@ async fn download_body(api: &GraphMail<'_>, id: i64, remote: &str) -> Result<()>
         .await?,
     )
     .await?;
-    let raw = crate::http_body::bytes(response, MESSAGE_BYTES, "Outlook message MIME").await?;
+    crate::http_body::bytes(response, MESSAGE_BYTES, "Outlook message MIME").await
+}
+
+async fn download_body(api: &GraphMail<'_>, id: i64, remote: &str) -> Result<()> {
+    let account = api.account.id;
+    let raw = download_original(api.ctx, api.account, remote).await?;
     let parsed = ingest::parse_or_text(&raw);
     let calendars = ingest::calendar_parts(&parsed);
     let path = api
@@ -1410,7 +1419,7 @@ async fn run_mail_changes(api: &GraphMail<'_>, inflight: &mut Option<i64>) -> Re
                 });
             }
             Err(error @ CoreError::RateLimited { .. }) => {
-                crate::queue::defer_limited(ctx, id, &error).await?;
+                crate::queue::defer_limited(ctx, &[id], &error).await?;
                 *inflight = None;
                 return Err(error);
             }
@@ -1479,7 +1488,7 @@ async fn run_send_actions(api: &GraphMail<'_>, inflight: &mut Option<i64>) -> Re
                 let event_message = message.clone();
                 let state = match &error {
                     CoreError::RateLimited { .. } => {
-                        crate::queue::defer_limited(ctx, id, &error).await?;
+                        crate::queue::defer_limited(ctx, &[id], &error).await?;
                         *inflight = None;
                         return Err(error);
                     }
@@ -1601,6 +1610,7 @@ pub(super) fn spawn(
 struct Wake {
     sync: bool,
     sends: bool,
+    network_back: bool,
 }
 
 fn command(
@@ -1617,6 +1627,7 @@ fn command(
             waiters.extend(complete);
         }
         Some(SyncCmd::RunActions) => wake.sends = true,
+        Some(SyncCmd::NetworkBack) => wake.network_back = true,
         Some(SyncCmd::FetchBody { message_id }) => {
             let _ = bodies.try_send(message_id);
         }
@@ -1638,10 +1649,12 @@ async fn run_actor(
     let mut wake = Wake {
         sync: true,
         sends: true,
+        network_back: false,
     };
     let mut next = None;
     let mut discovery = None;
     let mut settings_open = true;
+    let mut needs_reauth = false;
     let mut backoff = pacing::Backoff::default();
     if wait_for_turn(ctx, account, &mut commands, &mut waiters).await {
         'actor: loop {
@@ -1659,6 +1672,12 @@ async fn run_actor(
                     break 'actor;
                 }
             }
+            // A reconnect may arrive while a sign-in is still in flight.
+            // Apply it only after that attempt and any server pause finish.
+            if std::mem::take(&mut wake.network_back) && !needs_reauth {
+                wake.sync = true;
+                wake.sends = true;
+            }
             if !wake.sync && !wake.sends {
                 tokio::select! {
                     cmd = commands.recv() => {
@@ -1673,7 +1692,10 @@ async fn run_actor(
                             Some(at) => tokio::time::sleep_until(at).await,
                             None => pending().await,
                         }
-                    } => wake = Wake { sync: true, sends: true },
+                    } => {
+                        wake.sync = true;
+                        wake.sends = true;
+                    }
                 }
                 continue;
             }
@@ -1723,6 +1745,9 @@ async fn run_actor(
             let settings_snapshot = settings.borrow_and_update().clone();
             match result {
                 Ok((more_sends, done)) => {
+                    if done.is_some() {
+                        needs_reauth = false;
+                    }
                     backoff.reset();
                     if ctx.pace.account(account).paused().is_none() {
                         ctx.pace.account(account).reached();
@@ -1749,6 +1774,7 @@ async fn run_actor(
                 }
                 Err(error @ (CoreError::NeedsReauth | CoreError::Auth(_))) => {
                     let message = error.to_string();
+                    needs_reauth = true;
                     set_state_error(ctx, account, "needs_reauth", &message).await;
                     complete_sync(&mut completing, Err(message));
                     next = None;

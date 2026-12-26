@@ -139,11 +139,7 @@ impl Controller {
         else {
             return;
         };
-        app.set_search_query(query.as_str().into());
-        app.invoke_search_changed(query.into());
-        if self.state.borrow().scope != Scope::UNIFIED_INBOX {
-            app.invoke_select_scope(Scope::UNIFIED_INBOX.into());
-        }
+        mail_view_model::go_to(&app, &self.state, Scope::UNIFIED_INBOX, &query, None);
     }
 
     /// Opens the dialog for keeping the list's search in the sidebar.
@@ -151,17 +147,19 @@ impl Controller {
         let Some(app) = self.app.upgrade() else {
             return;
         };
-        let (query, active) = {
+        let (name, query, active) = {
             let state = self.state.borrow();
             (
                 state.query.trim().to_owned(),
+                // It opens from the Inbox, so it names the folder it looked in.
+                mail::scoped_search_query_for_scope(&state.query, state.scope),
                 state.account_presentation.active_profile.clone(),
             )
         };
         if query.is_empty() {
             return;
         }
-        self.fill(&app, "save", -1, &query, &query, active.as_deref());
+        self.fill(&app, "save", -1, &name, &query, active.as_deref());
     }
 
     fn start_edit(&self, id: i64) {
@@ -269,7 +267,10 @@ impl Controller {
         let Some(app) = self.app.upgrade() else {
             return;
         };
-        let id = i64::from(app.global::<SavedSearchUi>().get_id());
+        let ui = app.global::<SavedSearchUi>();
+        // So that the same failure as before asks again too.
+        ui.set_error("".into());
+        let id = i64::from(ui.get_id());
         self.change(move |core| async move { core.delete_saved_search(id).await });
     }
 

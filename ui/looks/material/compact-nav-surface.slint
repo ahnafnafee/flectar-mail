@@ -1,7 +1,11 @@
 import { M3 } from "m3.slint";
+import { LayoutMetrics } from "../../design-system.slint";
 
-// Material 3 Expressive's short navigation bar. The shared shell handles
-// the space needed by the system navigation area.
+// What the navigation at the bottom of a phone stands on in the Material look
+// (docs/design-system.md, Looks): Material 3's short navigation bar, a bar
+// across the window in the color it is given (NavigationBarTokens). Its color
+// alone parts it from the content, with no line over it, and the destinations
+// share its width equally.
 export component CompactNavSurface inherits Rectangle {
     // The colors the window gives the bar.
     in property <color> fill;
@@ -16,21 +20,9 @@ export component CompactNavSurface inherits Rectangle {
 
     background: M3.surface-container;
 
-    Rectangle {
-        x: 0px;
-        y: 0px;
-        width: parent.width;
-        height: 1px;
-        background: root.line;
-    }
-
-    // Each face centers its own icon and label in the full 64 dp. Widget
-    // padding would push the labels down into the system navigation area.
     HorizontalLayout {
-        x: 0px;
         y: 0px;
-        width: parent.width;
-        height: parent.height;
+        height: LayoutMetrics.compact-navigation-height;
 
         @children
     }

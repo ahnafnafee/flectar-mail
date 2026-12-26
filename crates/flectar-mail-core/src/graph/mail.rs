@@ -18,17 +18,28 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use url::Url;
 
+mod batch;
 mod changes;
 mod delta;
 mod upload;
 
+pub(crate) use batch::BATCH_MOST;
 pub(crate) use upload::{Upload, prepare};
 
 /// Room for the base64 encoding inside a 4 MiB single request.
 const MAX_MIME: usize = 3 * 1024 * 1024;
 
+/// What each request asks for. Immutable IDs stay the same when messages move,
+/// and a request without this gets the other kind.
+const PREFER: &str = r#"IdType="ImmutableId", odata.maxpagesize=50"#;
+
+/// The same for a change to a message, which would answer with all of it.
+const PREFER_MINIMAL: &str = r#"IdType="ImmutableId", return=minimal"#;
+
 enum Payload<'a> {
     Json(Value),
+    /// A change to a message.
+    Change(Value),
     Mime(&'a [u8]),
 }
 
@@ -73,8 +84,16 @@ fn refused(status: StatusCode) -> CoreError {
         status if status.is_client_error() && status != StatusCode::REQUEST_TIMEOUT => {
             CoreError::ExchangeRefused(format!("Microsoft Graph refused the request ({status})"))
         }
-        status => CoreError::Exchange(format!("Microsoft Graph request failed ({status})")),
+        status => CoreError::Network(format!("{ANSWERED}{status})")),
     }
+}
+
+const ANSWERED: &str = "Microsoft Graph request failed (";
+
+/// Whether a network error is an answer of the server, which has its status,
+/// and not a request that got none.
+pub(crate) fn is_answer(reason: &str) -> bool {
+    reason.starts_with(ANSWERED)
 }
 
 impl Mail {
@@ -136,15 +155,22 @@ impl Mail {
                     CoreError::Auth(_) => CoreError::ExchangeRefused(
                         "Microsoft rejected Graph authorization. Check the app registration and your organization's permissions.".into(),
                     ),
-                    CoreError::Offline => {
-                        CoreError::Network("could not connect to Microsoft's sign-in".into())
-                    }
+                    CoreError::Offline => CoreError::NotConnected(Box::new(CoreError::Network(
+                        "could not connect to Microsoft's sign-in".into(),
+                    ))),
                     other => other,
                 })
-        } else if self.shared.is_some() {
-            self.tokens.shared_graph_token(self.owner).await
         } else {
-            self.tokens.graph_mail_token(self.owner).await
+            let token = if self.shared.is_some() {
+                self.tokens.shared_graph_token(self.owner).await
+            } else {
+                self.tokens.graph_mail_token(self.owner).await
+            };
+            // Graph saw nothing of a request that got no token.
+            token.map_err(|error| match error {
+                CoreError::Offline => CoreError::NotConnected(Box::new(error)),
+                other => other,
+            })
         }
     }
 
@@ -161,9 +187,8 @@ impl Mail {
     }
 
     /// The URL builder and the pagination validator are the only sources of
-    /// request URLs. Immutable IDs must be requested on *every* call, even
-    /// when following a nextLink. A 401 is a definitive refusal, so one
-    /// fresh token can be tried without reapplying a successful change.
+    /// request URLs. A 401 is a definitive refusal, so one fresh token can be
+    /// tried without reapplying a successful change.
     async fn response(
         &self,
         method: Method,
@@ -175,13 +200,17 @@ impl Mail {
         for attempt in 0..2 {
             let token = self.token().await?;
             let (target, http) = transport(self.route, url.clone(), &token)?;
+            let prefer = match body {
+                Some(Payload::Change(_)) => PREFER_MINIMAL,
+                _ => PREFER,
+            };
             let mut request = http
                 .request(method.clone(), target)
                 .timeout(timeouts::scaled(timeouts::STANDARD))
                 .bearer_auth(&token)
-                .header("Prefer", r#"IdType="ImmutableId", odata.maxpagesize=50"#);
+                .header("Prefer", prefer);
             request = match &body {
-                Some(Payload::Json(value)) => request.json(value),
+                Some(Payload::Json(value) | Payload::Change(value)) => request.json(value),
                 Some(Payload::Mime(raw)) => request
                     .header("Content-Type", "text/plain")
                     .body(STANDARD.encode(raw)),
@@ -209,6 +238,9 @@ impl Mail {
             let response = match http.execute(request).await {
                 Ok(response) => response,
                 Err(error) if before.is_some() && !error.is_connect() => return Err(uncertain()),
+                Err(error) if error.is_connect() => {
+                    return Err(CoreError::NotConnected(Box::new(CoreError::Offline)));
+                }
                 Err(error) => return Err(transport_error(error)),
             };
             let status = response.status();

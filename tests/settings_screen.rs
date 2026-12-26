@@ -4,8 +4,9 @@
 
 use flectar_mail::{
     AccountRow, AppWindow, CalendarDescription, CalendarEditorCalendars, CalendarEditorForm,
-    CalendarEditorTarget, ComposerUi, EmailRow, InstalledFonts, MailListEntry, MailListNavigation,
-    MailNavigationTarget, MotionSettings, SearchChoice, TabRow, TabsUi,
+    CalendarEditorTarget, ComposerUi, EmailRow, InstalledFonts, LocalizedMessage, MailListEntry,
+    MailListNavigation, MailNavigationTarget, MotionSettings, SearchChoice, SwipeSettings, TabRow,
+    TabsUi,
 };
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
@@ -182,6 +183,7 @@ fn window(width: u32, height: u32) -> (AppWindow, Rc<MinimalSoftwareWindow>) {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
     let app = AppWindow::new().unwrap();
+    flectar_mail::form_focus::connect(&app);
     app.global::<MotionSettings>().set_enabled(false);
     app.global::<MailListNavigation>()
         .on_target(mail_navigation::target);
@@ -787,6 +789,55 @@ fn without_a_font_list_a_font_chosen_elsewhere_is_a_choice() {
     app.hide().unwrap();
 }
 
+/// Swipes work in the phone layout's list, so Settings has them there, and
+/// a search finds them there too.
+#[test]
+fn phones_choose_what_each_swipe_does() {
+    let (app, window) = window(390, 844);
+    app.on_settings_search_matches(|haystack, query| {
+        haystack
+            .to_lowercase()
+            .contains(&query.trim().to_lowercase())
+    });
+    let swipes = app.global::<SwipeSettings>();
+    swipes.set_left("snooze".into());
+    let chosen = Rc::new(RefCell::new(Vec::new()));
+    let log = chosen.clone();
+    swipes.on_choose(move |left, right| {
+        log.borrow_mut().push((left.to_string(), right.to_string()));
+    });
+    let draw = show(&window, &app);
+    app.set_settings_tab("General".into());
+    app.invoke_open_settings();
+    app.set_settings_general_tab(1);
+    draw();
+
+    // One further down the list than each side's own.
+    for value in ["Snooze", "Mark as read or unread"] {
+        let select = select_showing(&app, value).unwrap_or_else(|| panic!("no {value:?}"));
+        select.accessible_action(&AccessibilityAction::Default);
+        draw();
+        key(&app, Key::DownArrow);
+        key(&app, Key::Return);
+        draw();
+    }
+    let chosen = chosen.borrow();
+    let expected = [("spam", "toggle_read"), ("snooze", "toggle_star")];
+    assert_eq!(
+        *chosen,
+        expected.map(|(left, right)| (left.to_owned(), right.to_owned()))
+    );
+
+    search_settings(&app, "gesture");
+    draw();
+    assert!(shown(&app, "Swipe left"));
+    app.window().set_size(slint::PhysicalSize::new(1320, 800));
+    let draw = show(&window, &app);
+    draw();
+    assert!(!shown(&app, "Swipe left"));
+    app.hide().unwrap();
+}
+
 /// Types `query` into Settings' search, in place of what it held.
 fn search_settings(app: &AppWindow, query: &str) {
     let inner = WindowInner::from_pub(app.window());
@@ -895,6 +946,34 @@ fn settings_reopens_on_the_general_tab_last_seen() {
     draw();
     assert_eq!(tab_chosen(&app, "Composing"), Some(true));
     assert!(shown(&app, "Undo send"));
+    app.hide().unwrap();
+}
+
+/// Slint tells a screen reader whether something is on only where it is also
+/// said to be checkable.
+#[test]
+fn switches_and_choices_tell_their_state() {
+    let (app, window) = window(1320, 800);
+    let draw = show(&window, &app);
+    app.set_settings_tab("General".into());
+    app.invoke_open_settings();
+    draw();
+    let inner = WindowInner::from_pub(app.window());
+    let mut roles = Vec::new();
+    ItemRc::new_root(inner.component()).visit_descendants(|item| {
+        let role = item.accessible_role();
+        if matches!(
+            role,
+            AccessibleRole::Switch | AccessibleRole::Checkbox | AccessibleRole::RadioButton
+        ) {
+            let checkable = item.accessible_string_property(AccessibleStringProperty::Checkable);
+            assert_eq!(checkable.as_deref(), Some("true"), "{}", label(item));
+            roles.push(role);
+        }
+        ControlFlow::<()>::Continue(())
+    });
+    assert!(roles.contains(&AccessibleRole::Switch));
+    assert!(roles.contains(&AccessibleRole::RadioButton));
     app.hide().unwrap();
 }
 
@@ -1101,5 +1180,63 @@ fn the_sync_page_has_no_server_field() {
         assert!(shown(&app, "Turn on sync"), "at {width}x{height}");
         assert!(!shown(&app, "Sync server"), "at {width}x{height}");
     }
+    app.hide().unwrap();
+}
+
+/// Why a sign-in failed stays where the person looks for the account: below
+/// the buttons that add one, or in the card of the one that signs in again.
+#[test]
+fn a_failed_sign_in_shows_by_the_buttons_or_in_its_account() {
+    let (app, window) = window(1320, 1600);
+    app.set_connected_accounts(ModelRc::new(VecModel::from(vec![
+        AccountRow {
+            id: 1,
+            name: "First".into(),
+            email: "first@example.com".into(),
+            sync_error: "server said no".into(),
+            ..Default::default()
+        },
+        AccountRow {
+            id: 2,
+            name: "Second".into(),
+            email: "second@example.com".into(),
+            ..Default::default()
+        },
+    ])));
+    let draw = show(&window, &app);
+    app.set_settings_tab("Accounts".into());
+    app.invoke_open_settings();
+    let fail = |account_id: i32, key: &str| {
+        app.set_sign_in_failure_account(account_id);
+        app.set_sign_in_failure(LocalizedMessage {
+            key: key.into(),
+            argument: "no answer".into(),
+            ..Default::default()
+        });
+        draw();
+    };
+    let top = |label: &str| {
+        let item = labelled(&app, label);
+        item.map_to_window(item.geometry().origin).y
+    };
+    let own = "Mail synchronization error: server said no";
+    draw();
+    assert!(shown(&app, own));
+
+    fail(-1, "OAuth failed: {}");
+    assert!(top("Add mail account") < top("OAuth failed: no answer"));
+    assert!(top("OAuth failed: no answer") < top(own));
+
+    fail(1, "Reconnection failed: {}");
+    assert!(shown(&app, "Reconnection failed: no answer"));
+    assert!(top("Reconnection failed: no answer") < top("second@example.com"));
+    assert!(!shown(&app, own));
+
+    fail(2, "Reconnection failed: {}");
+    assert!(top("Reconnection failed: no answer") > top(own));
+
+    fail(-1, "");
+    assert!(shown(&app, own));
+    assert!(find(&app, "Reconnection failed").is_none());
     app.hide().unwrap();
 }

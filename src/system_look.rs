@@ -88,7 +88,7 @@ fn read(path: &Path) -> Choice {
     })();
     result.unwrap_or_else(|error| {
         if path.exists() {
-            eprintln!("the saved look can't be read; starting in Flectar Mail's own: {error}");
+            tracing::warn!(%error, "the saved look can't be read; starting in Flectar Mail's own");
         }
         Choice::default()
     })
@@ -452,8 +452,11 @@ const SHOWN_FOR: Duration = Duration::from_secs(10);
 /// Follow a guarded start from the event loop's first turn until it is over.
 fn watch(app: &crate::AppWindow) {
     use slint::ComponentHandle;
+    // Quit from the menu or the Dock ends the app inside AppKit, and the end
+    // of `run` isn't reached. A start that is quit is over as one that ends
+    // in order is.
     #[cfg(all(look_library, target_os = "macos"))]
-    macos::end_with_the_app();
+    crate::closing::as_appkit_ends_the_app(guard::over);
     let weak = app.as_weak();
     slint::Timer::single_shot(Duration::ZERO, move || {
         let Some(app) = weak.upgrade() else {
@@ -551,34 +554,6 @@ pub(crate) fn left_the_front() {
     guard::out_of_sight();
 }
 
-#[cfg(all(look_library, target_os = "macos"))]
-mod macos {
-    use block2::RcBlock;
-    use objc2_app_kit::NSApplicationWillTerminateNotification;
-    use objc2_foundation::{NSNotification, NSNotificationCenter};
-    use std::ptr::NonNull;
-
-    /// Quit from the menu or the Dock ends the app inside AppKit, which
-    /// never returns to the event loop's caller, so the end of `run` isn't
-    /// reached. AppKit says so first, and a start that is quit is over as
-    /// one that ends in order is.
-    pub(super) fn end_with_the_app() {
-        let block = RcBlock::new(|_: NonNull<NSNotification>| super::guard::over());
-        // SAFETY: the name is AppKit's own constant, and the block only
-        // takes the guard away, which any thread may do.
-        let observer = unsafe {
-            NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
-                Some(NSApplicationWillTerminateNotification),
-                None,
-                None,
-                &block,
-            )
-        };
-        // The observer lasts as long as the app.
-        std::mem::forget(observer);
-    }
-}
-
 /// Show the choice in Settings and save what it chooses to `path`.
 pub(crate) fn register(app: &crate::AppWindow, path: PathBuf) {
     use slint::ComponentHandle;
@@ -617,7 +592,7 @@ pub(crate) fn register(app: &crate::AppWindow, path: PathBuf) {
                 settings.set_system_look_failed(false);
                 settings.set_system_look_stopped(false);
             }
-            Err(error) => eprintln!("the look to start in can't be saved: {error}"),
+            Err(error) => tracing::warn!(%error, "the look to start in can't be saved"),
         }
     });
 }

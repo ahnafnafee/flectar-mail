@@ -4,15 +4,16 @@
 
 use super::*;
 
-const INBOX: &str = "inbox-remote";
-const ARCHIVE: &str = "archive-remote";
+pub(super) const INBOX: &str = "inbox-remote";
+pub(super) const ARCHIVE: &str = "archive-remote";
 const SPAM: &str = "spam-remote";
-const TRASH: &str = "trash-remote";
-const PROJECT: &str = "project-remote";
+pub(super) const TRASH: &str = "trash-remote";
+pub(super) const PROJECT: &str = "project-remote";
 const RECEIPTS: &str = "receipts-remote";
 
-/// A synced account whose `server` has each Email in the mailboxes given.
-async fn filed(
+/// A synced account whose `server` has each Email in the mailboxes given,
+/// which are its own or the ones below.
+pub(super) async fn filed(
     server: MockJmap,
     mail: &[(&str, &[&str])],
 ) -> (tempfile::TempDir, SyncCtx, AccountConfig, Mock) {
@@ -26,19 +27,21 @@ async fn filed(
         .iter()
         .map(|email| (email["id"].as_str().unwrap().to_owned(), place(email)))
         .collect();
+    let mut mailboxes = vec![
+        mailbox(INBOX, "Inbox", Some("inbox")),
+        mailbox(ARCHIVE, "Archive", Some("archive")),
+        mailbox(SPAM, "Spam", Some("junk")),
+        mailbox(TRASH, "Trash", Some("trash")),
+        mailbox(PROJECT, "Project", None),
+        mailbox(RECEIPTS, "Receipts", None),
+    ];
+    mailboxes.extend(server.mailboxes.iter().cloned());
     let mock = MockJmap {
-        mailboxes: vec![
-            mailbox(INBOX, "Inbox", Some("inbox")),
-            mailbox(ARCHIVE, "Archive", Some("archive")),
-            mailbox(SPAM, "Spam", Some("junk")),
-            mailbox(TRASH, "Trash", Some("trash")),
-            mailbox(PROJECT, "Project", None),
-            mailbox(RECEIPTS, "Receipts", None),
-        ],
+        mailboxes,
         emails,
         places: Arc::new(std::sync::Mutex::new(places)),
         mail_log: Some(Arc::default()),
-        max_objects_in_get: 10,
+        max_objects_in_get: server.max_objects_in_get.max(10),
         ..server
     }
     .start()
@@ -79,7 +82,7 @@ pub(super) async fn here(ctx: &SyncCtx, id: &str) -> Vec<String> {
 }
 
 /// The mailboxes the server has Email `id` in. None once it's destroyed.
-fn there(mock: &Mock, id: &str) -> Vec<String> {
+pub(super) fn there(mock: &Mock, id: &str) -> Vec<String> {
     let mut mailboxes: Vec<_> = mock.places.lock().unwrap()[id]["mailboxIds"]
         .as_object()
         .into_iter()
@@ -123,7 +126,8 @@ async fn try_act(
             let only = [message.id];
             let thread = message.thread_id.unwrap();
             let queued =
-                crate::apply_thread_action_in(&tx, thread, Some(&only), kind, Some(&params))?;
+                crate::apply_thread_action_in(&tx, thread, Some(&only), kind, Some(&params))?
+                    .actions;
             tx.commit()?;
             Ok(queued.first().map(|(action, _)| *action))
         })
@@ -152,7 +156,7 @@ async fn try_undo(ctx: &SyncCtx, id: i64) -> Option<i64> {
 }
 
 /// Do all that is due, in as many passes as it takes.
-async fn run_due(ctx: &SyncCtx, config: &AccountConfig, mock: &Mock) {
+pub(super) async fn run_due(ctx: &SyncCtx, config: &AccountConfig, mock: &Mock) {
     while execute_actions(ctx, config, &mock.connected).await.unwrap() {}
 }
 
@@ -718,10 +722,10 @@ async fn a_deletion_leaves_mail_that_is_moved_as_it_runs() {
     };
     let (ran, moved) = tokio::join!(execute_actions(&ctx, &config, &mock.connected), rescue);
     ran.unwrap();
-    assert_eq!(action(&ctx, emptied).await.0, "done");
-    assert_eq!(action(&ctx, moved).await.0, "pending");
-    assert_eq!(there(&mock, "rescued"), [TRASH]);
     run_due(&ctx, &config, &mock).await;
+    for id in [emptied, moved] {
+        assert_eq!(action(&ctx, id).await.0, "done");
+    }
     let after: [(&str, &[&str]); 3] = [("gone", &[]), ("rescued", &[INBOX]), ("leaving", &[TRASH])];
     for (id, after) in after {
         assert_eq!(there(&mock, id), after, "{id}, on the server");
@@ -991,4 +995,149 @@ async fn mail_ends_up_the_same_here_and_on_the_server() {
         assert_eq!(waiting, 0, "after {steps}");
         mock.task.abort();
     }
+}
+
+/// Archives Email `mail`, of June 2026, by month in an account that isn't
+/// connected, and then goes on with the server, which has another mailbox by
+/// then.
+async fn archive_by_month(
+    server: MockJmap,
+    other: Option<Value>,
+) -> (tempfile::TempDir, SyncCtx, AccountConfig, Mock) {
+    let made = server.made_mailboxes.clone();
+    let (dir, ctx, config, mock) = filed(server, &[("mail", &[INBOX, PROJECT])]).await;
+    made.lock().unwrap().extend(other);
+    by_month(&ctx).await;
+    let action = act(&ctx, "mail", ActionKind::Archive, (None, None)).await;
+    assert_eq!(here(&ctx, "mail").await, [ARCHIVE, PROJECT]);
+    run_due(&ctx, &config, &mock).await;
+    let state = ctx.db.read(move |conn| {
+        let sql = "SELECT state FROM pending_actions WHERE id = ?1";
+        Ok(conn.query_row(sql, [action], |row| row.get::<_, String>(0))?)
+    });
+    assert_eq!(state.await.unwrap(), "done");
+    (dir, ctx, config, mock)
+}
+
+/// Has the account archive by month, and its mail be of June 2026.
+async fn by_month(ctx: &SyncCtx) {
+    ctx.db
+        .write(|conn| {
+            conn.execute(
+                "UPDATE messages SET date = 1781524800000, internal_date = 1781524800000",
+                [],
+            )?;
+            let mut settings = repo::accounts::get_config(conn, 1)?.unwrap().settings;
+            settings.archive_by = crate::archive_by_date::ArchiveBy::Month;
+            settings.archived_by_date = true;
+            repo::accounts::set_settings(conn, 1, &settings)
+        })
+        .await
+        .unwrap();
+}
+
+/// Has the Email `may` be of May 2026.
+async fn of_may(ctx: &SyncCtx) {
+    let may = "UPDATE messages SET date = 1778846400000, internal_date = 1778846400000
+               WHERE jmap_id = 'may'";
+    let dated = ctx.db.write(move |conn| Ok(conn.execute(may, [])?));
+    assert_eq!(dated.await.unwrap(), 1);
+}
+
+/// The mailbox for the month is made when the mail goes there, in the one for
+/// the year, which another device made already. Undo takes the mail back.
+#[tokio::test]
+async fn archiving_by_month_makes_the_mailbox_on_the_server() {
+    let mut year = mailbox("year-remote", "2026", None);
+    year["parentId"] = json!(ARCHIVE);
+    let (_dir, ctx, config, mock) = archive_by_month(MockJmap::default(), Some(year)).await;
+    let filed = ["made-2026-06".to_owned(), PROJECT.to_owned()];
+    assert_eq!(there(&mock, "mail"), filed);
+    assert_eq!(here(&ctx, "mail").await, filed);
+    let action = ctx.db.read(|conn| {
+        Ok(conn.query_row("SELECT MAX(id) FROM pending_actions", [], |row| row.get(0))?)
+    });
+    undo(&ctx, action.await.unwrap()).await;
+    run_due(&ctx, &config, &mock).await;
+    assert_eq!(there(&mock, "mail"), [INBOX, PROJECT]);
+    assert_eq!(here(&ctx, "mail").await, [INBOX, PROJECT]);
+}
+
+#[tokio::test]
+async fn a_mailbox_by_month_the_server_refuses_leaves_the_mail_in_the_archive() {
+    let server = MockJmap {
+        refuse_mailboxes: true,
+        ..MockJmap::default()
+    };
+    let (_dir, ctx, _config, mock) = archive_by_month(server, None).await;
+    assert_eq!(there(&mock, "mail"), [ARCHIVE, PROJECT]);
+    assert_eq!(here(&ctx, "mail").await, [ARCHIVE, PROJECT]);
+    let settings = ctx.db.read(|conn| repo::accounts::get_config(conn, 1));
+    let refused = settings.await.unwrap().unwrap().settings.archive_refused;
+    assert!(refused.unwrap().contains("No more"));
+}
+
+/// The server is asked three times before the mail stays in the Archive.
+#[tokio::test]
+async fn a_server_that_cannot_make_a_mailbox_right_now_is_asked_again() {
+    for (busy, home) in [(2, "made-2026-06"), (3, ARCHIVE)] {
+        let server = MockJmap {
+            busy_mailboxes: Arc::new(AtomicUsize::new(busy)),
+            ..MockJmap::default()
+        };
+        let (_dir, ctx, config, mock) = filed(server, &[("mail", &[INBOX])]).await;
+        by_month(&ctx).await;
+        act(&ctx, "mail", ActionKind::Archive, (None, None)).await;
+        for _ in 0..busy {
+            let turn = execute_actions(&ctx, &config, &mock.connected).await;
+            assert!(turn.is_err());
+            assert_eq!(there(&mock, "mail"), [INBOX]);
+        }
+        run_due(&ctx, &config, &mock).await;
+        assert_eq!(there(&mock, "mail"), [home]);
+        assert_eq!(here(&ctx, "mail").await, [home]);
+        let settings = ctx.db.read(|conn| repo::accounts::get_config(conn, 1));
+        let refused = settings.await.unwrap().unwrap().settings.archive_refused;
+        assert_eq!(refused.is_some(), home == ARCHIVE);
+        mock.task.abort();
+    }
+}
+
+/// A turn that is over as it starts makes one of the mailboxes, and says that
+/// there is more.
+#[tokio::test]
+async fn mailboxes_by_month_are_made_over_several_turns() {
+    let mail: [(&str, &[&str]); 2] = [("june", &[INBOX]), ("may", &[INBOX])];
+    let (_dir, ctx, config, mock) = filed(MockJmap::default(), &mail).await;
+    by_month(&ctx).await;
+    of_may(&ctx).await;
+    for (id, _) in mail {
+        act(&ctx, id, ActionKind::Archive, (None, None)).await;
+    }
+    let over = Instant::now();
+    for (more, home) in [(true, INBOX), (false, "made-2026-05")] {
+        let turn = execute_actions_until(&ctx, &config, &mock.connected, over);
+        assert_eq!(turn.await.unwrap(), more);
+        assert_eq!(there(&mock, "june"), ["made-2026-06"]);
+        assert_eq!(there(&mock, "may"), [home]);
+    }
+    mock.task.abort();
+}
+
+/// The mailbox for mail that can go out is made before the one for mail that
+/// waits for its next try.
+#[tokio::test]
+async fn mail_put_off_does_not_hold_up_another_month() {
+    let mail: [(&str, &[&str]); 2] = [("june", &[INBOX]), ("may", &[INBOX])];
+    let (_dir, ctx, config, mock) = filed(MockJmap::default(), &mail).await;
+    by_month(&ctx).await;
+    of_may(&ctx).await;
+    let june = act(&ctx, "june", ActionKind::Archive, (None, None)).await;
+    retry_at(&ctx, june, now_ms() + 3_600_000).await;
+    act(&ctx, "may", ActionKind::Archive, (None, None)).await;
+    let turn = execute_actions_until(&ctx, &config, &mock.connected, Instant::now());
+    assert!(!turn.await.unwrap());
+    assert_eq!(there(&mock, "may"), ["made-2026-05"]);
+    assert_eq!(there(&mock, "june"), [INBOX]);
+    mock.task.abort();
 }

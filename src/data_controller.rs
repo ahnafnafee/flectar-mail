@@ -9,8 +9,8 @@ use super::*;
 use chrono::Utc;
 use flectar_mail_core::accounts::{backup as account_backup, mailbox_key};
 use flectar_mail_core::models::{
-    MailExport, PortableAccountConfig, Settings, normalized_mail_sidebar_width,
-    normalized_workspace_list_pane_width,
+    MailExport, PortableAccountConfig, Settings, normalized_workspace_list_pane_width,
+    normalized_workspace_sidebar_width,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -273,6 +273,12 @@ fn scan_storage(paths: &Paths, generation: &AtomicU64, ticket: u64) -> Option<St
     {
         return None;
     }
+    // The log has a folder of its own on some systems.
+    #[cfg(desktop)]
+    {
+        scan.bytes[STORAGE_OTHER] +=
+            crate::app_log::bytes_outside(&[&paths.data_dir, &paths.cache_dir]);
+    }
     Some(scan)
 }
 
@@ -447,8 +453,9 @@ fn restore_preferences(
     {
         settings.workspace_list_pane_width = normalized_workspace_list_pane_width(width);
     }
-    if let Some(width) = preferences.get("mailSidebarWidth").and_then(|value| value.as_i64()) {
-        settings.mail_sidebar_width = normalized_mail_sidebar_width(width);
+    if let Some(width) = preferences.get("workspaceSidebarWidth") {
+        // Null is the look's own width.
+        settings.workspace_sidebar_width = width.as_i64().map(normalized_workspace_sidebar_width);
     }
     if let Some(language) = preferences.get("language").and_then(|value| value.as_str())
         && language.len() <= 32
@@ -547,6 +554,7 @@ fn restore_preferences(
         serde_json::from_value::<flectar_mail_core::models::TranslationSettings>(value.clone()).ok()
     }) && translation.service == settings.translation.service
         && translation.libretranslate_url.trim() == settings.translation.libretranslate_url.trim()
+        && translation.microsoft_region.trim() == settings.translation.microsoft_region.trim()
     {
         let always = &settings.translation.always;
         translation
@@ -751,6 +759,8 @@ pub(super) fn restore_account_backup(
     state.borrow_mut().account_presentation = AccountPresentationSettings::from_settings(&settings);
     // Imported profiles can change which accounts the mail view shows.
     app.invoke_mail_profile_changed();
+    // Showing accounts can make a phone ask about notifications.
+    app.set_notifications_enabled(settings.notifications_enabled);
     update_connected_accounts(app, state, runtime, accounts, configs);
     refresh_rows_only(app, state, runtime);
     apply_settings(app, state, runtime, &settings, SettingsChange::Restored);
@@ -1184,7 +1194,7 @@ fn register_mail_export(
                         Ok(exported) => {
                             mail_export_message(&exported, &destination.display().to_string())
                         }
-                        Err(error) => UiMessage::detail("Could not export mail: {}", error),
+                        Err(error) => UiMessage::failed("Could not export mail: {}", error),
                     });
                     #[cfg(mobile)]
                     match result {
@@ -1199,18 +1209,18 @@ fn register_mail_export(
                                     Ok(true) => mail_export_message(&exported, &name),
                                     Ok(false) => UiMessage::EMPTY,
                                     Err(error) => {
-                                        UiMessage::detail("Could not export mail: {}", error)
+                                        UiMessage::failed("Could not export mail: {}", error)
                                     }
                                 });
                             });
                         }
-                        Err(error) => finish(UiMessage::detail("Could not export mail: {}", error)),
+                        Err(error) => finish(UiMessage::failed("Could not export mail: {}", error)),
                     }
                 });
                 if let Err(error) = spawned {
                     running.set(false);
                     app.set_mail_export_running(false);
-                    app.set_mail_export_status(UiMessage::detail(
+                    app.set_mail_export_status(UiMessage::failed(
                         "Could not export mail: {}",
                         error,
                     ));
@@ -1241,7 +1251,7 @@ fn register_mail_export(
                     Ok(None) => {}
                     Err(error) => {
                         if let Some(app) = app_weak.upgrade() {
-                            app.set_mail_export_status(UiMessage::detail(
+                            app.set_mail_export_status(UiMessage::failed(
                                 "Could not export mail: {}",
                                 error,
                             ));
@@ -1410,7 +1420,7 @@ pub(super) fn register_data_management_callbacks(
                     "keepMessagesOpen": settings.keep_messages_open,
                     "workspaceLayout": settings.workspace_layout,
                     "workspaceListPaneWidth": settings.workspace_list_pane_width,
-                    "mailSidebarWidth": settings.mail_sidebar_width,
+                    "workspaceSidebarWidth": settings.workspace_sidebar_width,
                     "monochromeSidebarIcons": settings.monochrome_sidebar_icons,
                     "sidebarViews": settings.sidebar_views,
                     "appIcon": settings.app_icon,
@@ -1464,7 +1474,7 @@ pub(super) fn register_data_management_callbacks(
         let bytes = match serde_json::to_vec_pretty(&backup) {
             Ok(bytes) => bytes,
             Err(error) => {
-                app.set_sync_status(UiMessage::detail("Could not export backup: {}", error));
+                app.set_sync_status(UiMessage::failed("Could not export backup: {}", error));
                 return;
             }
         };
@@ -1494,7 +1504,7 @@ pub(super) fn register_data_management_callbacks(
                 )),
                 Ok(false) => {}
                 Err(error) => {
-                    app.set_sync_status(UiMessage::detail("Could not export backup: {}", error))
+                    app.set_sync_status(UiMessage::failed("Could not export backup: {}", error))
                 }
             }
         });
@@ -1570,7 +1580,7 @@ pub(super) fn register_data_management_callbacks(
                     Ok(Some(path)) => path,
                     Ok(None) => return,
                     Err(error) => {
-                        app.set_sync_status(UiMessage::detail(
+                        app.set_sync_status(UiMessage::failed(
                             "Could not export database snapshot: {}",
                             error,
                         ));
@@ -1587,7 +1597,7 @@ pub(super) fn register_data_management_callbacks(
                             UiMessage::detail("Database snapshot exported to {}.", display_path)
                         }
                         Err(error) => {
-                            UiMessage::detail("Could not export database snapshot: {}", error)
+                            UiMessage::failed("Could not export database snapshot: {}", error)
                         }
                     };
                     drop(running);
@@ -1629,7 +1639,7 @@ pub(super) fn register_data_management_callbacks(
                     Err(error) => {
                         drop(running);
                         if let Some(app) = app_weak.upgrade() {
-                            app.set_sync_status(UiMessage::detail(
+                            app.set_sync_status(UiMessage::failed(
                                 "Could not export database snapshot: {}",
                                 error,
                             ));
@@ -1651,14 +1661,14 @@ pub(super) fn register_data_management_callbacks(
                         // Cancelled at the picker: return the status line to idle.
                         Ok(false) => UiMessage::plain("Local data ready."),
                         Err(error) => {
-                            UiMessage::detail("Could not export database snapshot: {}", error)
+                            UiMessage::failed("Could not export database snapshot: {}", error)
                         }
                     });
                 });
             });
             if let Err(error) = spawned {
                 abort_staging.abort();
-                app.set_sync_status(UiMessage::detail(
+                app.set_sync_status(UiMessage::failed(
                     "Could not export database snapshot: {}",
                     error,
                 ));
@@ -1666,7 +1676,7 @@ pub(super) fn register_data_management_callbacks(
         }
     });
 
-    let (data_reset_raw_tx, data_reset_rx) = bounded_ui_channel::<Result<(), String>>();
+    let (data_reset_raw_tx, data_reset_rx) = bounded_ui_channel::<Result<Option<String>, String>>();
     let data_reset_tx = UiSender::new(
         data_reset_raw_tx,
         UiWake::new(app.as_weak(), |app| app.invoke_drain_data_reset_updates()),
@@ -1686,7 +1696,7 @@ pub(super) fn register_data_management_callbacks(
                 return;
             };
             match update {
-                Ok(()) => {
+                Ok(left) => {
                     {
                         let mut state = data_reset_state.borrow_mut();
                         state.connected_accounts.clear();
@@ -1700,18 +1710,29 @@ pub(super) fn register_data_management_callbacks(
                         state.mail_favorites.clear();
                         state.sidebar_badges = Default::default();
                         state.non_empty_views = Default::default();
+                        state.saved_searches.clear();
                         state.inbox_count = 0;
                         state.next_cursor = None;
                         state.selected_id = None;
                         state.rendered_id = None;
                         state.using_core = true;
+                        if let Some(core) = &state.core {
+                            core.forget_orders();
+                            core.repeated_ends.forget_messages();
+                        }
+                        state.list_order = state.list_order_for_view();
+                        crate::sidebar_state::reset(&mut state);
                     }
+                    crate::translation::forget_messages();
+                    crate::plain_text_view::forget_messages();
+                    crate::read_receipts::forget_messages();
+                    crate::renderer::forget_opened_quotes();
                     refresh_connected_accounts(&app, &data_reset_state);
                     let _ = render_current(&app, &data_reset_state, &data_reset_runtime);
                     {
                         let mut contacts = data_reset_contacts.borrow_mut();
                         contacts.contacts.clear();
-                        contacts.selected_id = None;
+                        contacts.close_form();
                         contacts.query.clear();
                         contacts.scope = "All contacts".to_owned();
                         contacts.page = 1;
@@ -1719,7 +1740,6 @@ pub(super) fn register_data_management_callbacks(
                         contacts.total_count = 0;
                         contacts.favorite_count = 0;
                         contacts.account_counts.clear();
-                        contacts.editing_new = false;
                         contacts.using_core = true;
                     }
                     data_reset_contact_generation
@@ -1745,16 +1765,24 @@ pub(super) fn register_data_management_callbacks(
                         &Settings::default(),
                         SettingsChange::Reset,
                     );
+                    // What else was read from the store when the app started.
+                    crate::block_sender::refresh();
+                    crate::mail_rules::refresh();
+                    crate::ai_features::core_ready();
+                    crate::translation::refresh();
                     app.global::<TabsUi>().invoke_reset();
                     app.invoke_cancel_storage_usage();
                     app.set_storage_loaded(false);
                     app.set_storage_usage(ModelRc::default());
                     app.invoke_load_storage_usage();
-                    app.set_sync_status(UiMessage::plain(
-                        "All local Flectar Mail data was deleted.",
-                    ));
+                    app.set_sync_status(match left {
+                        None => UiMessage::plain("All local Flectar Mail data was deleted."),
+                        Some(error) => {
+                            UiMessage::detail("Could not delete all local data: {}", error)
+                        }
+                    });
                 }
-                Err(error) => app.set_sync_status(UiMessage::detail(
+                Err(error) => app.set_sync_status(UiMessage::failed(
                     "Could not delete all local data: {}",
                     error,
                 )),
@@ -1779,6 +1807,8 @@ pub(super) fn register_data_management_callbacks(
         let updates = data_reset_tx.clone();
         runtime_for_data_reset.spawn(async move {
             let result = core.delete_all_local_data().await;
+            #[cfg(desktop)]
+            crate::app_log::delete();
             crate::notifications::accounts_removed();
             let _ = updates.send(result).await;
         });
@@ -1812,7 +1842,7 @@ mod tests {
 
     #[test]
     fn a_backup_never_weakens_privacy() {
-        use flectar_mail_core::models::{ReadReceiptPolicy, Settings};
+        use flectar_mail_core::models::{MIN_WORKSPACE_SIDEBAR_WIDTH, ReadReceiptPolicy, Settings};
         use flectar_mail_core::remote_images::RemoteImageRule;
         let mut settings = Settings {
             read_receipts: ReadReceiptPolicy::Ask,
@@ -1863,6 +1893,18 @@ mod tests {
             settings.theme, "dark",
             "harmless preferences still come back"
         );
+
+        for (saved, restored) in [
+            (serde_json::json!(320), Some(320)),
+            (serde_json::json!(5), Some(MIN_WORKSPACE_SIDEBAR_WIDTH)),
+            (serde_json::Value::Null, None),
+        ] {
+            restore_preferences(
+                &mut settings,
+                &serde_json::json!({ "workspaceSidebarWidth": saved }),
+            );
+            assert_eq!(settings.workspace_sidebar_width, restored);
+        }
 
         // What keeps mail more private comes back, as do settings for the
         // server already set up.

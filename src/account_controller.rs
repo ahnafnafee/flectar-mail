@@ -286,6 +286,7 @@ pub(super) fn reconcile_removed_account(state: &mut InboxState, account_id: i64)
     state
         .messages
         .retain(|message| message.account_id != account_id);
+    crate::sidebar_state::forget_account(state, account_id);
     state
         .mailboxes
         .retain(|mailbox| mailbox.account_id != account_id);
@@ -315,32 +316,7 @@ pub(super) fn reconcile_removed_account(state: &mut InboxState, account_id: i64)
     state.profile_avatar_images.remove(&account_id);
     state.profile_avatar_missing.remove(&account_id);
     state.profile_avatar_pending.remove(&account_id);
-    state.initialized_sidebar_accounts.remove(&account_id);
-    state
-        .collapsed_sidebar_sections
-        .remove(&format!("account:{account_id}"));
-    state
-        .collapsed_sidebar_sections
-        .remove(&format!("account-labels:{account_id}"));
-    state
-        .collapsed_sidebar_sections
-        .remove(&format!("account-labels-more:{account_id}"));
-    state
-        .collapsed_sidebar_sections
-        .remove(&crate::sidebar_views::account_more_key(account_id));
     state.non_empty_views.remove_account(account_id);
-    state.collapsed_folder_ids.retain(|id| {
-        state
-            .mailboxes
-            .iter()
-            .any(|mailbox| mailbox.folder_id == *id)
-    });
-    state.initialized_sidebar_folders.retain(|id| {
-        state
-            .mailboxes
-            .iter()
-            .any(|mailbox| mailbox.folder_id == *id)
-    });
     state.clear_checks();
     state.next_cursor = None;
     state.page = 1;
@@ -482,6 +458,7 @@ pub(super) fn apply_connected_accounts(
                 smtp_host: config.smtp_host.clone().into(),
                 smtp_port: config.smtp_port.to_string().into(),
                 receive_only: !config.sends_mail(),
+                read_only: account.read_only,
                 incoming_login: config.settings.connection.incoming_login.as_str().into(),
                 smtp_login: config.settings.connection.smtp_login.as_str().into(),
                 smtp_username: config
@@ -853,11 +830,13 @@ pub(super) fn apply_connected_account_rows(app: &AppWindow, rows: Vec<AccountRow
     } else {
         set_compose_account(app, selected);
     }
+    let before = connected_account_rows(app);
     app.set_connected_accounts(ModelRc::new(VecModel::from(rows)));
+    oauth_browser::accounts_changed(app, &before);
     crate::company_directory::accounts_changed(app);
     show_new_mail_accounts(app);
     composer::accounts_changed(app);
-    #[cfg(mobile)]
+    #[cfg(any(mobile, test))]
     crate::notifications::ui::ask_for_permission(app);
 }
 

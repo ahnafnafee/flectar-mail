@@ -65,6 +65,22 @@ pub struct SharedAccountsListed {
     pub accounts: Vec<crate::jmap::client::SessionMailAccount>,
 }
 
+/// Why a change to mail won't be made on the server, as the user is told.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub enum ChangeFailure {
+    /// The server turned it down with these words of its own.
+    Said(String),
+    /// It wasn't made, and the server said nothing about it.
+    #[default]
+    Unsaid,
+    /// The server didn't answer.
+    Unanswered,
+    /// An Undo whose mail isn't where the change had put it any more.
+    MovedOn,
+    /// An Empty Trash that ended, as mail went to Trash while it waited.
+    TrashGrew,
+}
+
 #[derive(Debug, Clone)]
 pub enum CoreEvent {
     SyncProgress(SyncProgress),
@@ -79,6 +95,14 @@ pub enum CoreEvent {
         action_id: i64,
         state: String,
         error: Option<String>,
+    },
+    /// A change to mail that the user made here, such as a move, a mark or a
+    /// deletion, won't be made on the server: it was refused, or failed too
+    /// often. One that the app made by itself fails quietly (see
+    /// `repo::actions::note_automatic`).
+    ChangeFailed {
+        action_id: i64,
+        why: ChangeFailure,
     },
     /// Reload the durable list, including any requests missed during startup.
     SendPermissionsChanged,
@@ -186,7 +210,8 @@ pub enum CoreEvent {
     /// besides its own that the server shares with it.
     SharedAccountsListed(Box<SharedAccountsListed>),
     /// Shared mailboxes were added or removed by themselves, as their server
-    /// started or stopped sharing them.
+    /// started or stopped sharing them, or one lets the user do something else
+    /// than before.
     SharedMailboxesChanged,
     /// Another device blocked a sender, or stopped blocking one, through
     /// Flectar Mail Sync.

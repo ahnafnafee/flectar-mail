@@ -224,12 +224,18 @@ fn a_rule_marks_then_files_new_inbox_mail_and_ends_the_rules() {
             read: true,
             unwanted: false,
             waiting: false,
+            ignored: false,
         }
     );
     assert!(sorted.silent());
     assert_eq!(
         state(&conn, message_id),
         (5, true, false, vec!["mark_read".into(), "move".into()])
+    );
+    // The user isn't told should the server refuse them.
+    assert_eq!(
+        testutil::queued(&conn),
+        [("mark_read".into(), true), ("move".into(), true)]
     );
 }
 
@@ -276,6 +282,26 @@ fn stop_ends_the_rules_and_an_action_that_cant_be_taken_is_skipped() {
     );
     assert!(sorted.filed && sorted.unwanted);
     assert_eq!(state(&conn, message_id).0, 4);
+}
+
+#[test]
+fn a_rule_leaves_mail_where_a_folder_keeps_it_and_does_the_rest() {
+    let (mut conn, message_id) = mailbox("news@example.com", "Weekly digest");
+    conn.execute("UPDATE folders SET can_add_mail = 0 WHERE id = 5", [])
+        .unwrap();
+    let sorted = sort(
+        &mut conn,
+        &[rule(
+            vec![condition(RuleField::Subject, RuleOp::Contains, "digest")],
+            vec![RuleAction::Star, RuleAction::Move { folder: 5 }],
+        )],
+        message_id,
+    );
+    assert!(!sorted.filed);
+    assert_eq!(
+        state(&conn, message_id),
+        (1, false, true, vec!["star".into()])
+    );
 }
 
 #[test]
@@ -667,15 +693,91 @@ fn a_rule_counts_and_runs_on_the_inbox_mail_it_matches_now() {
     assert_eq!(matches(&from_news), [digest]);
 
     let tx = conn.transaction().unwrap();
-    let queued = run_on(&tx, &from_news, &[digest, archived]).unwrap();
+    let run = run_on(&tx, &from_news, &[digest, archived]).unwrap();
     tx.commit().unwrap();
     // Marked, then moved; mail that wasn't in the Inbox is left alone.
-    assert_eq!(queued.len(), 2);
+    assert_eq!(run.action_ids.len(), 2);
+    assert_eq!((run.changed, run.refused), (1, 0));
     assert_eq!(
         state(&conn, digest),
         (5, true, false, vec!["mark_read".into(), "move".into()])
     );
     assert_eq!(state(&conn, archived).0, 2);
+    // The user ran it, so they are told should the server refuse something.
+    assert_eq!(
+        testutil::queued(&conn),
+        [("mark_read".into(), false), ("move".into(), false)]
+    );
+}
+
+/// A run tells how many messages it changed, not how many it matched.
+#[test]
+fn a_run_counts_only_the_mail_it_changed() {
+    let (mut conn, digest) = mailbox("news@example.com", "Weekly digest");
+    let (_, read) = testutil::seed_message(&conn, "news@example.com", "Read", false);
+    repo::messages::set_read(&conn, read, true).unwrap();
+    let mine = repo::labels::save(&conn, None, "Mine", "#ffffff", 0, None)
+        .unwrap()
+        .id;
+    let mut run = |actions| {
+        let news = rule(
+            vec![condition(RuleField::From, RuleOp::EndsWith, "@example.com")],
+            actions,
+        );
+        let tx = conn.transaction().unwrap();
+        let run = run_on(&tx, &news, &[digest, read]).unwrap();
+        tx.commit().unwrap();
+        run
+    };
+    let marked = run(vec![RuleAction::MarkRead]);
+    assert_eq!((marked.changed, marked.action_ids.len()), (1, 1));
+    assert_eq!(run(vec![RuleAction::MarkRead]).changed, 0);
+
+    // A label that only this device has can be taken back like any other, and
+    // mail that has it already stays as it is.
+    let label = || vec![RuleAction::Label { label: mine }];
+    let labeled = run(label());
+    assert_eq!((labeled.changed, labeled.action_ids.len()), (2, 2));
+    assert_eq!(run(label()).changed, 0);
+
+    let other = || {
+        vec![RuleAction::ShowIn {
+            tab: "other".into(),
+        }]
+    };
+    assert_eq!(run(other()).changed, 2);
+    assert_eq!(run(other()).changed, 0);
+
+    // A folder that is gone is no missing permission.
+    let gone = run(vec![RuleAction::Move { folder: 99 }]);
+    assert_eq!((gone.changed, gone.refused), (0, 0));
+    assert!(gone.failure.is_some());
+}
+
+/// Mail in a folder that is only shared to be read stays as it is, and the
+/// run says so.
+#[test]
+fn a_run_tells_what_a_folder_did_not_allow() {
+    let (mut conn, digest) = mailbox("news@example.com", "Weekly digest");
+    let mut run = |removes: bool, marks: bool| {
+        conn.execute(
+            "UPDATE folders SET can_remove_mail = ?1, can_mark_read = ?2 WHERE id = 1",
+            [removes, marks],
+        )
+        .unwrap();
+        let news = rule(
+            vec![condition(RuleField::From, RuleOp::EndsWith, "@example.com")],
+            vec![RuleAction::MarkRead, RuleAction::Move { folder: 5 }],
+        );
+        let tx = conn.transaction().unwrap();
+        let run = run_on(&tx, &news, &[digest]).unwrap();
+        tx.commit().unwrap();
+        (run.changed, run.refused, run.action_ids.len())
+    };
+    assert_eq!(run(false, false), (0, 1, 0));
+    // It is marked, but stays.
+    assert_eq!(run(false, true), (1, 1, 1));
+    assert_eq!(run(true, true), (1, 0, 1));
 }
 
 #[test]
