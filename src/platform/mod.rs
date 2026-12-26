@@ -163,11 +163,18 @@ pub(crate) fn app_signing() -> Option<&'static AppSigning> {
     None
 }
 
+/// Use the system browser only for a self-signed Android build whose owner
+/// has explicitly configured a Google Desktop registration in Settings.
+pub fn android_google_browser_consent() -> bool {
+    app_signing().is_some_and(|signing| !signing.flectar_key)
+        && flectar_mail_core::oauth::providers::google_desktop_override()
+}
+
 /// Whether Google sign-in can start in this copy.
 pub fn google_sign_in_available() -> bool {
     use flectar_mail_core::{models::Provider, oauth::providers};
     match app_signing() {
-        // A client ID from Settings changes nothing here. Flectar's key
+        // For native authorization, Flectar's key
         // belongs to Flectar Mail's own project, which a build opens to
         // sign-in by bundling its client ID. Another key is the signer's own
         // to register.

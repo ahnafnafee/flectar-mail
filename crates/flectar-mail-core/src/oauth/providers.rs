@@ -273,6 +273,15 @@ pub fn set_configured(provider: Provider, client_id: &str, client_secret: &str) 
     }
 }
 
+/// Only an explicit Settings override opts a self-signed Android build into
+/// browser consent. Bundled mobile IDs belong to the platform sign-in flow.
+pub fn google_desktop_override() -> bool {
+    configured()
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .contains_key(&Provider::Gmail)
+}
+
 fn bundled_credentials(provider: Provider) -> Option<(String, Option<String>)> {
     // build.rs fills these from the mobile platform's own registrations.
     #[cfg(mobile)]
@@ -574,9 +583,11 @@ pub(super) mod tests {
         assert_eq!(secret, None);
 
         set_configured(Provider::Gmail, "google-id", "  s3cret ");
+        assert!(google_desktop_override());
         let (_, secret) = resolve_credentials(Provider::Gmail).unwrap();
         assert_eq!(secret.as_deref(), Some("s3cret"));
         set_configured(Provider::Gmail, "", "");
+        assert!(!google_desktop_override());
 
         // Even if a valid default is bundled, an invalid explicit override
         // cannot authorize under that default's different app registration.
@@ -601,6 +612,45 @@ pub(super) mod tests {
     #[test]
     fn resolve_rejects_non_oauth_provider() {
         assert!(resolve_credentials(Provider::Generic).is_err());
+    }
+
+    #[tokio::test]
+    async fn google_desktop_consent_preserves_mail_and_requests_calendar_and_contacts() {
+        use crate::oauth::{flow::authorize_with_broker, redirect::LoopbackRedirectBroker};
+
+        let _settings = SETTINGS_TEST_LOCK.lock().await;
+        set_configured(Provider::Gmail, "desktop-client", "desktop-secret");
+        let result = authorize_with_broker(
+            Provider::Gmail,
+            &[GOOGLE_CALENDAR_SCOPE, GOOGLE_CONTACTS_SCOPE],
+            Some("owner@example.org"),
+            std::sync::Arc::new(LoopbackRedirectBroker::default()),
+            |url| {
+                let url = url::Url::parse(&url).unwrap();
+                let query: HashMap<_, _> = url.query_pairs().collect();
+                assert_eq!(query["client_id"], "desktop-client");
+                assert!(!query.contains_key("client_secret"));
+                assert_eq!(query["login_hint"], "owner@example.org");
+                assert_eq!(query["prompt"], "consent");
+                assert_eq!(query["access_type"], "offline");
+                assert_eq!(query["code_challenge_method"], "S256");
+                assert!(query["redirect_uri"].starts_with("http://127.0.0.1:"));
+                for scope in GOOGLE
+                    .scopes
+                    .iter()
+                    .copied()
+                    .chain([GOOGLE_CALENDAR_SCOPE, GOOGLE_CONTACTS_SCOPE])
+                {
+                    assert!(query["scope"].split_whitespace().any(|item| item == scope));
+                }
+                Err("test stopped before consent".into())
+            },
+        )
+        .await;
+        set_configured(Provider::Gmail, "", "");
+        assert!(
+            matches!(result, Err(CoreError::Auth(message)) if message.ends_with("test stopped before consent"))
+        );
     }
 
     /// The checks Android uses to offer sign-in and to choose Outlook's flow.

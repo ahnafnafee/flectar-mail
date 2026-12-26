@@ -5,7 +5,8 @@ use flectar_mail::flectar_mail_core::{
     oauth::{
         loopback::AuthCode,
         redirect::{
-            OAuthRedirectBroker, OAuthRedirectGuard, OAuthRedirectSession, PlatformAuthorization,
+            LoopbackRedirectBroker, OAuthRedirectBroker, OAuthRedirectGuard, OAuthRedirectSession,
+            PlatformAuthorization,
         },
     },
 };
@@ -49,6 +50,7 @@ struct BrokerState {
 
 pub(super) struct AndroidOAuthBroker {
     state: Arc<BrokerState>,
+    google_browser: LoopbackRedirectBroker,
 }
 
 struct AndroidRedirectSession {
@@ -126,6 +128,7 @@ impl AndroidOAuthBroker {
         private_root: &Path,
     ) -> Result<Arc<Self>> {
         let broker = Arc::new(Self {
+            google_browser: LoopbackRedirectBroker::default(),
             state: Arc::new(BrokerState {
                 pending_redirect: Mutex::new(None),
                 pending_google: Mutex::new(HashMap::new()),
@@ -346,6 +349,9 @@ impl OAuthRedirectBroker for AndroidOAuthBroker {
         provider: Provider,
         expected_state: &str,
     ) -> Result<Box<dyn OAuthRedirectSession>> {
+        if provider == Provider::Gmail && flectar_mail::platform::android_google_browser_consent() {
+            return self.google_browser.begin(provider, expected_state).await;
+        }
         if provider != Provider::Microsoft {
             return Err(CoreError::Auth(
                 "this Android provider requires native authorization".into(),
@@ -393,6 +399,10 @@ impl OAuthRedirectBroker for AndroidOAuthBroker {
         }))
     }
 
+    fn submit_redirect(&self, uri: &str) -> Result<()> {
+        self.google_browser.submit_redirect(uri)
+    }
+
     async fn authorize_platform(
         &self,
         provider: Provider,
@@ -401,6 +411,12 @@ impl OAuthRedirectBroker for AndroidOAuthBroker {
         interactive: bool,
     ) -> Option<Result<PlatformAuthorization>> {
         if provider != Provider::Gmail {
+            return None;
+        }
+        // An explicit Desktop client uses the normal PKCE browser flow,
+        // including for additional scopes. Leave background refresh of
+        // existing Play services grants on the original platform.
+        if interactive && flectar_mail::platform::android_google_browser_consent() {
             return None;
         }
         // Play services takes this copy to the Cloud project that registered
@@ -501,6 +517,11 @@ fn deliver_google_result(
     let result = if !error.is_empty() {
         if error.starts_with("needs_reauth:") {
             Err(CoreError::NeedsReauth)
+        } else if error.contains("UNREGISTERED_ON_API_CONSOLE") {
+            Err(CoreError::Auth(
+                "Google doesn't recognize this app's signing key. Open Accounts → OAuth app credentials to set up a Google Desktop client or register the Android package and SHA-1."
+                    .into(),
+            ))
         } else if error.starts_with("account_unavailable:") {
             // Play services can't use the account the request named.
             Err(CoreError::Auth(

@@ -1840,6 +1840,16 @@ fn save_oauth_settings(
     if app.get_oauth_settings_saving() || app.get_oauth_in_progress() {
         return;
     }
+    if crate::platform::app_signing().is_some_and(|signing| !signing.flectar_key)
+        && google
+            .as_ref()
+            .is_some_and(|(id, secret)| id.trim().is_empty() != secret.trim().is_empty())
+    {
+        app.set_oauth_settings_error(
+            "Enter both Google desktop credentials or leave both fields blank.".into(),
+        );
+        return;
+    }
     let Some(core) = state.borrow().core.clone() else {
         let message = UiMessage::plain("Local mail data is unavailable. Retry startup.");
         app.set_sync_status(message.clone());

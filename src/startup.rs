@@ -1146,11 +1146,10 @@ pub(crate) fn refresh_oauth_availability(app: &AppWindow) {
     app.set_microsoft_oauth_available(microsoft);
 }
 
-/// Whether the user saved their own app keys here. A Google client ID counts
-/// only where Google sign-in uses one, which isn't where Google picks the
-/// project from the app's signing key.
+/// Official Android builds use the Google registration tied to their key.
 pub(crate) fn custom_oauth_configured(google_client_id: &str, ms_client_id: &str) -> bool {
-    let google = crate::platform::app_signing().is_none() && !google_client_id.trim().is_empty();
+    let google = crate::platform::app_signing().is_none_or(|signing| !signing.flectar_key)
+        && !google_client_id.trim().is_empty();
     google || !ms_client_id.trim().is_empty()
 }
 

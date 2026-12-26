@@ -8584,7 +8584,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             });
             return;
         }
-        if provider.as_str() == "gmail" {
+        if provider.as_str() == "gmail" && !platform::android_google_browser_consent() {
             let Some(core) = state_for_oauth.borrow().core.clone() else {
                 app.set_sync_status(UiMessage::plain(
                     "Local mail data is unavailable. Retry startup.",
