@@ -10,6 +10,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Log;
 import android.util.LongSparseArray;
 import android.view.View;
 import android.view.ViewGroup;
@@ -24,6 +25,11 @@ import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 
 public final class OAuthWebViewActivity extends Activity {
+    static {
+        // A restored activity can start before the app's main window.
+        FlectarApplication.loadIfNone();
+    }
+
     private static final String REQUEST_ID = "requestId";
     private static final String AUTH_URL = "authUrl";
     private static final String REDIRECT = "redirect";
@@ -43,7 +49,15 @@ public final class OAuthWebViewActivity extends Activity {
                 .putExtra(AUTH_URL, authUrl)
                 .putExtra(REDIRECT, redirect)
                 .putExtra(DOM_SCRIPT, domScript);
-        context.startActivity(intent);
+        // This uses the application context, so FlectarActivity cannot mark
+        // the transition itself. A launcher change here would close the task.
+        LauncherIconChoice.openingOwnScreen();
+        try {
+            context.startActivity(intent);
+        } catch (RuntimeException | LinkageError error) {
+            LauncherIconChoice.inFront();
+            throw error;
+        }
     }
 
     static void close(long requestId) {
@@ -64,24 +78,48 @@ public final class OAuthWebViewActivity extends Activity {
             return;
         }
         ACTIVE.put(requestId, this);
+        requireWebView(this::openWebView);
+    }
+
+    private void requireWebView(Runnable operation) {
+        if (!tryWebView(operation)) {
+            unavailable("Android WebView is unavailable");
+        }
+    }
+
+    // Provider code also runs when configuring, attaching, loading and
+    // disposing of the view. Report only the failure type, never a sign-in URL.
+    static boolean tryWebView(Runnable operation) {
+        try {
+            operation.run();
+            return true;
+        } catch (RuntimeException | LinkageError error) {
+            Log.w("flectar-mail", "WebView failure: " + error.getClass().getName());
+            return false;
+        }
+    }
+
+    private void unavailable(String message) {
+        // If Back already closed the page, let onDestroy report cancellation.
+        if (!isFinishing() && !isDestroyed() && ACTIVE.get(requestId) == this) {
+            ACTIVE.remove(requestId);
+            nativeEmbeddedResult(requestId, null, message);
+            finish();
+        }
+    }
+
+    private boolean active(WebView view) {
+        return view == webView && !isFinishing() && !isDestroyed() && ACTIVE.get(requestId) == this;
+    }
+
+    private void openWebView() {
         String redirect = getIntent().getStringExtra(REDIRECT);
         String domScript = getIntent().getStringExtra(DOM_SCRIPT);
-        try {
-            webView = new WebView(this);
-        } catch (RuntimeException error) {
-            nativeEmbeddedResult(requestId, null, "Android WebView is unavailable");
-            finish();
-            return;
-        }
-        WebSettings settings = webView.getSettings();
-        settings.setJavaScriptEnabled(true);
-        settings.setDomStorageEnabled(true);
-        settings.setAllowFileAccess(false);
-        settings.setAllowContentAccess(false);
+        webView = new WebView(this);
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                if (!request.isForMainFrame()) {
+                if (!active(view) || !request.isForMainFrame()) {
                     return false;
                 }
                 String url = request.getUrl().toString();
@@ -95,30 +133,49 @@ public final class OAuthWebViewActivity extends Activity {
 
             @Override
             public void onPageFinished(WebView view, String url) {
-                Uri page = Uri.parse(url);
-                if (domScript == null || isFinishing() || !url.equals(view.getUrl())
-                        || !"https".equalsIgnoreCase(page.getScheme())
-                        || !"login.microsoftonline.com".equalsIgnoreCase(page.getHost())) {
+                if (domScript == null || !active(view) || !isCodePage(url)) {
                     return;
                 }
-                view.evaluateJavascript(domScript, snapshot -> {
-                    if (snapshot != null && !isFinishing() && url.equals(view.getUrl())
-                            && nativeEmbeddedResult(requestId, snapshot, null)) {
-                        finish();
+                requireWebView(() -> {
+                    if (url.equals(view.getUrl())) {
+                        view.evaluateJavascript(domScript,
+                                snapshot -> onSnapshot(view, url, snapshot));
                     }
                 });
             }
 
             @Override
             public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
-                destroyWebView();
-                nativeEmbeddedResult(requestId, null, "Android WebView closed unexpectedly");
-                finish();
+                if (view == webView) {
+                    destroyWebView();
+                    unavailable("Android WebView closed unexpectedly");
+                }
                 return true;
             }
         });
+        WebSettings settings = webView.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(false);
         showSignInPage();
         webView.loadUrl(getIntent().getStringExtra(AUTH_URL));
+    }
+
+    static boolean isCodePage(String url) {
+        if (url == null) return false;
+        Uri page = Uri.parse(url);
+        return "https".equalsIgnoreCase(page.getScheme())
+                && "login.microsoftonline.com".equalsIgnoreCase(page.getHost());
+    }
+
+    private void onSnapshot(WebView view, String url, String snapshot) {
+        if (snapshot == null || !active(view)) return;
+        requireWebView(() -> {
+            if (url.equals(view.getUrl()) && nativeEmbeddedResult(requestId, snapshot, null)) {
+                finish();
+            }
+        });
     }
 
     @SuppressWarnings("deprecation")
@@ -174,20 +231,25 @@ public final class OAuthWebViewActivity extends Activity {
     protected void onDestroy() {
         if (ACTIVE.get(requestId) == this) {
             ACTIVE.remove(requestId);
-            nativeEmbeddedResult(requestId, null, null);
+            if (!isChangingConfigurations()) {
+                nativeEmbeddedResult(requestId, null, null);
+            }
         }
         destroyWebView();
         super.onDestroy();
     }
 
     private void destroyWebView() {
-        if (webView != null) {
-            if (webView.getParent() instanceof ViewGroup parent) {
-                parent.removeView(webView);
+        WebView old = webView;
+        if (old == null) return;
+        // Ignore late page and script callbacks, even during detachment.
+        webView = null;
+        tryWebView(() -> {
+            if (old.getParent() instanceof ViewGroup parent) {
+                parent.removeView(old);
             }
-            webView.destroy();
-            webView = null;
-        }
+            old.destroy();
+        });
     }
 
     static native boolean nativeMatchesRedirect(String url, String expectedRedirect);
