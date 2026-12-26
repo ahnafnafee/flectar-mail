@@ -174,6 +174,15 @@ pub(crate) async fn run(ctx: SyncCtx, mut config: AccountConfig, mut inputs: Inp
                     waiters.extend(complete);
                     next_sync = Some(next_sync.map_or_else(Instant::now, |at| retry.sooner(at)));
                 }
+                // An account whose password was refused, or that checks only
+                // when asked, goes on waiting. Each check opens a connection
+                // of its own.
+                Some(SyncCmd::NetworkBack) => {
+                    if !refused && let Some(at) = next_sync {
+                        next_sync = Some(retry.sooner(at));
+                        next_sync = respect_login_delay(&ctx, account_id, next_sync).await;
+                    }
+                }
                 // Bodies are stored with each message.
                 Some(SyncCmd::RunActions | SyncCmd::FetchBody { .. }) => {}
             },
@@ -1116,9 +1125,11 @@ async fn store(
                             headers: header_fields,
                             text: parsed.text.clone(),
                             attachments_known: true,
+                            keywords: Vec::new(),
                         },
                     )?
                 } else {
+                    crate::ignored_mail::found(tx, imported.message_id)?;
                     Default::default()
                 };
                 if !sorted.unwanted {

@@ -6,7 +6,7 @@
 
 use crate::db::repo;
 use crate::error::{CoreError, Result};
-use crate::events::CoreEvent;
+use crate::events::{ChangeFailure, CoreEvent};
 use crate::imap::{self, Session};
 use crate::models::*;
 use crate::smtp;
@@ -18,6 +18,7 @@ pub(crate) mod arrived;
 pub(crate) mod batch;
 mod exchange_changes;
 mod imap_changes;
+mod why;
 
 pub(crate) const MAX_ATTEMPTS: i64 = 8;
 const MAX_ACTIONS_PER_SLICE: i64 = 20;
@@ -113,7 +114,7 @@ pub(crate) fn tell_ended(bus: &crate::events::EventBus, ended: Vec<i64>) {
         });
         bus.emit(CoreEvent::ChangeFailed {
             action_id,
-            error: repo::actions::TRASH_GREW.into(),
+            why: ChangeFailure::TrashGrew,
         });
     }
 }
@@ -360,7 +361,7 @@ async fn execute_actions(
                 );
                 if attempts >= MAX_ATTEMPTS || is_permanent(&e) {
                     let holds = action.kind == "send" && holds_other_sends(&target, &e);
-                    fail_action(ctx, &action, msg.clone()).await?;
+                    fail_action(ctx, &action, &e).await?;
                     if holds {
                         let until = now_ms().saturating_add(
                             i64::try_from(crate::shared_mailboxes::SEND_AS_HOLD.as_millis())
@@ -428,7 +429,7 @@ fn holds_other_sends(target: &ActionTarget<'_>, error: &CoreError) -> bool {
 }
 
 /// Leave the account's sends that are due now until `until`, without
-/// counting an attempt, and say why.
+/// counting an attempt, and say why. The network's return doesn't hurry them.
 async fn hold_due_sends(ctx: &SyncCtx, account_id: i64, until: i64, reason: &str) -> Result<()> {
     let now = now_ms();
     let saved = reason.to_owned();
@@ -437,6 +438,7 @@ async fn hold_due_sends(ctx: &SyncCtx, account_id: i64, until: i64, reason: &str
         .write(move |conn| repo::actions::defer_due_sends(conn, account_id, now, until, &saved))
         .await?;
     for action_id in held {
+        ctx.pace.account(account_id).forget_send(action_id);
         ctx.bus.emit(CoreEvent::ActionState {
             action_id,
             state: "retrying".into(),
@@ -506,6 +508,11 @@ fn takes_away(kind: &str) -> bool {
     is_move_kind(kind) || deletes(kind)
 }
 
+/// Whether `action` takes a move back.
+fn undoes(action: &repo::actions::PendingAction) -> bool {
+    action.payload["undoes"].as_bool() == Some(true)
+}
+
 /// Whether an action of this kind changes mail in a way the user sees at once,
 /// unlike a send, which tells how it went itself, or a draft's upload.
 fn changes_mail(kind: &str) -> bool {
@@ -522,8 +529,9 @@ fn changes_mail(kind: &str) -> bool {
 pub(crate) async fn fail_action(
     ctx: &SyncCtx,
     action: &repo::actions::PendingAction,
-    message: String,
+    error: &CoreError,
 ) -> Result<()> {
+    let message = error.to_string();
     let failed = action.clone();
     let saved_message = message.clone();
     let changed_thread = ctx
@@ -539,13 +547,13 @@ pub(crate) async fn fail_action(
     ctx.bus.emit(CoreEvent::ActionState {
         action_id: action.id,
         state: "failed".into(),
-        error: Some(message.clone()),
+        error: Some(message),
     });
     let automatic = action.payload["automatic"].as_bool() == Some(true);
     if changes_mail(&action.kind) && !automatic {
         ctx.bus.emit(CoreEvent::ChangeFailed {
             action_id: action.id,
-            error: message,
+            why: why::failed(error, undoes(action)),
         });
     }
     Ok(())
@@ -754,7 +762,7 @@ async fn complete_on_device(ctx: &SyncCtx, action: &repo::actions::PendingAction
         }
         "archive" | "unarchive" | "trash" | "spam" | "not_spam" | "move" | "mark_read"
         | "mark_unread" | "mark_folder_read" | "star" | "unstar" | "add_label" | "remove_label"
-        | "snooze" | "unsnooze" | "show_in" => Ok(()),
+        | "set_keyword" | "clear_keyword" | "snooze" | "unsnooze" | "show_in" => Ok(()),
         other => {
             tracing::warn!(
                 kind = other,
@@ -849,6 +857,8 @@ async fn execute_on_imap(
         }
         "add_label" => keyword_action(ctx, session, action, true).await,
         "remove_label" => keyword_action(ctx, session, action, false).await,
+        "set_keyword" => keyword_action(ctx, session, action, true).await,
+        "clear_keyword" => keyword_action(ctx, session, action, false).await,
         "read_receipt" => read_receipt_on_imap(ctx, config, session, action).await,
         "append_sent" => append_sent_action(ctx, config, session, action).await,
         "remove_transferred" => remove_transferred(ctx, config, session, action).await,
@@ -957,7 +967,7 @@ async fn resolve_source(
         .await?;
     let uid = uid_by_message_id(session, row.and_then(|row| row.message_id).as_deref())
         .await?
-        .ok_or_else(|| CoreError::NotFound("message in the source mailbox".into()))?;
+        .ok_or_else(|| CoreError::NotFound(why::NOT_IN_SOURCE.into()))?;
     folder.uidvalidity = selected.uid_validity;
     Ok((folder, uid))
 }
@@ -1164,8 +1174,9 @@ async fn keyword_action(
     let Some(keyword) = action.payload["keyword"].as_str() else {
         return Ok(());
     };
-    match resolve_remote(ctx, session, action, message_id).await? {
-        Some((_folder, uid)) => imap::store_flag(session, uid, keyword, add).await,
+    match resolve_remote_selected(ctx, session, action, message_id).await? {
+        Some((_, _, selected)) if !imap_changes::takes_keyword(&selected, keyword) => Ok(()),
+        Some((_, uid, _)) => imap::store_flag(session, uid, keyword, add).await,
         None => Ok(()), // deleted remotely; label intent is moot
     }
 }

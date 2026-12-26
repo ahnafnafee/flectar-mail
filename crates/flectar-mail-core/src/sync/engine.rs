@@ -179,6 +179,11 @@ pub enum SyncCmd {
         message_id: i64,
     },
     RunActions,
+    /// The device's network came back, or this account couldn't reach its
+    /// server and something about the network changed: the account checks
+    /// its connection and looks for mail. Neither ends a wait the server
+    /// named, nor does it try a refused sign-in again.
+    NetworkBack,
     Shutdown,
 }
 
@@ -258,16 +263,20 @@ const SERVER_SEARCH_TIMEOUT: std::time::Duration = std::time::Duration::from_sec
 pub(crate) const SERVER_SEARCH_PAGES: usize = 20;
 
 impl AccountHandle {
+    /// Have the account's sends that are due go out, where another worker
+    /// than its sync makes them. Whether one runs.
+    pub(crate) fn wake_sender(&self) -> bool {
+        self.send_tx
+            .as_ref()
+            .is_some_and(|tx| match tx.try_send(()) {
+                Ok(()) | Err(mpsc::error::TrySendError::Full(())) => true,
+                Err(mpsc::error::TrySendError::Closed(())) => false,
+            })
+    }
+
     pub fn send(&self, cmd: SyncCmd) -> bool {
-        let wakes_sender = matches!(&cmd, SyncCmd::RunActions);
-        let sender_woken = wakes_sender
-            && self
-                .send_tx
-                .as_ref()
-                .is_some_and(|tx| match tx.try_send(()) {
-                    Ok(()) | Err(mpsc::error::TrySendError::Full(())) => true,
-                    Err(mpsc::error::TrySendError::Closed(())) => false,
-                });
+        let wakes_sender = matches!(&cmd, SyncCmd::RunActions | SyncCmd::NetworkBack);
+        let sender_woken = wakes_sender && self.wake_sender();
         // Route priority body fetches to the dedicated reader connection;
         // everything else drives the bulk sync actor.
         let primary_woken = match cmd {
@@ -874,6 +883,9 @@ async fn run_body_fetcher(
     let account_id = config.id;
     let mut session: Option<Session> = None;
     let mut deferred = std::collections::VecDeque::new();
+    // Not the account's turn, which can be half a minute later: people open
+    // mail right after waking.
+    let mut returned = ctx.pace.network_returned();
     loop {
         let command = match deferred.pop_front() {
             Some(command) => command,
@@ -882,6 +894,14 @@ async fn run_body_fetcher(
                 None => break,
             },
         };
+        // A connection from before the network came back may be dead, which
+        // the reader would only see after a long wait.
+        if returned.take()
+            && let Some(open) = session.as_mut()
+            && imap::answers(open).await.is_err()
+        {
+            session = None;
+        }
         let first = match command {
             PriorityFetchCmd::Attachment {
                 attachment_id,
@@ -1455,8 +1475,9 @@ async fn run_actor(
                     for waiter in sync_waiters.drain(..) {
                         let _ = waiter.send(Err("authentication required".into()));
                     }
-                    // Wait for an external nudge before retrying auth.
-                    match rx.recv().await {
+                    // Wait for an external nudge before retrying auth. The
+                    // same sign-in is refused on any network.
+                    match recv_while_refused(&mut rx).await {
                         None | Some(SyncCmd::Shutdown) => return,
                         Some(SyncCmd::SyncNow { complete }) => {
                             if let Some(complete) = complete {
@@ -1515,7 +1536,7 @@ async fn run_actor(
                     }
                     return;
                 }
-                SyncCmd::RunActions => {}
+                SyncCmd::RunActions | SyncCmd::NetworkBack => {}
                 // AccountHandle routes these to the dedicated reader; keep the
                 // arm defensive for direct/internal senders.
                 SyncCmd::FetchBody { .. } => {}
@@ -1587,6 +1608,10 @@ async fn run_actor(
         let next_check =
             || interval.map(|interval| tokio::time::Instant::now() + pacing::varied(interval));
         let mut rerun_immediately = false;
+        let refused = matches!(
+            cycle_result,
+            Err(CoreError::NeedsReauth | CoreError::Auth(_))
+        );
         match cycle_result {
             Ok(work_remaining) => {
                 retry.reset();
@@ -1704,7 +1729,9 @@ async fn run_actor(
                                     max_secs = max.as_secs(),
                                     "receive: waiting in IDLE for new mail",
                                 );
-                                match imap::idle_wait(s, &mut rx, max).await {
+                                let returns =
+                                    |command: &SyncCmd| matches!(command, SyncCmd::NetworkBack);
+                                match imap::idle_wait(s, &mut rx, max, returns).await {
                                     Ok((again, imap::IdleOutcome::Timeout))
                                         if cycle_due.is_none_or(|due| {
                                             due > tokio::time::Instant::now()
@@ -1733,7 +1760,9 @@ async fn run_actor(
                                         // Backstop timeout or a sync/action
                                         // nudge: next iteration runs a cycle.
                                         imap::IdleOutcome::Timeout
-                                        | imap::IdleOutcome::Command(SyncCmd::RunActions) => {}
+                                        | imap::IdleOutcome::Command(
+                                            SyncCmd::RunActions | SyncCmd::NetworkBack,
+                                        ) => {}
                                         imap::IdleOutcome::Command(SyncCmd::SyncNow {
                                             complete,
                                         }) => {
@@ -1818,6 +1847,7 @@ async fn run_actor(
             }
             let waiting_since = tokio::time::Instant::now();
             let mut deadline = cycle_due;
+            let mut returned = false;
             loop {
                 let next = async {
                     match deadline {
@@ -1841,6 +1871,14 @@ async fn run_actor(
                             sync_waiters.push(complete);
                         }
                         break;
+                    }
+                    Ok(Some(SyncCmd::NetworkBack)) => {
+                        // An account that checks only when asked, or whose
+                        // sign-in was refused, goes on waiting.
+                        if !refused && cycle_due.is_some() {
+                            returned = true;
+                            break;
+                        }
                     }
                     Ok(Some(SyncCmd::RunActions)) => {
                         // Commands need a full cycle (folder sync / action replay).
@@ -1867,9 +1905,13 @@ async fn run_actor(
             // The server may have dropped a connection that waited a while.
             // Finding out now replaces it quietly instead of failing the
             // check.
-            if waiting_since.elapsed() >= STALE_AFTER
+            if (returned || waiting_since.elapsed() >= STALE_AFTER)
                 && let Some(s) = session.as_mut()
-                && let Err(error) = imap::noop(s).await
+                && let Err(error) = if returned {
+                    imap::answers(s).await
+                } else {
+                    imap::noop(s).await
+                }
             {
                 tracing::info!(account_id, %error, "receive: the connection closed while waiting");
                 session = None;
@@ -1953,8 +1995,9 @@ pub(crate) async fn wait_out_pause(
                     }
                 }
             },
-            // Queued actions keep until the wait is over.
-            Ok(Some(SyncCmd::RunActions | SyncCmd::FetchBody { .. })) => {}
+            // Queued actions keep until the wait is over. After the device
+            // slept, it may be.
+            Ok(Some(SyncCmd::RunActions | SyncCmd::NetworkBack | SyncCmd::FetchBody { .. })) => {}
         }
     }
 }
@@ -1974,7 +2017,7 @@ async fn wait_to_try_again(
             Err(_) => return true,
             Ok(None | Some(SyncCmd::Shutdown)) => return false,
             Ok(Some(SyncCmd::SyncNow { complete })) => waiters.extend(complete),
-            Ok(Some(SyncCmd::RunActions | SyncCmd::FetchBody { .. })) => {}
+            Ok(Some(SyncCmd::RunActions | SyncCmd::NetworkBack | SyncCmd::FetchBody { .. })) => {}
         }
         due = retry.sooner(due);
     }
@@ -1992,12 +2035,27 @@ pub(crate) async fn wait_for_turn(
     let Some(start) = ctx.pace.account(account_id).take_start() else {
         return true;
     };
-    match tokio::time::timeout_at(start, rx.recv()).await {
-        Err(_) | Ok(Some(SyncCmd::RunActions | SyncCmd::FetchBody { .. })) => true,
-        Ok(None | Some(SyncCmd::Shutdown)) => false,
-        Ok(Some(SyncCmd::SyncNow { complete })) => {
-            waiters.extend(complete);
-            true
+    loop {
+        return match tokio::time::timeout_at(start, rx.recv()).await {
+            // Its turn comes in any case.
+            Ok(Some(SyncCmd::NetworkBack)) => continue,
+            Err(_) | Ok(Some(SyncCmd::RunActions | SyncCmd::FetchBody { .. })) => true,
+            Ok(None | Some(SyncCmd::Shutdown)) => false,
+            Ok(Some(SyncCmd::SyncNow { complete })) => {
+                waiters.extend(complete);
+                true
+            }
+        };
+    }
+}
+
+/// The next command of an account whose sign-in the server refused, which
+/// the network's return doesn't change.
+pub(crate) async fn recv_while_refused(rx: &mut mpsc::Receiver<SyncCmd>) -> Option<SyncCmd> {
+    loop {
+        match rx.recv().await {
+            Some(SyncCmd::NetworkBack) => {}
+            command => return command,
         }
     }
 }
@@ -3193,7 +3251,7 @@ async fn sync_folder(
                     &fresh_folder,
                     new,
                     notify_min_uid,
-                    NewHeaders::Insert,
+                    NewHeaders::Arrived,
                 )
                 .await?;
                 if !thread_ids.is_empty() {
@@ -4127,6 +4185,8 @@ async fn fetch_waiting_bodies(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum NewHeaders {
     Insert,
+    /// Mail that came to the folder since sync last looked, in any folder.
+    Arrived,
     /// Mail a server search found, kept like any other, with the folder's scan
     /// position where the live sync left it: it may be past mail the sync
     /// hasn't fetched yet.
@@ -4377,9 +4437,21 @@ async fn store_headers(
                             text: None,
                             // The attachments are known with the body.
                             attachments_known: false,
+                            keywords: fh.flags.keywords.clone(),
                         },
                     )?,
-                    None => Default::default(),
+                    // A filter on the server can put it straight into another
+                    // folder.
+                    None if new_headers == NewHeaders::Arrived => crate::rules::Sorted {
+                        ignored: crate::ignored_mail::arrived(&tx, msg_id, &fh.flags.keywords)?,
+                        ..Default::default()
+                    },
+                    None => {
+                        let keywords = &fh.flags.keywords;
+                        crate::ignored_mail::note_keywords(&tx, msg_id, keywords, true)?;
+                        crate::ignored_mail::found(&tx, msg_id)?;
+                        Default::default()
+                    }
                 };
                 if !sorted.unwanted {
                     importer.learn_contacts(&tx, &parsed, &imported)?;
@@ -4388,13 +4460,13 @@ async fn store_headers(
                 // account was being followed.
                 let live = notify_min_uid.is_some_and(|min_uid| fh.uid >= min_uid);
                 if sorted.waiting {
-                    importer.hold(&tx, &imported, live)?;
+                    importer.hold(&tx, &imported, live && !sorted.ignored)?;
                 } else {
                     importer.announce(&tx, &imported, live && !sorted.silent())?;
                 }
             }
 
-            if max_uid > 0 && new_headers == NewHeaders::Insert {
+            if max_uid > 0 && matches!(new_headers, NewHeaders::Insert | NewHeaders::Arrived) {
                 repo::folders::set_last_seen_uid(&tx, folder_id, max_uid)?;
             }
             let (mut thread_ids, fresh_ids) = importer.finish(&tx)?;
@@ -4456,10 +4528,12 @@ async fn reconcile_flags(ctx: &SyncCtx, session: &mut Session, folder: &Folder) 
                     }
                     let labels_changed =
                         repo::labels::reconcile_keywords(&tx, row.id, &flags.keywords)?;
+                    let ignored_changed =
+                        crate::ignored_mail::note_keywords(&tx, row.id, &flags.keywords, true)?;
                     // Another device sent or declined the read receipt.
                     let receipt_answered =
                         flags.mdn_sent && repo::messages::mark_receipt_handled(&tx, row.id)?;
-                    if (flags_changed || labels_changed || receipt_answered)
+                    if (flags_changed || labels_changed || ignored_changed || receipt_answered)
                         && let Some(tid) = row.thread_id
                     {
                         repo::threads::recompute(&tx, tid)?;
@@ -6746,6 +6820,10 @@ mod mime_recovery_tests;
 #[cfg(all(test, desktop))]
 #[path = "sync_cycle_tests.rs"]
 mod sync_cycle_tests;
+
+#[cfg(all(test, desktop))]
+#[path = "network_return_tests.rs"]
+mod network_return_tests;
 
 #[cfg(test)]
 mod sent_identity_tests {
