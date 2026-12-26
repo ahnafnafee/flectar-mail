@@ -1,4 +1,5 @@
 use i_slint_core::accessibility::AccessibleStringProperty;
+use i_slint_core::input::TouchPhase;
 use i_slint_core::item_tree::ItemRc;
 use i_slint_core::items::{AccessibleRole, BasicBorderRectangle, BorderRectangle, Rectangle};
 use i_slint_core::window::WindowInner;
@@ -35,6 +36,8 @@ slint::slint! {
         in-out property <bool> spans-accounts: true;
         in-out property <int> selection-count: 0;
         in-out property <bool> trash-view: false;
+        in-out property <int> refreshes: 0;
+        in-out property <int> compositions: 0;
         callback selected(int);
         callback row-action(int, string);
         init => { MotionSettings.enabled = false; }
@@ -60,6 +63,8 @@ slint::slint! {
             border-subtle: #303030;
             accent: #5ca3ff;
             select_email(id) => { root.selected(id); }
+            check_mail_in_view => { root.refreshes += 1; }
+            open_compose => { root.compositions += 1; }
             message_action_for_email(id, action) => { root.row-action(id, action); }
         }
     }
@@ -541,25 +546,34 @@ fn click(window: &slint::Window, x: f32, y: f32) {
     });
 }
 
-fn swipe_row(list: &DesktopList, dx: f32, dy: f32, steps: i32) {
-    use i_slint_core::{input::TouchPhase, lengths::LogicalPoint, platform::InternalEvent};
-    let window = list.ui.window();
-    let before = list.row_actions.borrow().len();
-    let row = with_id(window, "mail-row-7").expect("the message row");
-    let (x, y) = center(&row);
-    let touch = |phase, fraction: f32| {
-        window.dispatch_event(WindowEvent::internal(InternalEvent::Touch {
+fn touch(list: &DesktopList, phase: TouchPhase, x: f32, y: f32) {
+    use i_slint_core::{lengths::LogicalPoint, platform::InternalEvent};
+    list.ui
+        .window()
+        .dispatch_event(WindowEvent::internal(InternalEvent::Touch {
             id: 0,
-            position: LogicalPoint::new(x + fraction * dx, y + fraction * dy),
+            position: LogicalPoint::new(x, y),
             phase,
             event_time: None,
             history: Default::default(),
         }));
-        settle(&list.window, Duration::from_millis(16));
-    };
-    touch(TouchPhase::Started, 0.0);
+    settle(&list.window, Duration::from_millis(16));
+}
+
+fn swipe_row(list: &DesktopList, dx: f32, dy: f32, steps: i32) {
+    let window = list.ui.window();
+    let before = list.row_actions.borrow().len();
+    let row = with_id(window, "mail-row-7").expect("the message row");
+    let (x, y) = center(&row);
+    touch(list, TouchPhase::Started, x, y);
     for step in 1..=steps {
-        touch(TouchPhase::Moved, step as f32 / steps as f32);
+        let fraction = step as f32 / steps as f32;
+        touch(
+            list,
+            TouchPhase::Moved,
+            x + fraction * dx,
+            y + fraction * dy,
+        );
     }
     assert_eq!(list.row_actions.borrow().len(), before, "wait for release");
     if let Some(dir) = std::env::var_os("FLECTAR_MAIL_TEST_SCREENSHOTS")
@@ -576,12 +590,11 @@ fn swipe_row(list: &DesktopList, dx: f32, dy: f32, steps: i32) {
         )
         .unwrap();
     }
-    touch(TouchPhase::Ended, 1.0);
+    touch(list, TouchPhase::Ended, x + dx, y + dy);
     settle(&list.window, Duration::from_millis(200));
 }
 
-#[test]
-fn mobile_row_swipes_act_once_on_release_without_opening_the_message() {
+fn scrollable_mobile_list() -> DesktopList {
     let message = EmailRow {
         id: 7,
         sender: "Sender".into(),
@@ -608,6 +621,102 @@ fn mobile_row_swipes_act_once_on_release_without_opening_the_message() {
     list.ui.set_emails(ModelRc::new(VecModel::from(rows)));
     list.ui.set_entries(ModelRc::new(VecModel::from(entries)));
     settle(&list.window, Duration::from_millis(20));
+    list
+}
+
+#[test]
+fn mobile_row_swipes_with_vertical_drift_keep_the_row_still() {
+    let list = scrollable_mobile_list();
+    let row = with_id(list.ui.window(), "mail-row-7").unwrap();
+    let original = center(&row);
+    swipe_row(&list, -150.0, -24.0, 12);
+    assert_eq!(*list.row_actions.borrow(), vec![(7, "trash".into())]);
+    assert_eq!(center(&row), original);
+    assert_eq!(list.opened.get(), -1);
+}
+
+#[test]
+fn mobile_row_swipes_ignore_touches_on_the_floating_compose_button() {
+    let list = scrollable_mobile_list();
+    let window = list.ui.window();
+    let compose = with_id(window, "mail-compose-button").unwrap();
+    let (x, y) = center(&compose);
+    let (left, top, width, height) = bounds(&compose);
+    assert_eq!(left + width, window.size().width as f32 - 16.0);
+    assert_eq!(top + height, window.size().height as f32 - 16.0);
+
+    touch(&list, TouchPhase::Started, x, y);
+    touch(&list, TouchPhase::Moved, x - 150.0, y);
+    touch(&list, TouchPhase::Ended, x - 150.0, y);
+    assert!(list.row_actions.borrow().is_empty());
+    assert_eq!(list.ui.get_compositions(), 0);
+    touch(&list, TouchPhase::Started, x, y);
+    touch(&list, TouchPhase::Ended, x, y);
+    assert_eq!(list.ui.get_compositions(), 1);
+    assert_eq!(list.opened.get(), -1);
+}
+
+#[test]
+fn mobile_row_swipes_leave_vertical_scroll_and_pull_to_refresh_alone() {
+    let list = scrollable_mobile_list();
+    list.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(397, 640));
+    settle(&list.window, Duration::from_millis(16));
+    swipe_row(&list, 8.0, 260.0, 20);
+    assert_eq!(list.ui.get_refreshes(), 1);
+    let row = with_id(list.ui.window(), "mail-row-9").unwrap();
+    let (x, y) = center(&row);
+    touch(&list, TouchPhase::Started, x, y);
+    for i in 1..=12 {
+        touch(&list, TouchPhase::Moved, x + 4.0, y - i as f32 * 12.0);
+    }
+    assert!(center(&row).1 < y - 60.0, "the list should scroll up");
+    touch(&list, TouchPhase::Ended, x + 4.0, y - 144.0);
+    assert!(list.row_actions.borrow().is_empty());
+    assert_eq!(list.opened.get(), -1);
+}
+
+#[test]
+fn mobile_row_swipes_reset_on_reversal_cancellation_and_row_replacement() {
+    let list = scrollable_mobile_list();
+    let row = with_id(list.ui.window(), "mail-row-7").unwrap();
+    let (x, y) = center(&row);
+    for phase in [TouchPhase::Cancelled, TouchPhase::Ended] {
+        touch(&list, TouchPhase::Started, x, y);
+        touch(&list, TouchPhase::Moved, x + 135.0, y);
+        assert!(
+            center(&row).0 > x + 100.0,
+            "first drag frame follows the finger"
+        );
+        if phase == TouchPhase::Ended {
+            touch(&list, TouchPhase::Moved, x - 140.0, y);
+        }
+        touch(&list, phase, x - 140.0, y);
+        assert_eq!(center(&row), (x, y));
+        assert!(list.row_actions.borrow().is_empty());
+    }
+    touch(&list, TouchPhase::Started, x, y);
+    touch(&list, TouchPhase::Moved, x - 140.0, y);
+    assert!(center(&row).0 < x - 100.0);
+    show_row(
+        &list.ui,
+        EmailRow {
+            id: 77,
+            ..Default::default()
+        },
+    );
+    settle(&list.window, Duration::from_millis(16));
+    let replacement = with_id(list.ui.window(), "mail-row-77").unwrap();
+    assert_eq!(center(&replacement), (x, y));
+    touch(&list, TouchPhase::Ended, x - 140.0, y);
+    assert!(list.row_actions.borrow().is_empty());
+    assert_eq!(list.opened.get(), -1);
+}
+
+#[test]
+fn mobile_row_swipes_act_once_on_release_without_opening_the_message() {
+    let list = scrollable_mobile_list();
     swipe_row(&list, -50.0, 0.0, 12);
     swipe_row(&list, 150.0, 130.0, 12);
     swipe_row(&list, -50.0, 0.0, 3);

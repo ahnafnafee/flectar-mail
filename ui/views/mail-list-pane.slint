@@ -462,54 +462,79 @@ component EarlierMailRow inherits Rectangle {
     }
 }
 
-// Keep the gesture in the list's coordinates while the row follows the finger.
-// Only a deliberate horizontal drag commits, and only on release. A sync can
-// replace the row under the finger before the user lets go.
-component MailRowSwipe inherits Rectangle {
-    in property <bool> enabled;
-    in property <int> email-id;
+// Recognize horizontal drags before the scroll view can take a swipe with a
+// little vertical drift. The visible rows hit-test the original press once.
+component MailListSwipe inherits SwipeGestureHandler {
+    in property <[MailListEntry]> entries;
     in property <bool> can-trash;
-    in property <bool> unread;
-    callback action(string);
+    callback action(int, string);
+    handle-swipe-left: true;
+    handle-swipe-right: true;
+    private property <length> dx: self.current-position.x - self.pressed-position.x;
+    private property <length> dy: self.current-position.y - self.pressed-position.y;
+    private property <length> start-x: self.absolute-position.x + self.pressed-position.x;
+    private property <length> start-y: self.absolute-position.y + self.pressed-position.y;
+    out property <length> threshold: clamp(root.width * 0.3, 80px, 128px);
+    out property <int> active-index: -1;
+    private property <int> email-id: -1;
+    private property <bool> trash;
+    private property <bool> valid: root.enabled && root.active-index >= 0 && root.active-index < root.entries.length
+        && !root.entries[root.active-index].is_header && root.entries[root.active-index].email.id == root.email-id
+        && !root.entries[root.active-index].email.checked
+        && (root.trash ? root.can-trash : root.entries[root.active-index].email.unread);
+    // Reversing a swipe can close the action, never switch it to another one.
+    out property <length> travel: !root.swiping || !root.valid ? 0px
+        : root.trash ? clamp(root.dx, -root.width, 0px) : clamp(root.dx, 0px, root.width);
 
-    private property <int> dragging-id: -1;
-    private property <length> dx: swipe.current-position.x - swipe.pressed-position.x;
-    private property <length> dy: swipe.current-position.y - swipe.pressed-position.y;
-    private property <length> threshold: clamp(root.width * 0.3, 80px, 128px);
-    out property <length> travel: swipe.swiping && root.dragging-id == root.email-id && root.available(root.dx, root.dy)
-        ? clamp(root.dx, -root.width, root.width) : 0px;
-    clip: true;
-
-    pure function available(dx: length, dy: length) -> bool {
-        return root.enabled && abs(dx) > abs(dy) * 1.5 && (dx < 0px ? root.can-trash : root.unread);
-    }
-    public function release(dx: length, dy: length) {
-        if root.available(dx, dy) && abs(dx) >= root.threshold {
-            root.action(dx < 0px ? "trash" : "mark_read");
+    public function claim(index: int, id: int, x: length, y: length, w: length, h: length) {
+        if root.active-index == -1 && root.start-x >= x && root.start-x < x + w
+            && root.start-y >= y && root.start-y < y + h && abs(root.dx) > abs(root.dy) * 1.5 {
+            root.trash = root.dx < 0px;
+            root.email-id = id;
+            root.active-index = index;
         }
     }
+    cancelled => { root.active-index = -1; }
+    swiped => {
+        let commit = root.valid && abs(root.dx) >= root.threshold
+            && abs(root.dx) > abs(root.dy) * 1.5 && (root.dx < 0px) == root.trash;
+        root.active-index = -1;
+        if commit { root.action(root.email-id, root.trash ? "trash" : "mark_read"); }
+    }
+    @children
+}
+
+component MailRowSwipe inherits Rectangle {
+    in property <length> travel;
+    in property <length> threshold;
+    border-radius: MailListMetrics.round-rows ? LayoutMetrics.container-radius : LayoutMetrics.small-radius;
+    clip: true;
 
     if root.travel != 0px : Rectangle {
         property <bool> trash: root.travel < 0px;
         property <color> tint: self.trash ? AppTheme.destructive : AppTheme.accent;
         property <color> ink: ThemeCatalog.on(self.tint);
+        // Tuck the fill under the moving row's rounded corners.
         x: self.trash ? parent.width - self.width : 0px;
-        width: abs(root.travel);
+        width: abs(root.travel) + root.border-radius;
         height: parent.height;
         clip: true;
         background: self.tint;
-        opacity: self.width >= root.threshold ? 1 : 0.65;
+        opacity: abs(root.travel) >= root.threshold ? 1 : 0.65;
         Image {
+            x: (parent.width - self.width + (parent.trash ? root.border-radius : -root.border-radius)) / 2;
             width: 22px;
             height: 22px;
-            y: (parent.height - self.height - (label.visible ? label.height + 4px : 0px)) / 2;
+            y: (parent.height - self.height - (label.fits ? label.height + 4px : 0px)) / 2;
             source: parent.trash ? Icons.trash : Icons.mail-open;
             colorize: parent.ink;
             accessible-role: none;
         }
         label := Text {
+            property <bool> fits: parent.height >= self.height + 38px;
+            x: (parent.width - self.width + (parent.trash ? root.border-radius : -root.border-radius)) / 2;
             y: (parent.height + 26px - self.height) / 2;
-            visible: parent.width >= self.preferred-width + 12px && parent.height >= self.height + 38px;
+            visible: self.fits && abs(root.travel) >= self.preferred-width + 12px;
             text: parent.trash ? @tr("Move to trash") : @tr("Mark as read");
             font-size: TypeScale.caption;
             font-weight: 600;
@@ -518,23 +543,7 @@ component MailRowSwipe inherits Rectangle {
         }
     }
 
-    swipe := SwipeGestureHandler {
-        enabled: root.enabled;
-        handle-swipe-left: true;
-        handle-swipe-right: true;
-        moved => {
-            if self.swiping && root.dragging-id == -1 {
-                root.dragging-id = root.email-id;
-            }
-        }
-        cancelled => { root.dragging-id = -1; }
-        swiped => {
-            let same-row = root.dragging-id == root.email-id;
-            root.dragging-id = -1;
-            if same-row { root.release(root.dx, root.dy); }
-        }
-        @children
-    }
+    @children
 }
 
 // A focus scope only so message shortcuts work from anywhere in the pane.
@@ -1439,6 +1448,13 @@ export component MailListPane inherits FocusScope {
                     height: max(0px, parent.height - root.bars-cover);
                     clip: true;
 
+                    list-swipe := MailListSwipe {
+                        enabled: root.compact && PullRefresh.native && !root.selection-mode && !root.loading;
+                        entries: root.list_entries;
+                        // Never expose a permanent deletion as a swipe.
+                        can-trash: !root.trash_view && !root.spam_view;
+                        action(id, command) => { root.message_action_for_email(id, command); }
+
                     PullToRefresh {
                         y: root.bars-height - root.bars-room - root.bars-cover;
                         width: parent.width;
@@ -1577,14 +1593,15 @@ export component MailListPane inherits FocusScope {
                                 y: index == 0 ? root.bars-room : 0px;
                                 width: mail-row.width;
                                 height: mail-row.height;
-                                enabled: root.compact && PullRefresh.native && !entry.is_header
-                                    && !root.selection-mode && !entry.email.checked && !root.loading;
-                                email-id: entry.email.id;
-                                unread: entry.email.unread;
-                                // In trash and spam the menu offers permanent deletion.
-                                // A swipe must never perform that action.
-                                can-trash: !root.trash_view && !root.spam_view;
-                                action(command) => { root.message_action_for_email(entry.email.id, command); }
+                                private property <bool> dragging: list-swipe.swiping;
+                                changed dragging => {
+                                    if self.dragging && !entry.is_header {
+                                        list-swipe.claim(index, entry.email.id, self.absolute-position.x,
+                                            self.absolute-position.y, self.width, self.height);
+                                    }
+                                }
+                                threshold: list-swipe.threshold;
+                                travel: list-swipe.active-index == index ? list-swipe.travel : 0px;
 
                             mail-row := Rectangle {
                                 x: row-swipe.travel;
@@ -1798,13 +1815,8 @@ export component MailListPane inherits FocusScope {
                                                         && mail-row.touch-pending
                                                         && !mail-row.long-press-triggered;
                                                     mail-row.touch-pending = false;
-                                                    // A fast flick can finish before the list forwards
-                                                    // the press. In that case we only see down and up.
-                                                    let dx = row-hit.mouse-x - mail-row.touch-start-x;
-                                                    let dy = row-hit.mouse-y - mail-row.touch-start-y;
-                                                    if activate && (abs(dx) > 8px || abs(dy) > 8px) {
-                                                        row-swipe.release(dx, dy);
-                                                    } else if activate {
+                                                    if activate && abs(row-hit.mouse-x - mail-row.touch-start-x) <= 8px
+                                                        && abs(row-hit.mouse-y - mail-row.touch-start-y) <= 8px {
                                                         root.pointer-focus(mail-data.id);
                                                         if root.selection-mode {
                                                             root.set_email_checked(mail-data.id, !mail-data.checked);
@@ -2479,25 +2491,26 @@ export component MailListPane inherits FocusScope {
                             visible-height: mail-list-scroll.visible-height;
                         }
 
-                        FloatingActionButton {
-                            // Replaces the full-width sidebar action whenever
-                            // folders are collapsed or unavailable.
-                            // A titled list's head has the button in a pointer layout.
-                            visible: (MailListMetrics.titled-head ? root.compact : true)
-                                && (root.single-pane-navigation || root.mail_sidebar_collapsed) && LocalMailUi.can-send;
-                            x: parent.width - self.width - 16px;
-                            // Above the navigation, riding along as it slides,
-                            // or at the end of one that floats.
-                            y: RailMetrics.compact-bar-floats ? parent.height - self.height - 16px
-                                : parent.height - self.height - 16px - root.navigation-cover;
-                            icon: Icons.compose-filled;
-                            tooltip-text: @tr("New email");
-                            accessible-id: "mail-compose-button";
-                            z: 100;
-                            clicked => { root.open_compose(); }
-                        }
+                    }
                     }
 
+                    // A gesture starting on Compose must never act on the row
+                    // behind it. Keep the button outside both gesture handlers.
+                    FloatingActionButton {
+                        // A titled list's head has the button in a pointer layout.
+                        visible: (MailListMetrics.titled-head ? root.compact : true)
+                            && (root.single-pane-navigation || root.mail_sidebar_collapsed) && LocalMailUi.can-send;
+                        x: parent.width - self.width - 16px;
+                        // Above the navigation, riding along as it slides,
+                        // or at the end of one that floats.
+                        y: RailMetrics.compact-bar-floats ? parent.height - self.height - 16px
+                            : parent.height - self.height - 16px - root.navigation-cover;
+                        icon: Icons.compose-filled;
+                        tooltip-text: @tr("New email");
+                        accessible-id: "mail-compose-button";
+                        z: 100;
+                        clicked => { root.open_compose(); }
+                    }
                 }
 
     // The right-click menu of the list's rows, one for them all.
