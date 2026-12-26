@@ -137,7 +137,7 @@ export component MailView inherits FocusScope {
     // How far a page has yet to slide to its place.
     private property <length> list-page-offset: root.compact-page == "list" ? 0px : -root.page-transition-distance;
     private property <length> message-page-offset: root.compact-page == "message" ? 0px : root.page-transition-distance;
-    animate list-page-offset, message-page-offset { duration: 260ms; easing: spring(0); enabled: MotionSettings.movement; }
+    animate list-page-offset, message-page-offset { duration: root.compact ? 200ms : 260ms; easing: cubic-bezier(0.2, 0, 0, 1); enabled: MotionSettings.movement; }
     out property <length> email-viewport-width: reading-pane.email-viewport-width;
     out property <length> email-viewport-height: reading-pane.email-viewport-height;
     out property <length> email-scroll-document-height: reading-pane.email-scroll-document-height;
