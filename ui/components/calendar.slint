@@ -554,7 +554,13 @@ export component FunctionalCalendarView inherits Rectangle {
     // room for them above its first row and shows from below them, so the
     // rows don't move. The month view keeps its bars in place.
     private property <bool> bars-overlay: root.compact && root.view-mode == "agenda";
-    private property <length> bars-height: root.view-mode == "agenda" ? 160px : 112px;
+    // The compact header includes its bottom rule. Reserve space on both
+    // sides of the switcher in the overlay and in the scrolling viewport.
+    private property <length> section-gap: 12px;
+    private property <length> switcher-top: LayoutMetrics.compact-header-height + root.section-gap;
+    private property <length> switcher-end: root.switcher-top + LayoutMetrics.touch-target + root.section-gap;
+    private property <length> bars-height: root.switcher-end
+        + (root.view-mode == "agenda" ? LayoutMetrics.touch-target + 8px : 0px);
     private property <length> bars-room: root.bars-overlay ? root.bars-height : 0px;
     // The agenda's scroll, which goes away with it.
     private property <length> agenda-content-y: 0px;
@@ -1125,7 +1131,7 @@ export component FunctionalCalendarView inherits Rectangle {
 
         HorizontalBox {
             x: 16px;
-            y: 64px;
+            y: root.switcher-top;
             width: parent.width - 32px;
             height: LayoutMetrics.touch-target;
             padding: 0px;
@@ -1148,9 +1154,9 @@ export component FunctionalCalendarView inherits Rectangle {
         }
         if root.view-mode == "agenda": HorizontalBox {
             x: 16px;
-            y: 112px;
+            y: root.switcher-end;
             width: parent.width - 32px;
-            height: 48px;
+            height: LayoutMetrics.touch-target;
             padding: 0px;
             spacing: 8px;
             cross-axis-alignment: center;
@@ -1170,9 +1176,9 @@ export component FunctionalCalendarView inherits Rectangle {
         if root.view-mode != "agenda": PullToRefresh {
             accessible-role: tab-panel;
             accessible-label: compact-view-tabs.labels[0];
-            y: 116px;
+            y: root.bars-height;
             width: parent.width;
-            height: max(0px, parent.height - 116px - root.navigation-cover);
+            height: max(0px, parent.height - self.y - root.navigation-cover);
             at-top: agenda-scroll.content-y >= -1px;
             refreshing: root.refreshing;
             refresh => { root.refresh(); }
@@ -1189,7 +1195,7 @@ export component FunctionalCalendarView inherits Rectangle {
             mouse-drag-pan-enabled: true;
             private property <string> month: root.month-title;
             changed month => { self.content-y = 0px; }
-        Rectangle {
+        month-grid := Rectangle {
             x: 0px;
             y: 0px;
             width: agenda-scroll.visible-width;
@@ -1234,10 +1240,16 @@ export component FunctionalCalendarView inherits Rectangle {
             }
         }
 
-        Rectangle { x: 6px; y: 270px; width: agenda-scroll.visible-width - 12px; height: 1px; background: root.subtle-border-color; }
+        agenda-rule := Rectangle {
+            x: 8px;
+            y: month-grid.y + month-grid.height + root.section-gap;
+            width: agenda-scroll.visible-width - 16px;
+            height: LayoutMetrics.divider-width;
+            background: root.subtle-border-color;
+        }
         day-title := Text {
             x: 8px;
-            y: 278px;
+            y: agenda-rule.y + agenda-rule.height + root.section-gap;
             width: agenda-scroll.visible-width - 16px;
             height: max(28px, self.preferred-height);
             text: @tr("Agenda · {}", root.selected-date-label);
