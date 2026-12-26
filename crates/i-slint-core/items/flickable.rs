@@ -1439,7 +1439,7 @@ impl FlickableData {
                 };
                 // A busy application can get to a swipe long after the finger made it
                 let moved_time = event_time.unwrap_or_else(crate::animations::current_tick);
-                if moved_time - pressed_time > DURATION_THRESHOLD {
+                if !event.is_from_touch() && moved_time - pressed_time > DURATION_THRESHOLD {
                     InputEventFilterResult::ForwardAndInterceptGrab
                 } else {
                     self.filter_drag(*position - pressed_mouse_position, flick, flick_rc)

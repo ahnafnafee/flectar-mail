@@ -15,6 +15,7 @@ slint::slint! {
     import { ListView } from "std-widgets.slint";
     import { EmailRow, MailListEntry } from "../../../ui/models.slint";
     import { PullToRefresh } from "../../../ui/components/pull-to-refresh.slint";
+    export { SwipeSettings } from "../../../ui/swipe-settings.slint";
     import { MailListPane } from "../../../ui/views/mail-list-pane.slint";
     import { MotionSettings } from "../../../ui/design-system.slint";
 
@@ -61,6 +62,8 @@ slint::slint! {
         in-out property <string> query: "";
         in-out property <bool> syncing: false;
         in-out property <int> checks: 0;
+        in-out property <int> selected-count;
+        callback acted(int, string);
         in-out property <int> all-checks: 0;
         init => { MotionSettings.enabled = false; }
 
@@ -68,6 +71,8 @@ slint::slint! {
             width: parent.width;
             height: parent.height;
             compact: root.compact;
+            selection-count: root.selected-count;
+            message_action_for_email(id, action) => { root.acted(id, action); }
             emails: root.emails;
             list_entries: root.entries;
             search_query: root.query;
@@ -132,10 +137,14 @@ impl Screen {
     }
 
     fn touch(&self, y: f32, phase: TouchPhase) {
+        self.touch_at(180.0, y, phase);
+    }
+
+    fn touch_at(&self, x: f32, y: f32, phase: TouchPhase) {
         self.window
             .dispatch_event(WindowEvent::internal(InternalEvent::Touch {
                 id: 0,
-                position: LogicalPoint::new(180.0, y),
+                position: LogicalPoint::new(x, y),
                 phase,
                 event_time: None,
                 history: Default::default(),
@@ -409,5 +418,35 @@ fn phones_pull_the_mail_list_to_check_the_accounts_in_view() {
 fn desktop_layouts_keep_drags_for_the_mouse() {
     let (screen, ui) = mail_list(false);
     screen.drag(200.0, 16, 300.0);
+    assert_eq!(ui.get_checks(), 0);
+}
+
+#[test]
+fn swipes_follow_each_direction_and_respect_selection() {
+    let (screen, ui) = mail_list(true);
+    let actions = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = actions.clone();
+    ui.on_acted(move |_, action| log.borrow_mut().push(action.to_string()));
+    let settings = ui.global::<SwipeSettings>();
+    settings.set_left("trash".into());
+    settings.set_right("toggle_read".into());
+    let swipe = |dx: f32| {
+        screen.touch_at(195.0, 285.0, TouchPhase::Started);
+        for i in 1..=12 {
+            screen.advance(16);
+            screen.touch_at(195.0 + dx * i as f32 / 12.0, 285.0, TouchPhase::Moved);
+        }
+        screen.touch_at(195.0 + dx, 285.0, TouchPhase::Ended);
+        screen.advance(500);
+    };
+    swipe(-25.0);
+    swipe(155.0);
+    swipe(-155.0);
+    assert_eq!(*actions.borrow(), ["mark_unread", "trash"]);
+    settings.set_left("none".into());
+    swipe(-155.0);
+    ui.set_selected_count(2);
+    swipe(155.0);
+    assert_eq!(actions.borrow().len(), 2);
     assert_eq!(ui.get_checks(), 0);
 }
