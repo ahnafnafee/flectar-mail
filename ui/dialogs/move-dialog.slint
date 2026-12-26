@@ -1,3 +1,4 @@
+import { DialogPanel, DialogStyle } from "../components/dialog-panel.slint";
 import { ScrollView } from "std-widgets.slint";
 import { AppTheme, LayoutMetrics, MailIconPalette, SidebarMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
@@ -80,7 +81,7 @@ export component MoveDialog inherits Rectangle {
     // while the list narrows.
     private property <int> opened-rows: 0;
     // Everything on the card but the rows.
-    private property <length> chrome-height: root.compact ? 136px : 124px;
+    private property <length> chrome-height: (root.compact ? 136px : 124px) + (DialogStyle.android ? 20px : 0px);
     // "New folder…" asks for the folder's name in place of the list.
     private property <bool> naming: false;
     private property <string> folder-name: "";
@@ -176,7 +177,7 @@ export component MoveDialog inherits Rectangle {
         clicked => { MovePickerUi.open = false; }
     }
 
-    card := Rectangle {
+    card := DialogPanel {
         // Hidden, not removed, while a name is asked for: Cancel comes back
         // to the list as it was.
         visible: !root.naming;
@@ -185,13 +186,10 @@ export component MoveDialog inherits Rectangle {
             root.chrome-height + max(4, root.opened-rows) * root.row-height);
         x: (root.width - self.width) / 2;
         y: (root.height - self.height) / 2;
-        border-radius: LayoutMetrics.corner-base * 1.2;
-        border-width: 1px;
-        border-color: AppTheme.border;
-        background: AppTheme.surface-raised;
+        base-color: AppTheme.surface-raised;
         drop-shadow-blur: 18px;
         drop-shadow-offset-y: 5px;
-        drop-shadow-color: #0000002e;
+        drop-shadow-color: DialogStyle.android ? transparent : #0000002e;
         clip: true;
 
         // Swallows clicks so only the backdrop closes the picker.
@@ -229,8 +227,8 @@ export component MoveDialog inherits Rectangle {
             }
 
             VerticalLayout {
-                padding: 12px;
-                padding-bottom: 8px;
+                padding: DialogStyle.android ? 20px : 12px;
+                padding-bottom: DialogStyle.android ? 20px : 8px;
                 spacing: 10px;
 
                 HorizontalLayout {
@@ -240,7 +238,7 @@ export component MoveDialog inherits Rectangle {
                         text: MovePickerUi.mode == "copy" ? @tr("Copy to") : @tr("Move to");
                         color: AppTheme.title;
                         font-size: TypeScale.heading;
-                        font-weight: 700;
+                        font-weight: DialogStyle.title-weight;
                         vertical-alignment: center;
                         overflow: elide;
                         horizontal-stretch: 1;

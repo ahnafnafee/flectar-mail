@@ -1,3 +1,4 @@
+import { DialogPanel, DialogStyle } from "../components/dialog-panel.slint";
 import { Button } from "../components/button.slint";
 import { LineEdit } from "../components/controls.slint";
 import { Select } from "../components/select.slint";
@@ -69,17 +70,15 @@ export component FolderDialog inherits Rectangle {
             reject
         }
 
-        dialog-card := Rectangle {
+        dialog-card := DialogPanel {
             width: min(420px, parent.width - 32px);
             // The message, the name field and why a change failed follow the
             // heading, which grows with the platform font.
             height: folder-error.y + folder-error.height + 78px;
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
-            border-radius: LayoutMetrics.corner-base * 1.2;
-            border-width: 1px;
             border-color: root.ui-border-color;
-            background: root.surface-color;
+            base-color: root.surface-color;
 
             folder-heading := Text {
                 x: 22px;
@@ -100,7 +99,7 @@ export component FolderDialog inherits Rectangle {
                     : @tr("Delete folder?");
                 color: root.title-color;
                 font-size: TypeScale.heading;
-                font-weight: 700;
+                font-weight: DialogStyle.title-weight;
                 overflow: elide;
             }
 

@@ -1,3 +1,4 @@
+import { DialogPanel, DialogStyle } from "../components/dialog-panel.slint";
 import { VerticalBox, HorizontalBox } from "std-widgets.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { Button } from "../components/button.slint";
@@ -42,18 +43,14 @@ export component ContactImportDialog inherits Rectangle {
     // Consume pointer input over the scrim.
     TouchArea { }
 
-    panel := Rectangle {
+    panel := DialogPanel {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         width: min(460px, parent.width - 32px);
         height: max(196px, dialog-content.preferred-height);
-        border-radius: LayoutMetrics.corner-base * 1.2;
-        border-width: 1px;
-        border-color: AppTheme.border;
-        background: AppTheme.surface;
         drop-shadow-blur: 24px;
         drop-shadow-offset-y: 8px;
-        drop-shadow-color: #00000055;
+        drop-shadow-color: DialogStyle.android ? transparent : #00000055;
 
         dialog-focus := FocusScope {
             key-pressed(event) => {
@@ -65,10 +62,10 @@ export component ContactImportDialog inherits Rectangle {
             }
 
             dialog-content := VerticalBox {
-                padding-top: 22px;
-                padding-right: 22px;
-                padding-bottom: 20px;
-                padding-left: 22px;
+                padding-top: DialogStyle.inset;
+                padding-right: DialogStyle.inset;
+                padding-bottom: DialogStyle.bottom;
+                padding-left: DialogStyle.inset;
                 spacing: 12px;
 
                 HorizontalBox {
@@ -95,7 +92,7 @@ export component ContactImportDialog inherits Rectangle {
                         text: @tr("Import contacts");
                         color: AppTheme.title;
                         font-size: TypeScale.heading;
-                        font-weight: 700;
+                        font-weight: DialogStyle.title-weight;
                         vertical-alignment: center;
                         wrap: word-wrap;
                     }
@@ -162,7 +159,7 @@ export component ContactImportDialog inherits Rectangle {
                     Button {
                         row: 0;
                         col: 0;
-                        height: LayoutMetrics.medium-control-height;
+                        height: DialogStyle.action-height;
                         enabled: !root.working;
                         text: @tr("Cancel");
                         clicked => { ContactImport.close(); }
@@ -170,7 +167,7 @@ export component ContactImportDialog inherits Rectangle {
                     Button {
                         row: 0;
                         col: 1;
-                        height: LayoutMetrics.medium-control-height;
+                        height: DialogStyle.action-height;
                         primary: true;
                         enabled: !root.working && !root.idle;
                         text: root.working ? @tr("Importing…") : @tr("Import");
@@ -180,14 +177,14 @@ export component ContactImportDialog inherits Rectangle {
                 if root.narrow : VerticalLayout {
                     spacing: 8px;
                     Button {
-                        height: LayoutMetrics.medium-control-height;
+                        height: DialogStyle.action-height;
                         primary: true;
                         enabled: !root.working && !root.idle;
                         text: root.working ? @tr("Importing…") : @tr("Import");
                         clicked => { ContactImport.confirm(root.choice); }
                     }
                     Button {
-                        height: LayoutMetrics.medium-control-height;
+                        height: DialogStyle.action-height;
                         enabled: !root.working;
                         text: @tr("Cancel");
                         clicked => { ContactImport.close(); }

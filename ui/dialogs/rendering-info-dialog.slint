@@ -1,3 +1,4 @@
+import { DialogPanel, DialogStyle } from "../components/dialog-panel.slint";
 import { HorizontalBox, VerticalBox } from "std-widgets.slint";
 import { Button } from "../components/button.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
@@ -66,19 +67,18 @@ export component RenderingInfoDialog inherits Rectangle {
     // Escape dismisses it, so an accidental scrim click does not lose context.
     TouchArea { enabled: root.open; }
 
-    panel := Rectangle {
+    panel := DialogPanel {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         // Wide enough for the actions, which longer translations widen.
         width: min(max(540px, rendering-actions.preferred-width + (root.compact ? 40px : 48px)), parent.width - 32px);
         height: max(root.compact ? 368px : 312px, rendering-content.preferred-height);
-        border-radius: root.compact ? LayoutMetrics.corner-base * 1.2 : LayoutMetrics.corner-base * 1.4;
-        border-width: 1px;
+        base-radius: root.compact ? LayoutMetrics.corner-base * 1.2 : LayoutMetrics.corner-base * 1.4;
         border-color: root.border;
-        background: root.surface;
+        base-color: root.surface;
         drop-shadow-blur: 24px;
         drop-shadow-offset-y: 8px;
-        drop-shadow-color: #00000055;
+        drop-shadow-color: DialogStyle.android ? transparent : #00000055;
         clip: true;
 
         dialog-focus := FocusScope {

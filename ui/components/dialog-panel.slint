@@ -1,0 +1,22 @@
+import { AppIcon } from "../app-icon.slint";
+import { AppTheme, LayoutMetrics } from "../design-system.slint";
+
+// A dialog floats above the scrim. Android uses the elevated tonal surface
+// from the active Material palette. Full-screen editors keep their own page.
+export global DialogStyle {
+    out property <bool> android: AppIcon.platform == "android";
+    out property <length> action-height: root.android ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+    out property <length> inset: root.android ? 24px : 22px;
+    out property <length> bottom: root.android ? 24px : 20px;
+    out property <int> title-weight: root.android ? 500 : 700;
+}
+
+export component DialogPanel inherits Rectangle {
+    in property <color> base-color: AppTheme.surface;
+    in property <length> base-radius: LayoutMetrics.corner-base * 1.2;
+    background: DialogStyle.android ? AppTheme.fill-subtle : root.base-color;
+    border-radius: DialogStyle.android ? 28px : root.base-radius;
+    border-width: DialogStyle.android ? 0px : 1px;
+    border-color: AppTheme.border;
+    @children
+}

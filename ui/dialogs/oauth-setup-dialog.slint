@@ -1,3 +1,4 @@
+import { DialogPanel, DialogStyle } from "../components/dialog-panel.slint";
 import { HorizontalBox, VerticalBox, ScrollView } from "std-widgets.slint";
 import { AndroidSigning } from "../android-signing.slint";
 import { AppIcon } from "../app-icon.slint";
@@ -101,13 +102,11 @@ export component OAuthSetupDialog inherits Rectangle {
         }
     }
     TouchArea { }
-    panel := Rectangle {
+    panel := DialogPanel {
         width: min(480px, parent.width - 32px);
         height: min(560px, parent.height - 32px);
-        border-radius: LayoutMetrics.corner-base * 1.4;
-        border-width: 1px;
+        base-radius: LayoutMetrics.corner-base * 1.4;
         border-color: AppTheme.control-border;
-        background: AppTheme.surface;
         clip: true;
         dialog-focus := FocusScope {
             capture-key-pressed(event) => {
@@ -120,7 +119,7 @@ export component OAuthSetupDialog inherits Rectangle {
             VerticalBox {
                 padding: 24px;
                 spacing: 16px;
-                Text { text: @tr("Sign-in settings"); color: AppTheme.heading; font-size: TypeScale.title-large; font-weight: 600; }
+                Text { text: @tr("Sign-in settings"); color: AppTheme.heading; font-size: TypeScale.title-large; font-weight: DialogStyle.android ? DialogStyle.title-weight : 600; }
                 Text {
                     text: root.reason != "" ? root.reason
                         : root.flectar-key ? @tr("Use your own OAuth app registration for Outlook or Microsoft 365.")
@@ -129,8 +128,8 @@ export component OAuthSetupDialog inherits Rectangle {
                 }
                 HorizontalBox {
                     spacing: 8px;
-                    Button { text: @tr("Google"); primary: root.google; enabled: !root.saving; clicked => { root.google = true; root.save-error = ""; } }
-                    Button { text: @tr("Microsoft"); primary: !root.google; enabled: !root.saving; clicked => { root.google = false; root.save-error = ""; } }
+                    Button { height: DialogStyle.action-height; text: @tr("Google"); primary: !DialogStyle.android && root.google; selected: DialogStyle.android && root.google; checkable: DialogStyle.android; enabled: !root.saving; clicked => { root.google = true; root.save-error = ""; } }
+                    Button { height: DialogStyle.action-height; text: @tr("Microsoft"); primary: !DialogStyle.android && !root.google; selected: DialogStyle.android && !root.google; checkable: DialogStyle.android; enabled: !root.saving; clicked => { root.google = false; root.save-error = ""; } }
                 }
                 ScrollView {
                     vertical-stretch: 1;
@@ -151,7 +150,7 @@ export component OAuthSetupDialog inherits Rectangle {
                         }
                         if !root.google || !root.flectar-key : Text { text: @tr("Client ID"); color: AppTheme.heading; font-size: TypeScale.body; }
                         if root.google && !root.flectar-key : LineEdit {
-                            height: LayoutMetrics.medium-control-height;
+                            height: DialogStyle.action-height;
                             enabled: !root.saving;
                             input-label: @tr("Google client ID");
                             text <=> root.draft-google-id;
@@ -159,7 +158,7 @@ export component OAuthSetupDialog inherits Rectangle {
                             edited(value) => { root.save-error = ""; }
                         }
                         if !root.google : LineEdit {
-                            height: LayoutMetrics.medium-control-height;
+                            height: DialogStyle.action-height;
                             enabled: !root.saving;
                             input-label: @tr("Microsoft client ID");
                             text <=> root.draft-ms-id;
@@ -168,7 +167,7 @@ export component OAuthSetupDialog inherits Rectangle {
                         }
                         if root.google && !root.flectar-key && root.platform != "ios" : Text { text: root.signed-google ? @tr("Client secret") : @tr("Client secret (if provided)"); color: AppTheme.heading; font-size: TypeScale.body; }
                         if root.google && !root.flectar-key && root.platform != "ios" : LineEdit {
-                            height: LayoutMetrics.medium-control-height;
+                            height: DialogStyle.action-height;
                             enabled: !root.saving;
                             input-label: @tr("Google client secret");
                             input-type: password;
@@ -229,8 +228,9 @@ export component OAuthSetupDialog inherits Rectangle {
                 }
                 HorizontalBox {
                     spacing: 8px;
-                    Button { text: @tr("Cancel"); enabled: !root.saving; clicked => { root.open = false; } }
+                    Button { height: DialogStyle.action-height; text: @tr("Cancel"); enabled: !root.saving; clicked => { root.open = false; } }
                     save-button := Button {
+                        height: DialogStyle.action-height;
                         text: root.saving ? @tr("Saving…") : @tr("Save settings");
                         primary: true;
                         enabled: !root.saving;
