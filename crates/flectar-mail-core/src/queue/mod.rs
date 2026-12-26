@@ -2026,7 +2026,10 @@ async fn send_action(
     // So is a draft that the IMAP server has, as one another device wrote.
     let imap_draft = if config.mail_protocol == MailProtocol::Imap {
         ctx.db
-            .read(move |conn| draft_on_imap(conn, draft_id))
+            .write(move |conn| {
+                let draft = draft_on_imap(conn, draft_id)?;
+                repo::sent_drafts::note_imap_draft(conn, action_id, draft)
+            })
             .await?
     } else {
         None

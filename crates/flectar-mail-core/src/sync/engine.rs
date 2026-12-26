@@ -7434,6 +7434,36 @@ mod sent_identity_tests {
         assert!(sent.unwrap());
     }
 
+    /// The server's own draft goes too, whether its row took the place of the
+    /// copy or not.
+    #[tokio::test]
+    async fn a_copy_in_sent_takes_the_servers_draft_along() {
+        for during_the_send in [false, true] {
+            let mail = MayBeOut::sending(Some(12)).await;
+            let there = serde_json::json!({ "places": [], "size": 100 });
+            let (send, noted) = (mail.send, there.clone());
+            let note = mail
+                .core
+                .db
+                .write(move |c| repo::sent_drafts::note_imap_draft(c, send, Some(noted)));
+            note.await.unwrap();
+            if during_the_send {
+                mail.copy_arrives().await;
+                mail.stopped().await;
+                assert_eq!(mail.end_sends().await, [send]);
+            } else {
+                mail.stopped().await;
+                mail.copy_arrives().await;
+            }
+            let queued = mail.core.db.read(|c| {
+                let sql = "SELECT payload FROM pending_actions WHERE kind = 'delete_draft'";
+                Ok(c.query_row(sql, [], |row| row.get::<_, String>(0))?)
+            });
+            let queued: serde_json::Value = serde_json::from_str(&queued.await.unwrap()).unwrap();
+            assert_eq!(queued, there, "{during_the_send}");
+        }
+    }
+
     #[tokio::test]
     async fn a_copy_in_sent_leaves_a_draft_that_changed() {
         let mail = MayBeOut::sending(None).await;

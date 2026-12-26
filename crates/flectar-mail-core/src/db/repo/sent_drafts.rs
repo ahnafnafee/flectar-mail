@@ -1,7 +1,8 @@
 //! What a send handed to the mail server, kept as `sent` in its payload: the
 //! `draft` as it was, the Message-ID (`id`) it goes out under, whether it was
 //! `handed` over under that one, whether an earlier send of it may be out
-//! already (`before`), and whether a copy of it `arrived` meanwhile.
+//! already (`before`), whether a copy of it `arrived` meanwhile, and the
+//! server's own copy of the draft (`serverDraft` on Exchange, `imapDraft`).
 //!
 //! A Message-ID belongs to one version of a message (RFC 5322 section 3.6.4).
 //! After a send that may be out, a copy with its Message-ID shows that this
@@ -129,6 +130,22 @@ pub fn note_handed(conn: &Connection, action_id: i64, message_id: &str) -> Resul
     note(conn, action_id, &sent)
 }
 
+/// Note `draft`, where the IMAP server has the draft that is about to go out.
+/// Returns that, or what an earlier try of the same message noted.
+pub fn note_imap_draft(
+    conn: &Connection,
+    action_id: i64,
+    draft: Option<serde_json::Value>,
+) -> Result<Option<serde_json::Value>> {
+    let mut sent = noted(conn, action_id)?.unwrap_or_else(|| serde_json::json!({}));
+    let Some(draft) = draft else {
+        return Ok(sent.get("imapDraft").cloned());
+    };
+    sent["imapDraft"] = draft.clone();
+    note(conn, action_id, &sent)?;
+    Ok(Some(draft))
+}
+
 /// The Exchange server's own copy of the draft, which an earlier try of the
 /// same message noted as the draft took the place of the one in Sent Items.
 pub fn server_draft(conn: &Connection, action_id: i64) -> Result<Option<String>> {
@@ -173,6 +190,8 @@ pub struct Arrived {
     pub server_draft: Option<String>,
     /// Its version there, when it was last read here.
     pub draft_version: Option<String>,
+    /// Where the IMAP server has the draft.
+    pub imap_draft: Option<serde_json::Value>,
     /// The copy in Sent is a message of its own, besides the draft.
     pub filed: bool,
 }
@@ -194,7 +213,8 @@ pub fn arrived(conn: &Connection, account_id: i64) -> Result<Vec<Arrived>> {
                 CASE WHEN json_extract(pa.payload, '$.sent.arrived') IS 1
                      THEN NULLIF(json_extract(pa.payload, '$.sent.serverDraft'), m.ews_id)
                      ELSE m.ews_id END, {},
-                json_extract(pa.payload, '$.sent.draft'), m.graph_draft_key
+                json_extract(pa.payload, '$.sent.draft'), m.graph_draft_key,
+                json_extract(pa.payload, '$.sent.imapDraft')
          FROM pending_actions pa JOIN messages m ON m.id = pa.message_id
          WHERE pa.account_id = ?1 AND {} AND m.is_draft = 1 AND NOT {}
            AND (json_extract(pa.payload, '$.sent.arrived') IS 1 OR {})
@@ -211,6 +231,7 @@ pub fn arrived(conn: &Connection, account_id: i64) -> Result<Vec<Arrived>> {
     ))?;
     let found = statement
         .query_map(params![account_id], |row| {
+            let imap_draft: Option<String> = row.get(7)?;
             Ok((
                 Arrived {
                     action_id: row.get(0)?,
@@ -218,6 +239,7 @@ pub fn arrived(conn: &Connection, account_id: i64) -> Result<Vec<Arrived>> {
                     ended_at: row.get(2)?,
                     server_draft: row.get(3)?,
                     draft_version: row.get(6)?,
+                    imap_draft: imap_draft.and_then(|draft| serde_json::from_str(&draft).ok()),
                     filed: row.get(4)?,
                 },
                 row.get::<_, Option<String>>(5)?,
