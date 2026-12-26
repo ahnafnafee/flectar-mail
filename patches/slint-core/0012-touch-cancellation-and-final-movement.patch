@@ -1,0 +1,332 @@
+diff --git a/crates/i-slint-core/input.rs b/crates/i-slint-core/input.rs
+index 8b08ed16..77a03044 100644
+--- a/crates/i-slint-core/input.rs
++++ b/crates/i-slint-core/input.rs
+@@ -1828,7 +1828,10 @@ pub fn process_mouse_input(
+     let accepted_by_other_item = Option::zip(result.item_stack.last(), delaying_item)
+         .is_none_or(|((accepting_item, _), delaying_item)| accepting_item != delaying_item);
+     let delaying_item_still_undecided = is_move && !result.grabbed;
++    // An Exit ends the sequence even if no item accepted it. Retaining the
++    // delay here lets its timer replay a press after a touch was cancelled.
+     if mouse_input_state.delayed.is_some()
++        && !matches!(mouse_event, MouseEvent::Exit)
+         && !moved_outside_delaying_item
+         && (!accepted || accepted_by_other_item || delaying_item_still_undecided)
+     {
+@@ -2310,17 +2313,12 @@ impl TouchMap {
+     fn first_two_ids(&self) -> Option<(i32, i32)> {
+         if self.len >= 2 { Some((self.entries[0].id, self.entries[1].id)) } else { None }
+     }
+-
+-    /// Returns the first entry, if any.
+-    fn first(&self) -> Option<&TouchPoint> {
+-        if self.len > 0 { Some(&self.entries[0]) } else { None }
+-    }
+ }
+
+ /// Fixed-capacity buffer for [`MouseEvent`]s produced by the touch state machine.
+ ///
+-/// No branch in [`TouchState::process`] emits more than 3 events (gesture end
+-/// produces PinchEnded + RotationEnded + Pressed/Exit). Capacity 4 provides a
++/// No branch in [`TouchState::process`] emits more than 3 events (touch end
++/// may produce Moved + Released + Exit). Capacity 4 provides a
+ /// margin without heap allocation.
+ const MAX_TOUCH_EVENTS: usize = 4;
+
+@@ -2369,7 +2367,8 @@ enum GestureRecognitionState {
+
+ /// Tracks all active touch points and recognizes pinch/rotation gestures.
+ ///
+-/// When only one finger is down, touch events are forwarded as mouse events.
++/// A single finger is forwarded as mouse events until it lifts or a second
++/// finger lands. Multi-touch does not resume mouse input until a fresh press.
+ /// When two fingers are down and move beyond a threshold, synthesized
+ /// `PinchGesture` and `RotationGesture` events are emitted — the same events
+ /// that platform gesture recognition (e.g. macOS trackpad) produces.
+@@ -2492,13 +2491,10 @@ impl TouchState {
+             // Second finger: transition Idle → TwoFingersDown.
+             let finger_ids = self.active_touches.first_two_ids().unwrap_or((0, 0));
+
+-            // Synthesize a Release for the primary finger to clear any
+-            // Flickable grab / delay state.
+-            let primary_pos = self
+-                .primary_touch_id
+-                .and_then(|pid| self.active_touches.get(pid))
+-                .map(|tp| tp.position)
+-                .unwrap_or(position);
++            // Cancel the first finger's grab without activating its click or swipe.
++            if self.primary_touch_id.take().is_some() {
++                events.push(MouseEvent::Exit);
++            }
+
+             // Compute initial geometry for threshold detection.
+             let (initial_distance, last_angle) =
+@@ -2508,14 +2504,6 @@ impl TouchState {
+                 initial_distance,
+                 last_angle,
+             };
+-
+-            events.push(MouseEvent::Released {
+-                position: primary_pos,
+-                button: PointerEventButton::Left,
+-                click_count: 0,
+-                touch_finger_id: id + 1,
+-                event_time: None,
+-            });
+         }
+         // 3+ fingers: tracked in active_touches but ignored for gesture.
+     }
+@@ -2632,61 +2620,48 @@ impl TouchState {
+         // Check gesture membership *before* removing from the map.
+         let is_gesture_finger = self.is_gesture_finger(id);
+         let midpoint = self.gesture_midpoint().unwrap_or(position);
++        // Android may deliver the entire displacement in ACTION_UP. Give the
++        // gesture recognizers that last sample before deciding whether to tap.
++        if !is_cancelled
++            && self.primary_touch_id == Some(id)
++            && self.active_touches.get(id).is_some_and(|tp| tp.position != position)
++        {
++            events.push(MouseEvent::Moved {
++                position,
++                touch_finger_id: id + 1,
++                event_time: None,
++                history: Default::default(),
++            });
++        }
+         self.active_touches.remove(id);
+
+         match self.gesture_state {
+             GestureRecognitionState::Idle => {
+                 if self.primary_touch_id == Some(id) {
+                     self.primary_touch_id = None;
+-                    events.push(MouseEvent::Released {
+-                        position,
+-                        button: PointerEventButton::Left,
+-                        click_count: 0,
+-                        touch_finger_id: id + 1,
+-                        event_time: None,
+-                    });
+-                    events.push(MouseEvent::Exit);
+-                }
+-            }
+-            GestureRecognitionState::TwoFingersDown { .. } if is_gesture_finger => {
+-                self.gesture_state = GestureRecognitionState::Idle;
+-                if !is_cancelled {
+-                    if let Some(remaining) = self.active_touches.first() {
+-                        let remaining_pos = remaining.position;
+-                        self.primary_touch_id = Some(remaining.id);
+-                        events.push(MouseEvent::Pressed {
+-                            position: remaining_pos,
++                    if !is_cancelled {
++                        events.push(MouseEvent::Released {
++                            position,
+                             button: PointerEventButton::Left,
+                             click_count: 0,
+-                            touch_finger_id: remaining.id + 1,
++                            touch_finger_id: id + 1,
+                             event_time: None,
+                         });
+-                    } else {
+-                        self.primary_touch_id = None;
+-                        events.push(MouseEvent::Exit);
+                     }
+-                } else {
+-                    self.primary_touch_id = None;
+                     events.push(MouseEvent::Exit);
+                 }
+             }
++            GestureRecognitionState::TwoFingersDown { .. } if is_gesture_finger => {
++                // The original press was cancelled on second contact. Pressing
++                // again here would make lifting the other finger trigger a tap.
++                self.gesture_state = GestureRecognitionState::Idle;
++            }
+             GestureRecognitionState::Pinching { .. } if is_gesture_finger => {
+                 self.gesture_state = GestureRecognitionState::Idle;
+
+                 let gesture_phase =
+                     if is_cancelled { TouchPhase::Cancelled } else { TouchPhase::Ended };
+
+-                let remaining = if !is_cancelled {
+-                    self.active_touches.first().map(|tp| (tp.id, tp.position))
+-                } else {
+-                    None
+-                };
+-                if let Some((rid, _)) = remaining {
+-                    self.primary_touch_id = Some(rid);
+-                } else {
+-                    self.primary_touch_id = None;
+-                }
+-
+                 events.push(MouseEvent::PinchGesture {
+                     position: midpoint,
+                     delta: 0.0,
+@@ -2698,17 +2673,7 @@ impl TouchState {
+                     phase: gesture_phase,
+                 });
+
+-                if let Some((rid, rpos)) = remaining {
+-                    events.push(MouseEvent::Pressed {
+-                        position: rpos,
+-                        button: PointerEventButton::Left,
+-                        click_count: 0,
+-                        touch_finger_id: rid + 1,
+-                        event_time: None,
+-                    });
+-                } else {
+-                    events.push(MouseEvent::Exit);
+-                }
++                events.push(MouseEvent::Exit);
+             }
+             _ => {}
+         }
+@@ -2729,7 +2694,7 @@ mod touch_tests {
+     }
+
+     #[test]
+-    fn original_event_times_follow_touch_and_synthetic_presses() {
++    fn original_event_times_follow_single_finger_input_only() {
+         use crate::animations::Instant;
+
+         let mut state = TouchState::default();
+@@ -2737,8 +2702,8 @@ mod touch_tests {
+             (0, TouchPhase::Started, 0, Some(0)),
+             (0, TouchPhase::Moved, 10_500_125, Some(10_500_125)),
+             (1, TouchPhase::Started, 20_000_000, None),
+-            (1, TouchPhase::Ended, 30_250_375, Some(30_250_375)),
+-            (0, TouchPhase::Moved, 40_000_000, Some(40_000_000)),
++            (1, TouchPhase::Ended, 30_250_375, None),
++            (0, TouchPhase::Moved, 40_000_000, None),
+             (0, TouchPhase::Cancelled, 50_000_000, None),
+             (0, TouchPhase::Started, 60_000_000, Some(60_000_000)),
+             (0, TouchPhase::Moved, 70_000_000, Some(70_000_000)),
+@@ -2831,16 +2796,6 @@ mod touch_tests {
+         assert_eq!(map.first_two_ids(), Some((5, 10)));
+     }
+
+-    #[test]
+-    fn touch_map_first() {
+-        let mut map = TouchMap::default();
+-        assert!(map.first().is_none());
+-        map.insert(TouchPoint { id: 7, position: pt(1.0, 2.0) });
+-        let tp = map.first().unwrap();
+-        assert_eq!(tp.id, 7);
+-        assert!((tp.position.x - 1.0).abs() < f32::EPSILON);
+-    }
+-
+     #[test]
+     fn touch_map_get_mut() {
+         let mut map = TouchMap::default();
+@@ -2913,6 +2868,27 @@ mod touch_tests {
+         assert_eq!(classify(&evs), vec![Ev::Released(110.0, 200.0), Ev::Exit]);
+     }
+
++    #[test]
++    fn single_finger_release_delivers_missing_last_move_with_its_timestamp() {
++        let mut state = TouchState::default();
++        let time = Some(crate::animations::Instant::from_nanos(80_000_000));
++        state.process(1, pt(100.0, 200.0), TouchPhase::Started, None, Default::default());
++        let evs = state.process(1, pt(260.0, 202.0), TouchPhase::Ended, time, Default::default());
++        assert_eq!(
++            classify(&evs),
++            vec![Ev::Moved(260.0, 202.0), Ev::Released(260.0, 202.0), Ev::Exit]
++        );
++        for event in evs.into_iter().take(2) {
++            match event {
++                MouseEvent::Moved { touch_finger_id: 2, event_time, .. }
++                | MouseEvent::Released { touch_finger_id: 2, event_time, .. } => {
++                    assert_eq!(event_time, time)
++                }
++                _ => panic!("expected move and release from the primary finger"),
++            }
++        }
++    }
++
+     #[test]
+     fn single_finger_cancel() {
+         let mut state = TouchState::default();
+@@ -2920,7 +2896,14 @@ mod touch_tests {
+         state.process(1, pt(100.0, 200.0), TouchPhase::Started, None, Default::default());
+
+         let evs =
+-            state.process(1, pt(100.0, 200.0), TouchPhase::Cancelled, None, Default::default());
++            state.process(1, pt(260.0, 200.0), TouchPhase::Cancelled, None, Default::default());
++        assert_eq!(classify(&evs), vec![Ev::Exit]);
++        let evs = state.process(1, pt(260.0, 200.0), TouchPhase::Ended, None, Default::default());
++        assert!(classify(&evs).is_empty());
++
++        // A new tap should still work, even when the platform reuses the id.
++        state.process(1, pt(100.0, 200.0), TouchPhase::Started, None, Default::default());
++        let evs = state.process(1, pt(100.0, 200.0), TouchPhase::Ended, None, Default::default());
+         assert_eq!(classify(&evs), vec![Ev::Released(100.0, 200.0), Ev::Exit]);
+     }
+
+@@ -2940,16 +2923,16 @@ mod touch_tests {
+     // -----------------------------------------------------------------------
+
+     #[test]
+-    fn two_fingers_synthesize_release_then_gesture() {
++    fn two_fingers_cancel_press_then_start_gesture() {
+         let mut state = TouchState::default();
+
+         // Finger 1 down.
+         let evs = state.process(1, pt(100.0, 200.0), TouchPhase::Started, None, Default::default());
+         assert_eq!(classify(&evs), vec![Ev::Pressed(100.0, 200.0)]);
+
+-        // Finger 2 down → synthesized release for finger 1.
++        // Finger 2 down cancels the first finger without releasing it.
+         let evs = state.process(2, pt(200.0, 200.0), TouchPhase::Started, None, Default::default());
+-        assert_eq!(classify(&evs), vec![Ev::Released(100.0, 200.0)]);
++        assert_eq!(classify(&evs), vec![Ev::Exit]);
+         assert!(matches!(state.gesture_state, GestureRecognitionState::TwoFingersDown { .. }));
+
+         // Move finger 2 far enough to trigger pinch (> 8px threshold).
+@@ -3066,12 +3049,14 @@ mod touch_tests {
+         // Trigger pinch.
+         state.process(2, pt(120.0, 0.0), TouchPhase::Moved, None, Default::default());
+
+-        // Lift finger 2 → gesture ends, finger 1 gets re-pressed.
++        // Lift finger 2 without starting a new press on finger 1.
+         let evs = state.process(2, pt(120.0, 0.0), TouchPhase::Ended, None, Default::default());
+         let classified = classify(&evs);
+-        assert_eq!(classified, vec![Ev::PinchEnded, Ev::RotationEnded, Ev::Pressed(0.0, 0.0)]);
++        assert_eq!(classified, vec![Ev::PinchEnded, Ev::RotationEnded, Ev::Exit]);
+         assert!(matches!(state.gesture_state, GestureRecognitionState::Idle));
+-        assert_eq!(state.primary_touch_id, Some(1));
++        assert_eq!(state.primary_touch_id, None);
++        let evs = state.process(1, pt(0.0, 0.0), TouchPhase::Ended, None, Default::default());
++        assert!(classify(&evs).is_empty());
+     }
+
+     #[test]
+@@ -3099,24 +3084,24 @@ mod touch_tests {
+
+         // Lift finger 2 without exceeding movement threshold.
+         let evs = state.process(2, pt(200.0, 200.0), TouchPhase::Ended, None, Default::default());
+-        let classified = classify(&evs);
+-        // Remaining finger 1 gets re-pressed.
+-        assert_eq!(classified, vec![Ev::Pressed(100.0, 200.0)]);
++        assert!(classify(&evs).is_empty());
+         assert!(matches!(state.gesture_state, GestureRecognitionState::Idle));
+-        assert_eq!(state.primary_touch_id, Some(1));
++        assert_eq!(state.primary_touch_id, None);
++        let evs = state.process(1, pt(100.0, 200.0), TouchPhase::Ended, None, Default::default());
++        assert!(classify(&evs).is_empty());
+     }
+
+     #[test]
+-    fn two_fingers_down_cancel_both_emits_exit() {
++    fn two_fingers_down_cancel_both_does_not_repeat_exit() {
+         let mut state = TouchState::default();
+
+         state.process(1, pt(100.0, 200.0), TouchPhase::Started, None, Default::default());
+         state.process(2, pt(200.0, 200.0), TouchPhase::Started, None, Default::default());
+
+-        // Cancel finger 2 (gesture finger, no remaining → Exit).
++        // Second contact already sent Exit.
+         let evs =
+             state.process(2, pt(200.0, 200.0), TouchPhase::Cancelled, None, Default::default());
+-        assert_eq!(classify(&evs), vec![Ev::Exit]);
++        assert!(classify(&evs).is_empty());
+
+         // Cancel finger 1 (now in Idle, but not primary since cancel cleared it).
+         let evs =

@@ -1025,12 +1025,17 @@ impl SwipeGestureHandler {
         let dx = position.x - pressed_pos.x as Coord;
         let dy = position.y - pressed_pos.y as Coord;
         let threshold = super::flickable::DISTANCE_THRESHOLD.get();
-        // Use the same horizontal intent as the row and reader actions.
-        // Once a vertical drag starts it stays with the scroller, even if
-        // the finger curves sideways or changes direction before release.
-        let claim = if dx.abs() > threshold && dx.abs() * 2 as Coord > dy.abs() * 3 as Coord {
+        // A thumb can roll sideways by more than one touch slop as it lands.
+        // Keep tracking without grabbing until horizontal intent is clear.
+        // Decide immediately if the child can already start scrolling, so
+        // we never take a drag back from the scroll view mid-gesture.
+        let vertical_slop = dy.abs() > threshold;
+        let horizontal_slop = dx.abs() >= threshold * 3 as Coord;
+        let claim = if horizontal_slop
+            && dx.abs() * 2 as Coord > dy.abs() * 3 as Coord
+        {
             if dx < 0 as Coord { self.handle_swipe_left() } else { self.handle_swipe_right() }
-        } else if dy.abs() > threshold {
+        } else if vertical_slop {
             dy.abs() >= dx.abs()
                 && if dy < 0 as Coord { self.handle_swipe_up() } else { self.handle_swipe_down() }
         } else {

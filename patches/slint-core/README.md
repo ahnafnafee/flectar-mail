@@ -109,6 +109,17 @@ past the movement threshold decides which handler can take the gesture.
 A horizontal action requires 1.5 times as much horizontal as vertical travel,
 matching the mail list and reader. A later sideways drift cannot steal a scroll.
 
+`0010-swipe-intent.patch` gives a thumb three movement thresholds to settle
+before a horizontal swipe can take the gesture. A vertical scroll still
+starts after one threshold and cannot be taken back by a horizontal swipe.
+
+`0011-touch-scroll-lifecycle.patch` lets a slow touch start scrolling after
+the initial press delay. Cancellation ends tracking without starting inertia.
+
+`0012-touch-cancellation-and-final-movement.patch` cancels pending presses on
+touch interruption or a second contact and delivers a final change in position
+before a normal release, even when there was no separate move event.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 

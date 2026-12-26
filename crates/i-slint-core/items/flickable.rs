@@ -1317,8 +1317,23 @@ impl FlickableData {
                         |(pressed_time, pressed_mouse_position)| {
                             let mouse_delta = *position - pressed_mouse_position;
 
-                            crate::animations::current_tick() - pressed_time <= DURATION_THRESHOLD
-                                && self.should_capture_mouse_direction(mouse_delta, flick, flick_rc)
+                            if !self.should_capture_mouse_direction(mouse_delta, flick, flick_rc) {
+                                return false;
+                            }
+                            if crate::animations::current_tick() - pressed_time <= DURATION_THRESHOLD {
+                                return true;
+                            }
+                            // A resting finger can still start a scroll. Preserve long-press
+                            // text selection and the mouse's existing drag timeout.
+                            event.is_from_touch()
+                                && !window_adapter.window().0.focus_item.borrow().upgrade().is_some_and(
+                                    |item| {
+                                        item.downcast::<super::TextInput>()
+                                            .is_some_and(|text| text.as_pin_ref().has_selection())
+                                            || item.downcast::<super::StyledTextItem>()
+                                                .is_some_and(|text| text.as_pin_ref().has_selection())
+                                    },
+                                )
                         },
                     );
                 if do_intercept {
@@ -1453,15 +1468,15 @@ impl FlickableData {
             MouseEvent::Exit | MouseEvent::Released { .. } => {
                 inner.pressed_mouse_state = None;
                 if let Some(c) = inner.capture_events {
-                    if c == CaptureEvents::MouseMove {
-                        let release_time = match event {
-                            MouseEvent::Released { event_time: Some(time), .. } => *time,
-                            _ => crate::animations::current_tick(),
-                        };
+                    if c == CaptureEvents::MouseMove
+                        && let MouseEvent::Released { event_time, .. } = event
+                    {
+                        let release_time = event_time.unwrap_or_else(crate::animations::current_tick);
                         inner.animate(flick, flick_rc, release_time);
                         inner.capture_events = None;
                         InputEventResult::EventAccepted
-                    } else if c == CaptureEvents::MouseStart {
+                    } else if matches!(c, CaptureEvents::MouseStart | CaptureEvents::MouseMove) {
+                        // Exit cancels a drag without launching a fling.
                         inner.capture_events = None;
                         inner.move_within_limits_if_outside(flick, flick_rc);
                         InputEventResult::EventAccepted

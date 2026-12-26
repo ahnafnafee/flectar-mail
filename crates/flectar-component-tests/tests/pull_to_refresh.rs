@@ -241,6 +241,62 @@ fn a_quick_upward_flick_scrolls_from_the_first_frame() {
 }
 
 #[test]
+fn a_slow_drag_still_scrolls_after_the_row_receives_the_press() {
+    let (screen, ui) = pull_harness();
+    screen.touch(420.0, TouchPhase::Started);
+    for tick in 1..=40 {
+        screen.advance(16);
+        screen.touch(420.0 - 0.2 * tick as f32, TouchPhase::Moved);
+    }
+    for tick in 1..=20 {
+        screen.advance(16);
+        screen.touch(412.0 - 5.0 * tick as f32, TouchPhase::Moved);
+    }
+    assert!(ui.get_scroll() < -90.0, "dragged to {}", ui.get_scroll());
+    screen.touch(312.0, TouchPhase::Ended);
+    assert_eq!(ui.get_taps(), 0);
+}
+
+#[test]
+fn a_flick_canceled_by_the_system_does_not_keep_scrolling() {
+    let (screen, ui) = pull_harness();
+    screen.touch(420.0, TouchPhase::Started);
+    for tick in 1..=6 {
+        screen.advance(16);
+        screen.touch(420.0 - 30.0 * tick as f32, TouchPhase::Moved);
+    }
+    let stopped = ui.get_scroll();
+    screen.touch(240.0, TouchPhase::Cancelled);
+    screen.advance(100);
+    assert_eq!(ui.get_scroll(), stopped);
+}
+
+#[test]
+fn a_flick_continues_until_interrupted_by_a_new_finger() {
+    let (screen, ui) = pull_harness();
+    screen.touch(420.0, TouchPhase::Started);
+    for tick in 1..=6 {
+        screen.advance(16);
+        screen.touch(420.0 - 30.0 * tick as f32, TouchPhase::Moved);
+    }
+    let released = ui.get_scroll();
+    screen.touch(240.0, TouchPhase::Ended);
+    screen.advance(100);
+    let stopped = ui.get_scroll();
+    assert!(stopped < released - 50.0, "{stopped} vs {released}");
+    screen.touch(300.0, TouchPhase::Started);
+    screen.advance(100);
+    assert_eq!(ui.get_scroll(), stopped);
+    for tick in 1..=12 {
+        screen.advance(16);
+        screen.touch(300.0 + 2.0 * tick as f32, TouchPhase::Moved);
+    }
+    assert!(ui.get_scroll() > stopped + 10.0);
+    screen.touch(324.0, TouchPhase::Ended);
+    assert_eq!(ui.get_taps(), 0);
+}
+
+#[test]
 fn a_scrolled_list_scrolls_instead() {
     let (screen, ui) = pull_harness();
     ui.set_scroll(-600.0);
