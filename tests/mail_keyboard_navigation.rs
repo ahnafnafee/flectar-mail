@@ -1058,6 +1058,18 @@ fn mail_shortcuts_act_on_what_has_focus() {
     chord(ui.window(), Key::Shift, "A");
     assert!(take().is_empty(), "Shift+A is not Archive");
 
+    // Mail with nothing to archive keeps the cursor, and that isn't refused.
+    let refused = Rc::new(Cell::new(false));
+    let told = refused.clone();
+    ui.global::<MailLimitsUi>()
+        .on_refused(move |_, _| told.set(true));
+    archives_nothing(&ui, true);
+    key(ui.window(), "a");
+    assert!(take().is_empty());
+    assert_eq!(selected.get(), 2);
+    assert!(!refused.get());
+    archives_nothing(&ui, false);
+
     put_in_trash(&ui, true);
     selected.set(-1);
     key(ui.window(), Key::Delete);
@@ -1131,6 +1143,16 @@ fn mail_shortcuts_act_on_what_has_focus() {
 }
 
 /// Whether the listed mail is in Trash.
+fn archives_nothing(ui: &MailViewKeyboardHarness, nothing: bool) {
+    let entries = ui.get_entries();
+    let entries = entries.iter().map(|mut entry| {
+        entry.email.limits.archives_nothing = nothing;
+        entry.email.limits.no_archive = nothing;
+        entry
+    });
+    ui.set_entries(ModelRc::new(VecModel::from_iter(entries)));
+}
+
 fn put_in_trash(ui: &MailViewKeyboardHarness, in_trash: bool) {
     let entries = ui.get_entries();
     let entries = entries.iter().map(|mut entry| {
@@ -1174,7 +1196,7 @@ fn keys_leave_mail_where_its_folder_keeps_it() {
     let refused = Rc::new(Cell::new(0));
     let count = refused.clone();
     ui.global::<MailLimitsUi>()
-        .on_refused(move || count.set(count.get() + 1));
+        .on_refused(move |_, _| count.set(count.get() + 1));
     let take = || std::mem::take(&mut *acted.borrow_mut());
     ui.show().unwrap();
     ui.invoke_focus_list();

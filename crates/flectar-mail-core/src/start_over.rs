@@ -52,6 +52,8 @@ const CARRIED: &[&str] = &[
     "cross_store_operations",
     "folders",
     "gmail_labels",
+    "ignored_mail",
+    "ignored_message_ids",
     "jmap_address_books",
     "jmap_card_books",
     "jmap_cards",
@@ -70,6 +72,7 @@ const CARRIED: &[&str] = &[
     "server_rule_mirrors",
     "server_rules",
     "snippets",
+    "text_repairs",
 ];
 
 /// The tables that start as a new store has them: mail and what hangs off
@@ -110,6 +113,7 @@ const LEFT: &[&str] = &[
     "message_translations",
     "messages",
     "messages_to_index_again",
+    "mute_keywords",
     // A new store numbers its messages from the start, and the numbers the
     // calendar store still names are cleared: see `Aftermath::mail_links`.
     "message_id_floor",
@@ -129,6 +133,8 @@ const LEFT: &[&str] = &[
     "synced_send_files_gone",
     "synced_sends",
     "synced_snoozes",
+    "text_readings",
+    "text_readings_kept_from",
     "threads",
     "unfinished_recipients",
     "written_bodies",
