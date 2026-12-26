@@ -297,7 +297,9 @@ fn compact_month_targets_the_selected_day_and_scrolls_to_calendar_setup() {
     tab(&ui, "Agenda").accessible_action(&AccessibilityAction::Default);
     ui.window().set_size(slint::PhysicalSize::new(390, 780));
     render(&window, "compact-agenda-disconnected");
-    button("Accounts").accessible_action(&AccessibilityAction::Default);
+    let accounts = button("Accounts");
+    assert!(accounts.geometry().width() > 64., "avoid clipping the label");
+    accounts.accessible_action(&AccessibilityAction::Default);
     assert_eq!(ui.get_account_opens(), 2);
     ui.hide().unwrap();
 }

@@ -347,8 +347,11 @@ export component CalendarAgenda inherits Rectangle {
             alignment: center;
             Button {
                 text: root.filter-count > 0 ? @tr("Reset filters") : root.offer-connection ? @tr("Accounts") : @tr("New event");
+                width: min(root.width - 48px, max(64px, self.content-width));
+                wrap-label: true;
+                label-overflow: elide;
                 primary: true;
-                height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.sidebar-action-height;
+                height: max(root.compact ? LayoutMetrics.touch-target : LayoutMetrics.sidebar-action-height, self.label-height + 8px);
                 clicked => {
                     if root.filter-count > 0 { root.clear-filters(); }
                     else if root.offer-connection { root.open-accounts(); }
