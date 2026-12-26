@@ -15,7 +15,7 @@ slint::slint! {
     #[edition = "1.19"]
     #[library_path(look) = "ui/looks/flectar"]
     import { Palette } from "std-widgets.slint";
-    import { CalendarEventRow } from "../../../ui/models.slint";
+    import { CalendarDay, CalendarEventRow } from "../../../ui/models.slint";
     import { FunctionalCalendarView } from "../../../ui/components/calendar.slint";
     import { AppTheme } from "../../../ui/design-system.slint";
     export { MotionSettings } from "../../../ui/design-system.slint";
@@ -25,6 +25,12 @@ slint::slint! {
         in property <CalendarEventRow> event;
         in property <int> reveal;
         in property <bool> compact: false;
+        in property <[CalendarDay]> days;
+        in property <bool> accounts;
+        in property <length> navigation-cover;
+        out property <string> navigation;
+        out property <string> selected;
+        out property <int> account-opens;
         in-out property <string> view-mode: "week";
         in-out property <bool> dark: false;
         callback edited(int);
@@ -35,6 +41,13 @@ slint::slint! {
             width: parent.width;
             height: parent.height;
             compact: root.compact;
+            navigation-cover: root.navigation-cover;
+            navigation-height: root.navigation-cover;
+            month-days: root.days;
+            has-accounts: root.accounts;
+            open-accounts => { root.account-opens += 1; }
+            navigate(scope, direction) => { root.navigation = scope + direction; }
+            select-date(date) => { root.selected = date; }
             view-mode: root.view-mode;
             set-view(mode) => { root.view-mode = mode; }
             sidebar-collapsed: true;
@@ -200,10 +213,14 @@ fn shown_with_role(ui: &CalendarEditHarness, role: AccessibleRole) -> Vec<String
 
 /// The shown tab labelled `label`.
 fn tab(ui: &CalendarEditHarness, label: &str) -> ItemRc {
+    control(ui, AccessibleRole::Tab, label)
+}
+
+fn control(ui: &CalendarEditHarness, role: AccessibleRole, label: &str) -> ItemRc {
     let inner = WindowInner::from_pub(ui.window());
     ItemRc::new_root(inner.component())
         .visit_descendants(|item| {
-            if item.accessible_role() == AccessibleRole::Tab
+            if item.accessible_role() == role
                 && item.is_visible()
                 && item
                     .accessible_string_property(AccessibleStringProperty::Label)
@@ -215,7 +232,74 @@ fn tab(ui: &CalendarEditHarness, label: &str) -> ItemRc {
                 ControlFlow::Continue(())
             }
         })
-        .unwrap_or_else(|| panic!("no shown tab {label:?}"))
+        .unwrap_or_else(|| panic!("no shown {role:?} {label:?}"))
+}
+
+#[test]
+fn compact_month_targets_the_selected_day_and_scrolls_to_calendar_setup() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = CalendarEditHarness::new().unwrap();
+    ui.window().set_size(slint::PhysicalSize::new(390, 780));
+    ui.global::<MotionSettings>().set_enabled(false);
+    ui.set_compact(true);
+    ui.set_navigation_cover(64.);
+    ui.set_days(slint::ModelRc::new(slint::VecModel::from(
+        (1..=31)
+            .map(|n| CalendarDay {
+                day: n.to_string().into(),
+                iso_date: format!("2026-12-{n:02}").into(),
+                date_label: format!("December {n}").into(),
+                is_selected: n == 1,
+                ..Default::default()
+            })
+            .collect::<Vec<_>>(),
+    )));
+    ui.show().unwrap();
+    render(&window, "compact-month-local");
+    let connect = "Connect a calendar in Accounts";
+    assert!(
+        !shown_with_role(&ui, AccessibleRole::Button)
+            .iter()
+            .any(|s| s == connect)
+    );
+    ui.set_accounts(true);
+    render(&window, "compact-month-disconnected");
+    let button = |label| control(&ui, AccessibleRole::Button, label);
+    for (label, direction) in [("Next month", 1), ("Previous month", -1)] {
+        button(label).accessible_action(&AccessibilityAction::Default);
+        assert_eq!(ui.get_navigation(), format!("compact-month{direction}"));
+    }
+    // The whole grid cell works, including its edge outside the circle.
+    let day = button("Select December 1");
+    let origin = day.map_to_window(day.geometry().origin);
+    assert!(day.geometry().width() > 40.);
+    click(&ui, origin.x + 2., origin.y + 20.);
+    assert_eq!(ui.get_selected(), "2026-12-01");
+    // A short screen used to leave the entire agenda below the viewport.
+    ui.window().set_size(slint::PhysicalSize::new(720, 390));
+    render(&window, "compact-short");
+    ui.window().dispatch_event(WindowEvent::PointerScrolled {
+        position: slint::LogicalPosition::new(180., 200.),
+        delta_x: 0.,
+        delta_y: -600.,
+    });
+    render(&window, "compact-short-scrolled");
+    let action = button(connect);
+    let bounds = action.geometry();
+    let origin = action.map_to_window(bounds.origin);
+    assert!(
+        origin.y >= 116. && origin.y + bounds.height() <= 390. - 64.,
+        "{origin:?}"
+    );
+    click(&ui, origin.x + 40., origin.y + bounds.height() / 2.);
+    assert_eq!(ui.get_account_opens(), 1);
+    tab(&ui, "Agenda").accessible_action(&AccessibilityAction::Default);
+    ui.window().set_size(slint::PhysicalSize::new(390, 780));
+    render(&window, "compact-agenda-disconnected");
+    button("Accounts").accessible_action(&AccessibilityAction::Default);
+    assert_eq!(ui.get_account_opens(), 2);
+    ui.hide().unwrap();
 }
 
 /// The view tabs on desktops and phones are named, and what they show is

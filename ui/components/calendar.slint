@@ -9,6 +9,7 @@ import { EventReminderChoice } from "../event-reminders.slint";
 import { ConfirmationDialog } from "confirmation-dialog.slint";
 import { HorizontalBox, ListView, ScrollView, VerticalBox } from "std-widgets.slint";
 import { TypeScale } from "../typography.slint";
+import { ThemeCatalog } from "../theme-catalog.slint";
 import { LayoutMetrics, RailMetrics, SidebarMetrics, TabStripMetrics } from "../design-system.slint";
 import { CollapsibleWorkspaceSidebar, CompactPageHeader } from "workspace-layout.slint";
 import { CalendarAgenda, CalendarAgendaFilter } from "calendar-agenda.slint";
@@ -264,7 +265,7 @@ export component FunctionalCalendarSidebar inherits CollapsibleWorkspaceSidebar 
                 background: day.is-selected ? root.accent-color : mini-day-hit.has-hover ? root.accent-background : transparent;
                 Text {
                     text: day.day;
-                    color: day.is-selected ? white : day.outside-month ? root.muted-color : root.body-color;
+                    color: day.is-selected ? ThemeCatalog.on(root.accent-color) : day.outside-month ? root.muted-color : root.body-color;
                     font-size: TypeScale.caption;
                     font-weight: day.is-today || day.is-selected ? 700 : 500;
                     horizontal-alignment: center;
@@ -469,6 +470,10 @@ export component FunctionalCalendarView inherits Rectangle {
     in property <[CalendarEventRow]> selected-day-events: [];
     in property <[CalendarAgendaRow]> agenda-rows: [];
     in property <[CalendarAgendaFilterRow]> agenda-filters: [];
+    in property <bool> has-accounts;
+    callback open-accounts;
+    private property <bool> offer-connection: root.compact && root.has-accounts
+        && root.sources.length == 0 && root.month-days.length > 0;
     in property <int> agenda-filter-count: 0;
     in property <int> agenda-event-count: 0;
     in property <float> agenda-anchor: 0;
@@ -547,7 +552,7 @@ export component FunctionalCalendarView inherits Rectangle {
     // On phones the bars above the agenda slide away while the user scrolls
     // it down and come back as soon as they scroll it up. The agenda keeps
     // room for them above its first row and shows from below them, so the
-    // rows don't move. The month's grid stays put, and its bars with it.
+    // rows don't move. The month view keeps its bars in place.
     private property <bool> bars-overlay: root.compact && root.view-mode == "agenda";
     private property <length> bars-height: root.view-mode == "agenda" ? 160px : 112px;
     private property <length> bars-room: root.bars-overlay ? root.bars-height : 0px;
@@ -1104,8 +1109,8 @@ export component FunctionalCalendarView inherits Rectangle {
             leading-inset: 16px;
             title-font-size: TabsUi.enabled && root.width < 390px ? TypeScale.heading : TypeScale.title-small;
             background-color: root.surface-color;
-            IconButton { width: LayoutMetrics.touch-target; height: LayoutMetrics.touch-target; icon: Icons.chevron-left; icon-color: root.secondary-color; idle-background: root.control-color; hover-background: root.control-hover-color; tooltip-text: @tr("Previous month"); accessible-id: "calendar-previous-month"; clicked => { root.navigate(root.view-mode == "agenda" ? "period" : "month", -1); } changed focus-visible => { if self.focus-visible { bars-scroll.show(); } } }
-            IconButton { width: LayoutMetrics.touch-target; height: LayoutMetrics.touch-target; icon: Icons.chevron-right; icon-color: root.secondary-color; idle-background: root.control-color; hover-background: root.control-hover-color; tooltip-text: @tr("Next month"); accessible-id: "calendar-next-month"; clicked => { root.navigate(root.view-mode == "agenda" ? "period" : "month", 1); } changed focus-visible => { if self.focus-visible { bars-scroll.show(); } } }
+            IconButton { width: LayoutMetrics.touch-target; height: LayoutMetrics.touch-target; icon: Icons.chevron-left; icon-color: root.secondary-color; idle-background: root.control-color; hover-background: root.control-hover-color; tooltip-text: @tr("Previous month"); accessible-id: "calendar-previous-month"; clicked => { root.navigate("compact-month", -1); } changed focus-visible => { if self.focus-visible { bars-scroll.show(); } } }
+            IconButton { width: LayoutMetrics.touch-target; height: LayoutMetrics.touch-target; icon: Icons.chevron-right; icon-color: root.secondary-color; idle-background: root.control-color; hover-background: root.control-hover-color; tooltip-text: @tr("Next month"); accessible-id: "calendar-next-month"; clicked => { root.navigate("compact-month", 1); } changed focus-visible => { if self.focus-visible { bars-scroll.show(); } } }
             if TabsUi.enabled && TabsUi.compact : TabSwitcherButton { changed focus-visible => { if self.focus-visible { bars-scroll.show(); } } }
         }
 
@@ -1162,10 +1167,23 @@ export component FunctionalCalendarView inherits Rectangle {
             at-top: agenda-scroll.content-y >= -1px;
             refreshing: root.refreshing;
             refresh => { root.refresh(); }
-        Rectangle {
+        // Scroll the grid and the selected day together. A fixed grid used
+        // to consume the entire viewport in landscape and on short phones.
+        agenda-scroll := ScrollView {
             x: 8px;
             y: 0px;
             width: parent.width - 16px;
+            height: parent.height;
+            content-width: self.visible-width;
+            content-height: events.y + events.height + add-event.height + 24px;
+            horizontal-scrollbar-policy: always-off;
+            mouse-drag-pan-enabled: true;
+            private property <string> month: root.month-title;
+            changed month => { self.content-y = 0px; }
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: agenda-scroll.visible-width;
             height: 264px;
             for name[index] in root.weekday-initials : Text {
                 x: index * parent.width / 7;
@@ -1192,35 +1210,41 @@ export component FunctionalCalendarView inherits Rectangle {
                     height: 36px;
                     border-radius: self.height / 2;
                     background: day.is-selected ? root.accent-color : day-hit.has-hover ? root.accent-background : transparent;
-                    Text { text: day.day; color: day.is-selected ? white : day.outside-month ? root.muted-color : day.is-today ? root.accent-color : root.body-color; font-size: TypeScale.body; font-weight: day.is-selected || day.is-today ? 700 : 500; horizontal-alignment: center; vertical-alignment: center; }
+                    Text { text: day.day; color: day.is-selected ? ThemeCatalog.on(root.accent-color) : day.outside-month ? root.muted-color : day.is-today ? root.accent-color : root.body-color; font-size: TypeScale.body; font-weight: day.is-selected || day.is-today ? 700 : 500; horizontal-alignment: center; vertical-alignment: center; }
                     Rectangle { visible: day.has-events && !day.is-selected; x: 16px; y: 31px; width: 4px; height: 4px; border-radius: self.height / 2; background: root.accent-color; }
-                    day-hit := TouchArea {
-                        mouse-cursor: pointer;
-                        accessible-role: button;
-                        accessible-label: @tr("Select {}", day.date-label);
-                        accessible-checked: day.is-selected;
-                        accessible-action-default => { root.select-date(day.iso-date); }
-                        accessible-id: "calendar-day-" + day.iso-date;
-                        clicked => { root.select-date(day.iso-date); }
-                    }
+                }
+                day-hit := TouchArea {
+                    mouse-cursor: pointer;
+                    accessible-role: button;
+                    accessible-label: @tr("Select {}", day.date-label);
+                    accessible-checked: day.is-selected;
+                    accessible-action-default => { root.select-date(day.iso-date); }
+                    accessible-id: "calendar-day-" + day.iso-date;
+                    clicked => { root.select-date(day.iso-date); }
                 }
             }
         }
 
-        Rectangle { x: 14px; y: 270px; width: parent.width - 28px; height: 1px; background: root.subtle-border-color; }
-        Text { x: 16px; y: 278px; width: parent.width - 32px; height: 28px; text: @tr("Agenda · {}", root.selected-date-label); color: root.secondary-color; font-size: TypeScale.secondary; font-weight: 700; vertical-alignment: center; }
-
-        agenda-scroll := ScrollView {
+        Rectangle { x: 6px; y: 270px; width: agenda-scroll.visible-width - 12px; height: 1px; background: root.subtle-border-color; }
+        day-title := Text {
             x: 8px;
-            y: 306px;
-            width: parent.width - 16px;
-            height: max(0px, parent.height - 314px);
-            content-width: self.visible-width;
-            horizontal-scrollbar-policy: always-off;
-            mouse-drag-pan-enabled: true;
-            VerticalBox {
+            y: 278px;
+            width: agenda-scroll.visible-width - 16px;
+            height: max(28px, self.preferred-height);
+            text: @tr("Agenda · {}", root.selected-date-label);
+            color: root.secondary-color;
+            font-size: TypeScale.secondary;
+            font-weight: 700;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+
+            events := VerticalLayout {
+                y: day-title.y + day-title.height + 8px;
                 width: agenda-scroll.visible-width;
-                padding-right: 4px;
+                height: self.preferred-height;
+                padding-left: 8px;
+                padding-right: 8px;
                 spacing: 7px;
                 for event in root.selected-day-events : Rectangle {
                     height: agenda-detail.y + agenda-detail.height + 10px;
@@ -1242,10 +1266,20 @@ export component FunctionalCalendarView inherits Rectangle {
                         mouse-cursor: pointer;
                     }
                 }
-                Rectangle {
-                    visible: !root.selected-date-has-events;
-                    height: 110px;
-                    Text { x: 20px; width: parent.width - 40px; height: parent.height; text: @tr("No events for this date"); color: root.muted-color; font-size: TypeScale.body; horizontal-alignment: center; vertical-alignment: center; }
+                if !root.selected-date-has-events : Text {
+                    text: @tr("No events for this date");
+                    height: max(40px, self.preferred-height);
+                    color: root.muted-color;
+                    font-size: TypeScale.body;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+                if root.offer-connection : Button {
+                    text: @tr("Connect a calendar in Accounts");
+                    height: max(LayoutMetrics.touch-target, self.label-height + 8px);
+                    wrap-label: true;
+                    label-overflow: elide;
+                    clicked => { root.open-accounts(); }
                 }
             }
         }
@@ -1295,6 +1329,8 @@ export component FunctionalCalendarView inherits Rectangle {
         }
         rows: root.agenda-rows;
         event-count: root.agenda-event-count;
+        offer-connection: root.offer-connection;
+        open-accounts => { root.open-accounts(); }
         filter-count: root.agenda-filter-count;
         anchor: root.agenda-anchor;
         scroll-request: root.agenda-scroll-request;
@@ -1372,7 +1408,7 @@ export component FunctionalCalendarView inherits Rectangle {
 
     // New event floats in the corner, as New email and New contact do: on
     // phones, and while the calendars' sidebar is hidden. Dialogs open over it.
-    FloatingActionButton {
+    add-event := FloatingActionButton {
         visible: root.compact || root.sidebar-collapsed;
         x: root.width - self.width - 16px;
         // Above the navigation, riding along as it slides, or at the end of

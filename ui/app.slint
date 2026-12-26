@@ -2867,6 +2867,11 @@ export component AppWindow inherits Window {
             sidebar-collapsed <=> root.calendar_sidebar_collapsed;
             dark-mode: root.dark-mode;
             month-days: root.calendar_month_days;
+            has-accounts: root.connected_accounts.length > 0;
+            open-accounts => {
+                root.settings_tab = "Accounts";
+                root.open-settings();
+            }
             week-days: root.calendar_week_days;
             month-bars: root.calendar_month_bars;
             month-row-lanes: root.calendar_month_row_lanes;

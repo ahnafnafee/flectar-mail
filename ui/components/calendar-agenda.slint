@@ -136,6 +136,8 @@ export component CalendarAgenda inherits Rectangle {
     in property <length> top-cover: 0px;
     in property <length> bottom-cover: 0px;
     callback event-clicked(CalendarEventRow);
+    in property <bool> offer-connection;
+    callback open-accounts;
     callback new-event;
     callback clear-filters;
     // After the user scrolls the agenda.
@@ -339,11 +341,20 @@ export component CalendarAgenda inherits Rectangle {
             Image { width: 36px; height: 36px; source: Icons.calendar; colorize: AppTheme.muted; }
         }
         Text { text: root.filter-count > 0 ? @tr("No events match your filters") : @tr("No events this month"); color: AppTheme.heading; font-size: TypeScale.body-large; font-weight: 600; horizontal-alignment: center; }
-        Text { text: root.filter-count > 0 ? @tr("Show more calendars to see their events.") : @tr("Create an event to start planning your month."); color: AppTheme.secondary; font-size: TypeScale.secondary; horizontal-alignment: center; wrap: word-wrap; }
+        Text { text: root.filter-count > 0 ? @tr("Show more calendars to see their events.") : root.offer-connection ? @tr("Open an account to connect its calendar.") : @tr("Create an event to start planning your month."); color: AppTheme.secondary; font-size: TypeScale.secondary; horizontal-alignment: center; wrap: word-wrap; }
         HorizontalBox {
             padding: 0px;
             alignment: center;
-            Button { text: root.filter-count > 0 ? @tr("Reset filters") : @tr("New event"); primary: true; height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.sidebar-action-height; clicked => { if root.filter-count > 0 { root.clear-filters(); } else { root.new-event(); } } }
+            Button {
+                text: root.filter-count > 0 ? @tr("Reset filters") : root.offer-connection ? @tr("Accounts") : @tr("New event");
+                primary: true;
+                height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.sidebar-action-height;
+                clicked => {
+                    if root.filter-count > 0 { root.clear-filters(); }
+                    else if root.offer-connection { root.open-accounts(); }
+                    else { root.new-event(); }
+                }
+            }
         }
     }
 }

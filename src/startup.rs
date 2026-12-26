@@ -618,6 +618,7 @@ pub(crate) struct StartupSnapshot {
 }
 
 pub(crate) struct StartupCalendarSnapshot {
+    pub(crate) load_error: Option<String>,
     pub(crate) calendar_connections: Vec<CalendarConnection>,
     pub(crate) carddav_connections: Vec<CardDavConnection>,
     pub(crate) jmap_contacts: Vec<JmapContacts>,
@@ -817,6 +818,14 @@ pub(crate) async fn load_startup_calendar_snapshot(
     );
 
     StartupCalendarSnapshot {
+        // Keep any rows we could read, but don't present a failed read as
+        // an empty month or a calendar that has never been connected.
+        load_error: events
+            .as_ref()
+            .err()
+            .or_else(|| calendars.as_ref().err())
+            .or_else(|| connections.as_ref().err())
+            .cloned(),
         calendar_connections: connections.unwrap_or_default(),
         carddav_connections: carddav_connections.unwrap_or_default(),
         jmap_contacts: jmap_contacts.unwrap_or_default(),

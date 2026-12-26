@@ -6017,6 +6017,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     }
                 },
                 StartupUpdate::Calendar { generation, month, snapshot: StartupCalendarSnapshot {
+                    load_error,
                     calendar_connections,
                     carddav_connections,
                     jmap_contacts,
@@ -6029,6 +6030,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         || month != startup_calendar.borrow().visible_month
                     {
                         continue;
+                    }
+                    if let Some(error) = load_error {
+                        undo::warn(&app, UiMessage::detail("Could not load calendar: {}", error));
                     }
                     {
                         let mut state = startup_state.borrow_mut();

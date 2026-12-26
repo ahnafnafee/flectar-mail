@@ -234,9 +234,14 @@ impl LocalCalendarState {
     }
 
     pub(crate) fn navigate(&mut self, scope: &str, direction: i32) {
-        if scope == "month" || matches!(self.view_mode.as_str(), "month" | "agenda") {
+        // On a phone the month grid is the main view even when the desktop
+        // preference is Week. Only the desktop mini-calendar can browse
+        // another month while leaving the current week selected.
+        let select_month =
+            scope == "compact-month" || matches!(self.view_mode.as_str(), "month" | "agenda");
+        if scope == "month" || select_month {
             self.visible_month = shift_month(self.visible_month, direction);
-            if matches!(self.view_mode.as_str(), "month" | "agenda") {
+            if select_month {
                 self.selected_date = self.visible_month;
             }
         } else {
@@ -1916,6 +1921,26 @@ mod tests {
         state.agenda_hidden.clear();
         state.sources[0].enabled = false;
         assert!(!agenda_occurrences(&state).contains_key(&date(8)));
+    }
+
+    #[test]
+    fn phone_month_navigation_moves_the_agenda_and_new_event_date_in_week_mode() {
+        let mut state = LocalCalendarState::new(date(8));
+        state.navigate("compact-month", 1);
+        assert_eq!(
+            state.selected_date,
+            NaiveDate::from_ymd_opt(2026, 11, 1).unwrap()
+        );
+        assert_eq!(state.visible_month, state.selected_date);
+        state.navigate("compact-month", -1);
+        assert_eq!(state.selected_date, date(1));
+        assert_eq!(state.view_mode, "week");
+        state.navigate("month", 1);
+        assert_eq!(
+            state.selected_date,
+            date(1),
+            "desktop sidebar keeps the week"
+        );
     }
 
     #[test]
