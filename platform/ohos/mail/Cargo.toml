@@ -25,7 +25,7 @@ flectar-mail = { path = "../../..", default-features = false, features = ["remot
 slint-ohos-backend = { path = "../backend" }
 serde_json = "1"
 # Finds the QR code in a picture on OpenHarmony, which has no Scan Kit.
-rqrr = { version = "0.10", default-features = false }
+rqrr = { version = "0.11", default-features = false }
 tokio = { version = "1", features = ["sync", "time"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }

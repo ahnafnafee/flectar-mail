@@ -191,7 +191,7 @@ authors' copyright notices and license texts.
 ## OpenHarmony QR codes
 
 On OpenHarmony, Flectar Mail finds QR codes in pictures with the
-[rqrr](https://github.com/WanzenBug/rqrr) 0.10.1 crate, copyright © 2019 Moritz
+[rqrr](https://github.com/WanzenBug/rqrr) 0.11.0 crate, copyright © 2019 Moritz
 Wanzenböck and used under its `Apache-2.0` option, whose text is in
 [`LICENSES/Apache-2.0.txt`](LICENSES/Apache-2.0.txt). It is based on quirc,
 copyright © 2010-2012 Daniel Beer, whose ISC license is in
