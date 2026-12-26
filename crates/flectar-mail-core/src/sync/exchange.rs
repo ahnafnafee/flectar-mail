@@ -35,6 +35,7 @@ use crate::exchange::{Client, Credentials, Endpoint, Problem, Tokens};
 use crate::graph::mail::Mail;
 use crate::models::{AccountConfig, AuthKind, DownloadPolicy, MailProtocol, now_ms, roles};
 use crate::oauth::tokens::TokenProvider;
+use crate::sync::body_failures::{self, BodyFailure};
 use crate::sync::engine::{
     FolderChecks, PauseEnd, PriorityFetchCmd, SyncCmd, SyncCtx, caught_up, check_interval,
     note_limit, record_content_failure_details, reserve_background_body_bytes, set_state,
@@ -322,6 +323,11 @@ async fn actor(
                 SyncCmd::SyncNow {
                     complete: Some(done),
                 } => waiters.push(done),
+                // A connection from before may be dead.
+                SyncCmd::NetworkBack => {
+                    session = None;
+                    scope = Scope::Everything;
+                }
                 SyncCmd::RunActions => {}
                 _ => scope = Scope::Everything,
             }
@@ -330,7 +336,7 @@ async fn actor(
         if !waiters.is_empty() {
             scope = Scope::Everything;
         }
-        let this = std::mem::replace(&mut scope, Scope::Everything);
+        let mut this = std::mem::replace(&mut scope, Scope::Everything);
         // What this pass leaves to read, which the next one reads at once.
         let mut unfinished: Option<Scope> = None;
         // A pass of everything covers what events told so far.
@@ -362,8 +368,10 @@ async fn actor(
             set_state(&ctx, config.id, "syncing").await;
             // Changes made here reach the server before its changes are
             // read, so the pass reads what they made.
-            make_changes(&ctx, &config, &mut session).await?;
-            let pass = sync_mail(
+            if make_changes(&ctx, &config, &mut session).await? {
+                this = Scope::Everything;
+            }
+            let mut pass = sync_mail(
                 &ctx,
                 &config,
                 &mut session,
@@ -379,13 +387,14 @@ async fn actor(
             crate::sync::engine::settle_waiting_rules(&ctx, config.id).await;
             // Those that rules queued on mail the pass brought, and those
             // made meanwhile.
-            make_changes(&ctx, &config, &mut session).await?;
+            pass.misplaced = make_changes(&ctx, &config, &mut session).await?;
             Ok::<_, CoreError>((session, pass))
         })
         .await;
         // The next check as the account's settings say, varied a little so
         // accounts don't check together; none when it checks only when asked.
         let interval = check_interval(&ctx.db, &config.settings).await;
+        let refused = matches!(outcome, Err(CoreError::Auth(_) | CoreError::NeedsReauth));
         let (mut connected, delay) = match outcome {
             Ok((session, pass)) => {
                 retry.reset();
@@ -411,7 +420,15 @@ async fn actor(
                     due = interval
                         .map(|interval| tokio::time::Instant::now() + pacing::varied(interval));
                 }
-                let delay = if pass.more {
+                let delay = if pass.misplaced {
+                    unfinished = Some(Scope::Everything);
+                    // A server that gives no answer may be asked for the next
+                    // change in that pass, so it gets a moment.
+                    Some(match session.folders {
+                        Some(_) => std::time::Duration::ZERO,
+                        None => pacing::SOONEST,
+                    })
+                } else if pass.more {
                     // The tree was read.
                     unfinished = Some(match this {
                         Scope::Everything => Scope::Everything,
@@ -472,6 +489,8 @@ async fn actor(
         // Bodies download in idle time, one at a time, and give way as soon
         // as anything else needs the worker.
         let mut downloading = connected.is_some();
+        // The network came back, so the connection may be dead.
+        let mut fresh = false;
         loop {
             let wake = next_wake(
                 &mut rx,
@@ -498,8 +517,21 @@ async fn actor(
                 },
                 _ => wake.await,
             };
+            // An account that checks only when asked, or whose sign-in was
+            // refused, goes on waiting. Its next pass connects again.
+            if matches!(wake, Wake::Returned)
+                && (refused || (interval.is_none() && connected.is_some()))
+            {
+                fresh = true;
+                continue;
+            }
             // After a pass that failed, what wants the next one waits a moment.
-            if connected.is_none() && matches!(wake, Wake::Sync | Wake::Pushed | Wake::Actions) {
+            if connected.is_none()
+                && matches!(
+                    wake,
+                    Wake::Sync | Wake::Returned | Wake::Pushed | Wake::Actions
+                )
+            {
                 let at = retry.sooner(deadline.deadline());
                 if at > tokio::time::Instant::now() {
                     deadline.as_mut().reset(at);
@@ -509,6 +541,10 @@ async fn actor(
             match wake {
                 Wake::Shutdown => return,
                 Wake::Sync => break,
+                Wake::Returned => {
+                    fresh = true;
+                    break;
+                }
                 // What the last pass left to read, or everything when the
                 // account's interval is up.
                 Wake::Due => {
@@ -533,21 +569,25 @@ async fn actor(
                 Wake::Actions => match &mut connected {
                     Some(session) => {
                         let actions = make_changes(&ctx, &config, session);
-                        if let Err(error) = large_step(actions).await {
-                            tracing::warn!(account_id = config.id, %error, "Exchange changes failed; retrying with a sync");
-                            break;
-                        }
-                        // One got no answer. A pass asks the server for
-                        // something else first, then makes those behind it.
-                        if session.folders.is_none() {
-                            break;
+                        let made = large_step(actions).await;
+                        match made {
+                            // One got no answer. A pass asks the server for
+                            // something else first, then makes those behind it.
+                            Ok(false) if session.folders.is_none() => break,
+                            Ok(false) => {}
+                            // Mail is to be looked for in every folder.
+                            Ok(true) => break,
+                            Err(error) => {
+                                tracing::warn!(account_id = config.id, %error, "Exchange changes failed; retrying with a sync");
+                                break;
+                            }
                         }
                     }
                     None => break,
                 },
             }
         }
-        session = connected;
+        session = connected.filter(|_| !fresh);
     }
 }
 
@@ -555,6 +595,8 @@ enum Wake {
     Shutdown,
     /// Someone asked for a check, or the account's settings changed.
     Sync,
+    /// The network came back.
+    Returned,
     /// The time the last pass set for the next one came.
     Due,
     /// The server's events named folders that changed.
@@ -568,24 +610,37 @@ enum Wake {
 /// is away, behind a gateway that answers in its place, would use up the tries
 /// of all that waits: so once a change gets no answer, the rest waits until
 /// the server gave one to another request. A change that the server fails over
-/// every time still runs out of tries.
-async fn make_changes(ctx: &SyncCtx, config: &AccountConfig, session: &mut Session) -> Result<()> {
+/// every time still runs out of tries. Returns whether only a sync of every
+/// folder shows where some of the mail is.
+async fn make_changes(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    session: &mut Session,
+) -> Result<bool> {
     known_folders(session).await?;
-    match run_actions(ctx, config, &session.client).await {
+    let mut misplaced = false;
+    match run_actions(ctx, config, &session.client, &mut misplaced).await {
         Err(error @ CoreError::Network(_)) => {
             tracing::warn!(account_id = config.id, %error, "Exchange changes got no answer");
             session.folders = None;
-            Ok(())
         }
-        outcome => outcome,
+        outcome => outcome?,
     }
+    Ok(misplaced)
 }
 
 /// Carries out the changes queued on the account's mail, all that are due,
-/// but its sends, which its submission worker makes.
-async fn run_actions(ctx: &SyncCtx, config: &AccountConfig, client: &Mailbox) -> Result<()> {
+/// but its sends, which its submission worker makes. `misplaced` is set, also
+/// when this fails, if only a sync of every folder shows where some of the
+/// mail is.
+async fn run_actions(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    client: &Mailbox,
+    misplaced: &mut bool,
+) -> Result<()> {
     loop {
-        let slice = crate::queue::execute_due_on_exchange(ctx, config, client).await?;
+        let slice = crate::queue::execute_due_on_exchange(ctx, config, client, misplaced).await?;
         if !slice.due_remaining || slice.processed == 0 {
             return Ok(());
         }
@@ -609,6 +664,7 @@ async fn next_wake(
                 Wake::Sync
             }
             Some(SyncCmd::RunActions) => Wake::Actions,
+            Some(SyncCmd::NetworkBack) => Wake::Returned,
             Some(_) => Wake::Sync,
         },
         _ = settings.changed() => Wake::Sync,
@@ -636,6 +692,9 @@ struct Pass {
     inbox_current: bool,
     /// Folders left out that were checked and have more to read.
     unfinished_checks: Vec<i64>,
+    /// Changes made after it left mail that only another pass, of every
+    /// folder, shows where it is.
+    misplaced: bool,
 }
 
 /// One pass: the folder tree, then each folder this device syncs, the Inbox
@@ -1074,9 +1133,7 @@ fn placed_folders(tree: &[TreeFolder], known: &WellKnown) -> Vec<PlacedFolder> {
             if role.is_none()
                 && !archive_found
                 && parent == known.root
-                && ["archive", "archives"]
-                    .iter()
-                    .any(|name| folder.name.eq_ignore_ascii_case(name))
+                && roles::names_archive(&folder.name)
             {
                 archive_found = true;
                 role = Some(roles::ARCHIVE);
@@ -1360,6 +1417,9 @@ async fn apply_page(
     let folder = folder.clone();
     let places = places.clone();
     let live = !folder.listing;
+    let proves = places
+        .get(&folder.ews_id)
+        .is_some_and(|(_, role)| matches!(role.as_deref(), Some(roles::SENT | roles::INBOX)));
     let (thread_ids, notified, paths, waiting) = ctx
         .db
         .write(move |conn| {
@@ -1456,6 +1516,7 @@ async fn apply_page(
                                         )
                                     })?
                         {
+                            repo::sent_drafts::note_arrived(&tx, original)?;
                             repo::ews::set_message_id(&tx, original, &id)?;
                             if let Some(kept) = repo::ews::message(&tx, account_id, &id)? {
                                 repo::ews::keep_message(
@@ -1515,9 +1576,13 @@ async fn apply_page(
                                     text: None,
                                     // The server says whether it has files.
                                     attachments_known: true,
+                                    keywords: Vec::new(),
                                 },
                             )?,
-                            None => Default::default(),
+                            None => {
+                                crate::ignored_mail::found(&tx, imported.message_id)?;
+                                Default::default()
+                            }
                         };
                         if !sorted.unwanted {
                             importer.learn_contacts(&tx, &headers, &imported)?;
@@ -1529,7 +1594,7 @@ async fn apply_page(
                             && role.as_deref() == Some(roles::INBOX)
                             && item.received_ms.is_some_and(|at| at >= live_since);
                         if sorted.waiting {
-                            importer.hold(&tx, &imported, arrived)?;
+                            importer.hold(&tx, &imported, arrived && !sorted.ignored)?;
                             waiting.push(imported.message_id);
                         } else {
                             importer.announce(&tx, &imported, arrived && !sorted.silent())?;
@@ -1538,9 +1603,11 @@ async fn apply_page(
                     ItemChange::Deleted { id } => {
                         // Only what the server deleted where it had it: a
                         // message that moved keeping its id is in another
-                        // folder now.
+                        // folder now. A move whose answer never came may
+                        // be why, and its next try finds the message.
                         if let Some(kept) = repo::ews::message(&tx, account_id, &id)?
                             && repo::ews::server_folder(&tx, &kept)? == Some(folder.id)
+                            && !repo::actions::has_unsure_move(&tx, kept.id)?
                         {
                             removed.extend(repo::ews::forget(&tx, kept.id)?);
                         }
@@ -1579,6 +1646,10 @@ async fn apply_page(
         })
         .await?;
     publish(ctx, thread_ids, paths).await;
+    // A copy of what may have gone out proves that it did.
+    if proves {
+        crate::queue::arrived::end_sends(ctx, account_id).await;
+    }
     if !notified.is_empty() {
         ctx.bus.emit(CoreEvent::MailNew {
             account_id,
@@ -1619,12 +1690,13 @@ fn content_changed(kept: &KeptMessage, item: &crate::exchange::mail::Item) -> bo
     if kept.is_draft && kept.graph_draft_key.is_some() {
         return kept.graph_draft_key != item.graph_draft_key;
     }
-    kept.subject != item.headers().subject || (kept.is_draft && kept.size != item.size)
+    (!kept.edited_here && kept.subject != item.headers().subject)
+        || (kept.is_draft && kept.size != item.size)
 }
 
 /// The properties of the items `wanted`, by their ids. Items gone since, or
 /// whose properties can't be read, are left out.
-async fn read_items(
+pub(crate) async fn read_items(
     client: &Client,
     wanted: &[(String, ItemKind)],
 ) -> Result<HashMap<String, crate::exchange::mail::Item>> {
@@ -1992,6 +2064,17 @@ async fn body_client<'a>(
     Ok(client.as_ref().expect("the client was made above"))
 }
 
+/// Fetch a body a reader asked for.
+async fn open_body(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    client: &mut Option<Mailbox>,
+    message_id: i64,
+) -> Result<Vec<i64>> {
+    let connected = body_client(ctx, config, client).await?;
+    fetch_body(ctx, config, connected, message_id, BodyFetch::Open).await
+}
+
 /// Whether an error is about one message, which leaves the connection as
 /// it was.
 fn about_the_message(error: &CoreError) -> bool {
@@ -2008,27 +2091,31 @@ async fn body_actor(ctx: SyncCtx, config: AccountConfig, mut rx: mpsc::Receiver<
     while let Some(command) = rx.recv().await {
         match command {
             PriorityFetchCmd::Body(message_id) => {
-                let fetched = large_step(async {
-                    let connected = body_client(&ctx, &config, &mut client).await?;
-                    fetch_body(&ctx, &config, connected, message_id, BodyFetch::Open).await
-                })
-                .await;
-                match fetched {
-                    Ok(thread_ids) => {
-                        if !thread_ids.is_empty() {
-                            ctx.bus.emit(CoreEvent::MailUpdated { thread_ids });
-                        }
+                let open = open_body(&ctx, &config, &mut client, message_id);
+                let mut fetched = large_step(open).await;
+                if fetched.is_ok()
+                    && !body_failures::still_claimed(&ctx, vec![message_id])
+                        .await
+                        .is_empty()
+                {
+                    let open = open_body(&ctx, &config, &mut client, message_id);
+                    fetched = large_step(open).await;
+                }
+                let failure = match fetched {
+                    Ok(thread_ids) if !thread_ids.is_empty() => {
+                        ctx.bus.emit(CoreEvent::MailUpdated { thread_ids });
+                        continue;
                     }
+                    Ok(_) => BodyFailure::Failed,
                     Err(error) => {
                         if !about_the_message(&error) {
                             client = None;
                         }
                         tracing::warn!(account_id = config.id, message_id, %error, "Exchange body fetch failed");
-                        let failure = super::body_failures::BodyFailure::of(&error);
-                        super::body_failures::release_all(&ctx, config.id, [message_id], failure)
-                            .await;
+                        BodyFailure::of(&error)
                     }
-                }
+                };
+                body_failures::release_all(&ctx, config.id, [message_id], failure).await;
             }
             PriorityFetchCmd::Attachment {
                 attachment_id,

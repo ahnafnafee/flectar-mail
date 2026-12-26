@@ -2231,6 +2231,8 @@ pub struct ThreadSummary {
     /// How many files the thread holds.
     pub attachment_total: i64,
     pub rights: RowRights,
+    pub in_trash: InTrash,
+    pub archivable: Archivable,
 }
 
 /// What the user may do with the mail of a list row, as the folders it is in
@@ -2251,6 +2253,11 @@ pub struct RowRights {
     /// Edit a draft, which a shared mailbox the user can't send from only
     /// shows.
     pub edit_drafts: bool,
+    /// All of it, but for drafts in Trash, is drafts in Drafts. Nobody sent
+    /// those, so they go neither to Archive nor to Spam, whatever the folders
+    /// allow.
+    #[serde(default)]
+    pub unsent: bool,
 }
 
 impl RowRights {
@@ -2262,13 +2269,72 @@ impl RowRights {
         mark_read: true,
         set_keywords: true,
         edit_drafts: true,
+        unsent: false,
     };
+
+    /// Those of drafts in Drafts. A folder is a label in Gmail, and a draft
+    /// there has no other than Drafts (Gmail API, "Create and send drafts").
+    pub fn for_drafts(self, uses_labels: bool) -> Self {
+        Self {
+            archive: false,
+            spam: false,
+            remove: self.remove && !uses_labels,
+            unsent: true,
+            ..self
+        }
+    }
 }
 
 impl Default for RowRights {
     fn default() -> Self {
         Self::ALL
     }
+}
+
+/// How much of a list row's mail is in Trash. A conversation can have some of
+/// its messages there and the others elsewhere, and so can a JMAP message,
+/// which can be in several folders.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum InTrash {
+    #[default]
+    None,
+    Part,
+    /// Moving it to Trash would change nothing.
+    All,
+}
+
+/// What a list row has to archive. Mail in Trash, Spam, Sent or Archive is
+/// nothing of that, nor is a Gmail message without the Inbox label, which is
+/// archived already.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Archivable {
+    #[default]
+    None,
+    /// Mail in folders of the user's own, which are below none for Trash, Spam,
+    /// Sent or Archive, or, for a row that is one message, a draft.
+    Elsewhere,
+    /// Mail in the Inbox.
+    Inbox,
+    /// It is kept on this device, where no archive is.
+    Never,
+}
+
+/// The mail Archive takes from a conversation: that of the list it was chosen
+/// in. The rest of the conversation stays where it is. A message chosen on
+/// its own goes from the Inbox with any of these, and from Drafts unless it is
+/// a draft.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ArchiveFrom {
+    #[default]
+    Inbox,
+    /// A folder of the user's own.
+    Folder(i64),
+    /// From a list of no folder, such as a search: its mail in the Inbox or,
+    /// without any there, in folders of the user's own.
+    Wherever,
 }
 
 /// Whether mail lists show conversations or each message on its own, like
@@ -2291,12 +2357,14 @@ pub struct MessageSummary {
     pub account_id: i64,
     /// `None` for local mail, which has no address.
     pub account_email: Option<String>,
-    /// Verified addresses owned by this account, including send-as aliases.
-    pub account_addresses: Vec<String>,
     pub subject: String,
     pub snippet: String,
     pub from: Address,
     pub to: Vec<Address>,
+    /// Whom a message the account sent went to, or a draft is for: its To,
+    /// else its Cc, else its Bcc, without the account's own addresses. Empty
+    /// for mail from someone else and for mail to oneself.
+    pub sent_to: Vec<Address>,
     pub date: i64,
     pub is_read: bool,
     pub is_starred: bool,
@@ -2319,6 +2387,8 @@ pub struct MessageSummary {
     pub first_attachment: Option<AttachmentMeta>,
     pub attachment_total: i64,
     pub rights: RowRights,
+    pub in_trash: InTrash,
+    pub archivable: Archivable,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2441,6 +2511,8 @@ pub struct MessageDetail {
     /// Raw List-Unsubscribe-Post header; "List-Unsubscribe=One-Click" marks the
     /// HTTPS URI in `list_unsubscribe` as an RFC 8058 one-click endpoint.
     pub list_unsubscribe_post: Option<String>,
+    /// The address that takes mail for the mailing list the message came from.
+    pub list_post: Option<String>,
     /// Transmitting party (Sender:, Return-Path or DKIM d=) when its domain
     /// doesn't align with `from` - mailing lists, ESPs, spoofed From:.
     /// Email address or bare domain; the UI shows it as "via <domain>".
@@ -2459,6 +2531,8 @@ pub struct MessageDetail {
     pub send_error: Option<String>,
     /// It is in its account's spam folder, as a folder or a label.
     pub in_spam: bool,
+    /// It is in its account's drafts folder.
+    pub in_drafts: bool,
     /// Its account is a shared mailbox, whose mail blocking a sender leaves
     /// alone, as others use it too.
     pub in_shared_mailbox: bool,
@@ -3231,12 +3305,12 @@ impl ActionKind {
             }
             ActionKind::Copy => "the folder does not allow adding mail to it",
             ActionKind::DeletePermanently => "the folder does not allow deleting its mail",
-            ActionKind::Archive
-            | ActionKind::Unarchive
-            | ActionKind::Trash
-            | ActionKind::Spam
-            | ActionKind::NotSpam
-            | ActionKind::Move => "the folders do not allow this move",
+            ActionKind::Archive | ActionKind::Spam | ActionKind::Move => {
+                "the folders do not allow this move, or it is a draft that stays in Drafts"
+            }
+            ActionKind::Unarchive | ActionKind::Trash | ActionKind::NotSpam => {
+                "the folders do not allow this move"
+            }
             ActionKind::Snooze | ActionKind::Unsnooze | ActionKind::Send => {
                 "the folder does not allow this"
             }
@@ -3274,6 +3348,9 @@ pub struct ActionParams {
     /// The folder whose list a move was made from, which a JMAP message in
     /// several leaves. Without one, it leaves the folder it is at home in.
     pub source_folder_id: Option<i64>,
+    /// What an archive takes of each conversation.
+    #[serde(default)]
+    pub archive_from: ArchiveFrom,
     pub label_id: Option<i64>,
     /// The app does it by itself, as it marks a message read that was opened.
     #[serde(default)]
@@ -3290,13 +3367,15 @@ pub struct ForwardedMessage {
     pub subject: String,
 }
 
-/// What an action applies to: whole conversations, or single messages, as a
-/// mail list without conversations shows them.
+/// What an action applies to: whole conversations, single messages, as a
+/// mail list without conversations shows them, or what Drafts has of
+/// conversations, given by their ids.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ActionTarget {
     Threads(Vec<i64>),
     Messages(Vec<i64>),
+    Drafts(Vec<i64>),
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -3457,6 +3536,15 @@ pub struct ScheduledSend {
     /// it, so it isn't sent again by itself.
     pub state: String,
     pub error: Option<String>,
+}
+
+/// A send that may have gone out, as the mail server never confirmed it. Its
+/// message is still in Drafts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UncertainSend {
+    pub action_id: i64,
+    pub draft_id: i64,
+    pub subject: String,
 }
 
 /// What stopping a draft's scheduled send did.
@@ -3794,7 +3882,8 @@ pub struct MailboxBadgeCounts {
     pub non_empty: NonEmptyMailboxes,
 }
 
-/// Items listed in these mailboxes but unread only in Spam or Trash.
+/// Items listed in these mailboxes but unread only in Spam or Trash, and all
+/// of those listed in the folders inside Spam and Trash.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SpamTrashOverlap {
     pub inbox: i64,
@@ -5020,8 +5109,8 @@ pub struct AiAnswer {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct TranslationSettings {
-    /// "deepl", "libretranslate" or "model", the AI server in `Settings::ai`,
-    /// or "" while none is set up.
+    /// "deepl", "microsoft", "libretranslate" or "model", the AI server in
+    /// `Settings::ai`, or "" while none is set up.
     pub service: String,
     /// The language messages are translated into, as a language tag such as
     /// "de" or "pt-BR". "" follows the app's language.
@@ -5035,6 +5124,9 @@ pub struct TranslationSettings {
     pub never: Vec<String>,
     /// The LibreTranslate server's address.
     pub libretranslate_url: String,
+    /// The Azure resource region for Microsoft Translator, or "" for a global
+    /// resource.
+    pub microsoft_region: String,
     /// The language a message being written was last translated into.
     pub compose_target: String,
 }
@@ -5048,6 +5140,7 @@ impl Default for TranslationSettings {
             always: Vec::new(),
             never: Vec::new(),
             libretranslate_url: String::new(),
+            microsoft_region: String::new(),
             compose_target: String::new(),
         }
     }
@@ -5771,6 +5864,16 @@ pub mod roles {
     pub const SNOOZED: &str = "snoozed";
     /// Where a JMAP server keeps a message it holds to send later.
     pub const SCHEDULED: &str = "scheduled";
+
+    /// The names of the folder that is the archive of an account whose server
+    /// marks none, the one to make first.
+    pub const ARCHIVE_NAMES: [&str; 2] = ["Archive", "Archives"];
+
+    pub fn names_archive(name: &str) -> bool {
+        ARCHIVE_NAMES
+            .iter()
+            .any(|archive| name.eq_ignore_ascii_case(archive))
+    }
 }
 
 pub fn now_ms() -> i64 {
