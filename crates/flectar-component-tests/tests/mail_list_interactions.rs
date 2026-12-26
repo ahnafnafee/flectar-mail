@@ -2,7 +2,7 @@ use i_slint_core::accessibility::AccessibleStringProperty;
 use i_slint_core::input::TouchPhase;
 use i_slint_core::item_tree::ItemRc;
 use i_slint_core::items::{AccessibleRole, BasicBorderRectangle, BorderRectangle, Rectangle};
-use i_slint_core::window::WindowInner;
+use i_slint_core::window::{PopupWindowLocation, WindowInner};
 use slint::platform::{
     Platform, PointerEventButton, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
@@ -558,17 +558,21 @@ fn click(window: &slint::Window, x: f32, y: f32) {
 }
 
 fn touch(list: &DesktopList, phase: TouchPhase, x: f32, y: f32) {
+    finger_sample(list, 0, phase, x, y);
+    settle(&list.window, Duration::from_millis(16));
+}
+
+fn finger_sample(list: &DesktopList, id: i32, phase: TouchPhase, x: f32, y: f32) {
     use i_slint_core::{lengths::LogicalPoint, platform::InternalEvent};
     list.ui
         .window()
         .dispatch_event(WindowEvent::internal(InternalEvent::Touch {
-            id: 0,
+            id,
             position: LogicalPoint::new(x, y),
             phase,
-            event_time: None,
+            event_time: Some(CLOCK.get().into()),
             history: Default::default(),
         }));
-    settle(&list.window, Duration::from_millis(16));
 }
 
 fn swipe_row(list: &DesktopList, dx: f32, dy: f32, steps: i32) {
@@ -633,6 +637,7 @@ fn scrollable_mobile_list() -> DesktopList {
     for index in 0..8 {
         let mut email = message.clone();
         email.id += index;
+        email.initials = format!("S{index}").into();
         rows.push(email.clone());
         entries.push(MailListEntry {
             email_index: index,
@@ -644,6 +649,278 @@ fn scrollable_mobile_list() -> DesktopList {
     list.ui.set_entries(ModelRc::new(VecModel::from(entries)));
     settle(&list.window, Duration::from_millis(20));
     list
+}
+
+fn gesture_list() -> DesktopList {
+    let list = scrollable_mobile_list();
+    list.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(390, 520));
+    settle(&list.window, Duration::from_millis(20));
+    list
+}
+
+#[test]
+fn mobile_short_swipes_handle_thumb_jitter_but_ignore_accidental_movement() {
+    let list = gesture_list();
+    let row = with_id(list.ui.window(), "mail-row-8").unwrap();
+    let (x, y) = center(&row);
+    for distance in [50., -50., 90., -100.] {
+        let before = list.row_actions.borrow().len();
+        touch(&list, TouchPhase::Started, x, y);
+        for (dx, dy) in [(1., 2.), (-2., 4.), (1., 5.)] {
+            touch(&list, TouchPhase::Moved, x + dx, y + dy);
+        }
+        for i in 1..=20 {
+            touch(
+                &list,
+                TouchPhase::Moved,
+                x + distance * i as f32 / 20.,
+                y + 5. + i as f32 * 0.35,
+            );
+        }
+        assert_eq!(list.row_actions.borrow().len(), before);
+        touch(&list, TouchPhase::Ended, x + distance, y + 12.);
+        assert_eq!(center(&row), (x, y));
+        if distance.abs() == 50. {
+            assert!(list.row_actions.borrow().is_empty());
+        }
+    }
+    assert_eq!(
+        *list.row_actions.borrow(),
+        vec![(8, "mark_read".into()), (8, "trash".into())]
+    );
+    assert_eq!(list.opened.get(), -1);
+    assert_eq!(list.ui.get_checked_id(), -1);
+}
+
+#[test]
+fn mobile_release_with_no_intermediate_move_still_swipes_or_scrolls() {
+    let list = gesture_list();
+    let row = with_id(list.ui.window(), "mail-row-9").unwrap();
+    let (x, y) = center(&row);
+    touch(&list, TouchPhase::Started, x, y);
+    touch(&list, TouchPhase::Ended, x + 150., y + 8.);
+    assert_eq!(*list.row_actions.borrow(), vec![(9, "mark_read".into())]);
+    touch(&list, TouchPhase::Started, x, y);
+    touch(&list, TouchPhase::Ended, x + 8., y - 100.);
+    assert!(center(&row).1 < y - 65.);
+    assert_eq!(list.row_actions.borrow().len(), 1);
+    assert_eq!(list.opened.get(), -1);
+    assert_eq!(list.ui.get_checked_id(), -1);
+}
+
+#[test]
+fn mobile_cancel_before_press_delay_never_replays_a_tap_or_preview() {
+    let list = gesture_list();
+    let window = list.ui.window();
+    for target in [
+        with_id(window, "mail-row-9").unwrap(),
+        labelled(window, "S2", Some(AccessibleRole::Text)).unwrap(),
+    ] {
+        let (x, y) = center(&target);
+        touch(&list, TouchPhase::Started, x, y);
+        touch(&list, TouchPhase::Cancelled, x, y);
+        settle(&list.window, Duration::from_millis(120));
+        settle(&list.window, Duration::from_millis(600));
+        assert!(WindowInner::from_pub(window).active_popups().is_empty());
+        assert_eq!(list.opened.get(), -1);
+        assert_eq!(list.ui.get_checked_id(), -1);
+    }
+}
+
+#[test]
+fn mobile_cancel_past_the_threshold_does_not_commit_a_row_action() {
+    let list = scrollable_mobile_list();
+    let row = with_id(list.ui.window(), "mail-row-7").unwrap();
+    let (x, y) = center(&row);
+    for dx in [150., -150.] {
+        touch(&list, TouchPhase::Started, x, y);
+        touch(&list, TouchPhase::Moved, x + dx, y);
+        assert!((center(&row).0 - x).abs() > 100.);
+        touch(&list, TouchPhase::Cancelled, x + dx, y);
+        assert_eq!(center(&row), (x, y));
+        assert!(list.row_actions.borrow().is_empty());
+    }
+    assert_eq!(list.ui.get_checked_id(), -1);
+    assert_eq!(list.opened.get(), -1);
+}
+
+#[test]
+fn mobile_second_finger_cancels_a_pending_row_action() {
+    let list = scrollable_mobile_list();
+    let row = with_id(list.ui.window(), "mail-row-7").unwrap();
+    let (x, y) = center(&row);
+    touch(&list, TouchPhase::Started, x, y);
+    touch(&list, TouchPhase::Moved, x - 150., y);
+    assert!(center(&row).0 < x - 100.);
+    finger_sample(&list, 1, TouchPhase::Started, x + 40., y);
+    settle(&list.window, Duration::from_millis(16));
+    finger_sample(&list, 1, TouchPhase::Ended, x + 40., y);
+    touch(&list, TouchPhase::Ended, x - 150., y);
+    assert_eq!(center(&row), (x, y));
+    assert!(list.row_actions.borrow().is_empty());
+    assert_eq!(list.opened.get(), -1);
+    assert_eq!(list.ui.get_checked_id(), -1);
+}
+
+#[test]
+fn mobile_swipes_completed_between_two_rendered_frames_still_target_the_pressed_row() {
+    let list = scrollable_mobile_list();
+    let row = with_id(list.ui.window(), "mail-row-7").unwrap();
+    let (x, y) = center(&row);
+    for sign in [1.0, -1.0] {
+        touch(&list, TouchPhase::Started, x, y);
+        // Multiple motion samples and the release can arrive together while
+        // the UI thread has been busy with the previous frame.
+        for dx in [2., 9., 32., 64., 100., 149.] {
+            CLOCK.set(CLOCK.get() + Duration::from_millis(8));
+            finger_sample(&list, 0, TouchPhase::Moved, x + sign * dx, y + dx / 10.);
+        }
+        CLOCK.set(CLOCK.get() + Duration::from_millis(8));
+        finger_sample(&list, 0, TouchPhase::Ended, x + sign * 154., y + 16.);
+        settle(&list.window, Duration::from_millis(16));
+        assert_eq!(center(&row), (x, y));
+    }
+    assert_eq!(
+        *list.row_actions.borrow(),
+        vec![(7, "mark_read".into()), (7, "trash".into())]
+    );
+    assert_eq!(list.opened.get(), -1);
+    assert_eq!(list.ui.get_checked_id(), -1);
+}
+
+#[test]
+fn mobile_scroll_after_initial_sideways_jitter_keeps_tracking_the_finger() {
+    let list = gesture_list();
+    let row = with_id(list.ui.window(), "mail-row-9").unwrap();
+    let (x, y) = center(&row);
+    touch(&list, TouchPhase::Started, x, y);
+    for (dx, dy) in [
+        (3., 1.),
+        (7., 2.),
+        (11., 4.),
+        (13., 12.),
+        (14., 24.),
+        (16., 45.),
+        (18., 84.),
+        (20., 135.),
+    ] {
+        touch(&list, TouchPhase::Moved, x + dx, y - dy);
+    }
+    let current = center(&row);
+    touch(&list, TouchPhase::Ended, x + 20., y - 135.);
+    assert!(
+        current.1 < y - 75.,
+        "row at {current:?}, started at {x},{y}"
+    );
+    assert_eq!(list.ui.get_checked_id(), -1);
+    assert!(list.row_actions.borrow().is_empty());
+    assert_eq!(list.opened.get(), -1);
+}
+
+#[test]
+fn mobile_scroll_recovers_from_an_initial_sideways_drag() {
+    let list = gesture_list();
+    let row = with_id(list.ui.window(), "mail-row-9").unwrap();
+    let (x, y) = center(&row);
+    touch(&list, TouchPhase::Started, x, y);
+    for (dx, dy) in [(6., 1.), (12., 3.), (18., 5.), (21., 8.), (21., 9.)] {
+        touch(&list, TouchPhase::Moved, x + dx, y - dy);
+    }
+    for i in 2..=20 {
+        touch(&list, TouchPhase::Moved, x + 21., y - i as f32 * 8.);
+    }
+    let current = center(&row);
+    touch(&list, TouchPhase::Ended, x + 21., y - 160.);
+    assert!(
+        current.1 < y - 100.,
+        "row at {current:?}, started at {x},{y}"
+    );
+    assert_eq!(current.0, x);
+    assert_eq!(list.ui.get_checked_id(), -1);
+    assert!(list.row_actions.borrow().is_empty());
+    assert_eq!(list.opened.get(), -1);
+}
+
+#[test]
+fn mobile_drag_reverses_an_ongoing_fling_without_opening_a_row() {
+    let list = gesture_list();
+    let row = with_id(list.ui.window(), "mail-row-9").unwrap();
+    let (x, y) = center(&row);
+    touch(&list, TouchPhase::Started, x, y);
+    for i in 1..=8 {
+        touch(&list, TouchPhase::Moved, x - 3., y - i as f32 * 15.);
+    }
+    touch(&list, TouchPhase::Ended, x - 3., y - 120.);
+    let (x, y2) = center(&row);
+    assert!(y2 < y - 90.);
+    touch(&list, TouchPhase::Started, x, y2);
+    for i in 1..=10 {
+        touch(&list, TouchPhase::Moved, x + 5., y2 + i as f32 * 8.);
+    }
+    assert!(center(&row).1 > y2 + 50.);
+    touch(&list, TouchPhase::Ended, x + 5., y2 + 80.);
+    assert_eq!(list.ui.get_refreshes(), 0);
+    assert_eq!(list.ui.get_checked_id(), -1);
+    assert!(list.row_actions.borrow().is_empty());
+    assert_eq!(list.opened.get(), -1);
+}
+
+#[test]
+fn mobile_held_avatar_drag_scrolls_without_selecting() {
+    let list = gesture_list();
+    let window = list.ui.window();
+    let avatar = labelled(window, "S2", Some(AccessibleRole::Text)).unwrap();
+    let (x, y) = center(&avatar);
+    touch(&list, TouchPhase::Started, x, y);
+    settle(&list.window, Duration::from_millis(210));
+    for i in 1..=36 {
+        touch(
+            &list,
+            TouchPhase::Moved,
+            x + i as f32 * 0.25,
+            y - i as f32 * 2.5,
+        );
+    }
+    let current = center(&avatar);
+    touch(&list, TouchPhase::Ended, x + 9., y - 90.);
+    assert!(
+        current.1 < y - 60.,
+        "avatar drag moved by {}",
+        y - current.1
+    );
+    assert_eq!(list.ui.get_checked_id(), -1);
+    assert_eq!(list.opened.get(), -1);
+    assert!(list.row_actions.borrow().is_empty());
+    assert!(WindowInner::from_pub(window).active_popups().is_empty());
+}
+
+#[test]
+fn mobile_swipe_after_short_hold_with_fine_steps_tracks_the_sender_row() {
+    let list = scrollable_mobile_list();
+    let row = with_id(list.ui.window(), "mail-row-7").unwrap();
+    let (x, y) = center(&row);
+    touch(&list, TouchPhase::Started, x, y);
+    settle(&list.window, Duration::from_millis(170));
+    for i in 1..=34 {
+        touch(
+            &list,
+            TouchPhase::Moved,
+            x + i as f32 * 4.,
+            y - i as f32 * 0.35,
+        );
+    }
+    assert!(center(&row).0 > x + 95.);
+    touch(&list, TouchPhase::Ended, x + 137., y - 12.);
+    assert_eq!(*list.row_actions.borrow(), vec![(7, "mark_read".into())]);
+    assert_eq!(list.opened.get(), -1);
+    assert_eq!(list.ui.get_checked_id(), -1);
+    assert!(
+        WindowInner::from_pub(list.ui.window())
+            .active_popups()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -707,8 +984,53 @@ fn mobile_dragging_a_row_or_avatar_cancels_selection_and_preview() {
     assert!(list.row_actions.borrow().is_empty());
 }
 
-#[test]
-fn mobile_hold_previews_without_opening_and_actions_target_the_held_message() {
+fn preview_bounds(window: &slint::Window) -> (f32, f32, f32, f32) {
+    let popups = WindowInner::from_pub(window).active_popups();
+    let popup = &popups[0];
+    let PopupWindowLocation::ChildWindow(origin) = popup.location else {
+        panic!("expected an embedded preview");
+    };
+    let size = ItemRc::new_root(popup.component.clone()).geometry().size;
+    assert!(
+        size.width <= 300. && size.height <= 340.,
+        "preview is {size:?}"
+    );
+    assert!(origin.x >= 0. && origin.y >= 0.);
+    assert!(origin.x + size.width <= window.size().width as f32);
+    assert!(origin.y + size.height <= window.size().height as f32);
+    (origin.x, origin.y, size.width, size.height)
+}
+
+fn tap_preview_button(list: &DesktopList, label: &str) {
+    let window = list.ui.window();
+    let (left, top, width, height) = preview_bounds(window);
+    // A toolbar behind the menu may have the same accessible label.
+    let popup = ItemRc::new_root(
+        WindowInner::from_pub(window).active_popups()[0]
+            .component
+            .clone(),
+    );
+    let (x, y) = popup
+        .visit_descendants(|item| {
+            if item.is_visible()
+                && item.accessible_role() == AccessibleRole::Button
+                && item
+                    .accessible_string_property(AccessibleStringProperty::Label)
+                    .as_deref()
+                    == Some(label)
+            {
+                ControlFlow::Break(center(item))
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .unwrap_or_else(|| panic!("missing preview button {label}"));
+    assert!(x > 0. && x < width && y > 0. && y < height);
+    touch(list, TouchPhase::Started, left + x, top + y);
+    touch(list, TouchPhase::Ended, left + x, top + y);
+}
+
+fn held_message_preview(width: u32, height: u32) -> DesktopList {
     let snippet = "The city library is closing early next Friday. Please collect any books on hold before 3 PM, or ask for an extension.";
     let list = desktop_list(EmailRow {
         id: 7,
@@ -720,7 +1042,7 @@ fn mobile_hold_previews_without_opening_and_actions_target_the_held_message() {
     let window = list.ui.window();
     list.ui.global::<AppIcon>().set_platform("android".into());
     list.ui.set_compact(true);
-    window.set_size(slint::PhysicalSize::new(320, 480));
+    window.set_size(slint::PhysicalSize::new(width, height));
     settle(&list.window, Duration::from_millis(20));
     let row = with_id(window, "mail-row-7").unwrap();
     let (x, y) = center(&row);
@@ -733,6 +1055,17 @@ fn mobile_hold_previews_without_opening_and_actions_target_the_held_message() {
     assert!(labelled(window, "Message preview", None).is_some());
     assert!(labelled(window, "Open message", None).is_some());
     assert!(labelled(window, "Select", None).is_some());
+    assert!(labelled(window, "More actions", None).is_some());
+    assert!(labelled(window, "Mark as unread", None).is_some());
+    assert_eq!(list.opened.get(), -1);
+    assert!(list.row_actions.borrow().is_empty());
+    list
+}
+
+#[test]
+fn mobile_hold_previews_without_opening_and_actions_target_the_held_message() {
+    let list = held_message_preview(320, 480);
+    let window = list.ui.window();
     if let Some(dir) = std::env::var_os("FLECTAR_MAIL_TEST_SCREENSHOTS") {
         let pixels = window.take_snapshot().unwrap();
         image::save_buffer(
@@ -744,12 +1077,31 @@ fn mobile_hold_previews_without_opening_and_actions_target_the_held_message() {
         )
         .unwrap();
     }
-    let action = labelled(window, "Mark as unread", None).expect("the held row is read");
-    let (x, y) = center(&action);
-    assert!(x < 320.0 && y < 480.0);
-    touch(&list, TouchPhase::Started, x, y);
-    touch(&list, TouchPhase::Ended, x, y);
+    tap_preview_button(&list, "Mark as unread");
     assert_eq!(*list.row_actions.borrow(), vec![(7, "mark_unread".into())]);
+    assert_eq!(list.opened.get(), -1);
+    assert_eq!(list.ui.get_checked_id(), -1);
+    assert!(WindowInner::from_pub(window).active_popups().is_empty());
+}
+
+#[test]
+fn mobile_preview_more_actions_reaches_trash_on_the_held_message() {
+    let list = held_message_preview(390, 800);
+    let window = list.ui.window();
+    tap_preview_button(&list, "More actions");
+    assert!(labelled(window, "Back", None).is_some());
+    assert!(list.row_actions.borrow().is_empty());
+    let (left, top, width, height) = preview_bounds(window);
+    let x = left + width / 2.;
+    let y = top + height - 32.;
+    touch(&list, TouchPhase::Started, x, y);
+    for i in 1..=12 {
+        touch(&list, TouchPhase::Moved, x, y - i as f32 * 14.);
+    }
+    touch(&list, TouchPhase::Ended, x, y - 168.);
+    settle(&list.window, Duration::from_millis(900));
+    tap_preview_button(&list, "Move to trash");
+    assert_eq!(*list.row_actions.borrow(), vec![(7, "trash".into())]);
     assert_eq!(list.opened.get(), -1);
     assert_eq!(list.ui.get_checked_id(), -1);
     assert!(WindowInner::from_pub(window).active_popups().is_empty());

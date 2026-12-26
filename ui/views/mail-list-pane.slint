@@ -474,7 +474,10 @@ component MailListSwipe inherits SwipeGestureHandler {
     private property <length> dy: self.current-position.y - self.pressed-position.y;
     private property <length> start-x: self.absolute-position.x + self.pressed-position.x;
     private property <length> start-y: self.absolute-position.y + self.pressed-position.y;
-    out property <length> threshold: clamp(root.width * 0.3, 80px, 128px);
+    // Read state needs a short stroke. Give trash a little more travel, but
+    // keep both actions in thumb reach even on wide phones.
+    out property <length> threshold: root.trash ? clamp(root.width / 4, 80px, 100px)
+        : clamp(root.width / 5, 64px, 88px);
     out property <int> active-index: -1;
     private property <int> email-id: -1;
     private property <bool> trash;
@@ -1711,7 +1714,7 @@ export component MailListPane inherits FocusScope {
                                         mail-row.touch-id = -1;
                                         if list-swipe.swiping { return; }
                                         if root.mobile && !root.selection-mode {
-                                            root.open-preview(mail-data);
+                                            root.open-preview(mail-data, mail-row.absolute-position.y + mail-row.height / 2);
                                         } else {
                                             root.set_email_checked(mail-data.id, true);
                                             root.anchor-at(mail-data.id);
@@ -2533,15 +2536,19 @@ export component MailListPane inherits FocusScope {
     private property <string> preview-title;
     private property <string> preview-byline;
     private property <string> preview-text;
-    private property <length> preview-width: clamp(root.width - 32px, 1px, 360px);
+    private property <length> preview-width: clamp(root.width - 32px, 1px, 288px);
+    private property <length> preview-limit: clamp(root.height - 32px, 1px, 332px);
+    private property <string> extra-page: root.previewing ? "more" : "";
 
     // Preview the cached list snippet without opening or marking the mail.
-    function open-preview(email: EmailRow) {
+    function open-preview(email: EmailRow, row-center: length) {
         root.preview-title = email.subject == "" ? @tr("(No subject)") : email.subject;
         root.preview-byline = email.sender == "" ? email.address : email.sender;
         root.preview-text = email.preview;
-        root.open-row-menu(email,
-            root.absolute-position.x + (root.width - root.preview-width) / 2, root.absolute-position.y + 16px, true);
+        let top = root.absolute-position.y + 16px;
+        let bottom = top + max(0px, root.height - 32px - root.preview-limit);
+        root.open-row-menu(email, root.absolute-position.x + (root.width - root.preview-width) / 2,
+            clamp(row-center - root.preview-limit / 2, top, bottom), true);
     }
 
     function open-row-menu(email: EmailRow, x: length, y: length, preview: bool) {
@@ -2557,7 +2564,7 @@ export component MailListPane inherits FocusScope {
         compact: root.previewing;
         min-menu-width: root.previewing ? root.preview-width : 128px;
         max-menu-width: root.previewing ? root.preview-width : 360px;
-        max-menu-height: root.previewing ? max(1px, root.height - 32px) : 600px;
+        max-menu-height: root.previewing ? root.preview-limit : 600px;
         label: root.previewing ? @tr("Message preview") : "";
         preview-title: root.previewing ? root.preview-title : "";
         preview-byline: root.preview-byline;
@@ -2565,9 +2572,10 @@ export component MailListPane inherits FocusScope {
         entries: [
             { id: "open", title: @tr("Open message"), hidden: !root.previewing },
             { id: "select", title: @tr("Select"), hidden: !root.previewing },
-            { id: "open-tab", title: @tr("Open in new tab"), hidden: !TabsUi.enabled },
-            { id: "open-window", title: @tr("Open in new window"), shortcut: Shortcuts.menu-text(Shortcuts.open-message-in-window), hidden: !ReaderWindows.available },
+            { parent: root.extra-page, id: "open-tab", title: @tr("Open in new tab"), hidden: !TabsUi.enabled },
+            { parent: root.extra-page, id: "open-window", title: @tr("Open in new window"), shortcut: Shortcuts.menu-text(Shortcuts.open-message-in-window), hidden: !ReaderWindows.available },
             {
+                parent: root.extra-page,
                 id: root.row-menu-starred ? "unstar" : "star",
                 title: root.row-menu-starred ? @tr("Remove star") : @tr("Star message"),
                 shortcut: Shortcuts.menu-text(Shortcuts.toggle-star),
@@ -2577,19 +2585,25 @@ export component MailListPane inherits FocusScope {
                 id: root.row-menu-unread ? "mark_read" : "mark_unread",
                 title: root.row-menu-unread ? @tr("Mark as read") : @tr("Mark as unread"),
                 shortcut: Shortcuts.menu-text(Shortcuts.toggle-read),
-                group: 1,
+                group: root.previewing ? 0 : 1,
             },
-            { id: "archive", title: @tr("Archive"), shortcut: Shortcuts.menu-text(Shortcuts.archive), group: 1, hidden: root.row-menu-local },
+            {
+                title: @tr("More actions"),
+                submenu: "more",
+                hidden: !root.previewing,
+            },
+            { parent: root.extra-page, id: "archive", title: @tr("Archive"), shortcut: Shortcuts.menu-text(Shortcuts.archive), group: 1, hidden: root.row-menu-local },
             // A row's snooze also takes the loaded rows checked with it.
-            { id: SnoozeUi.view ? "unsnooze" : "snooze", title: SnoozeUi.view ? @tr("Unsnooze") : @tr("Snooze…"), group: 1, hidden: WholeListUi.past-loaded },
-            { id: "move", title: @tr("Move to…"), shortcut: Shortcuts.menu-text(Shortcuts.move-to), group: 1 },
-            { id: "copy", title: @tr("Copy to…"), shortcut: Shortcuts.menu-text(Shortcuts.copy-to), group: 1 },
-            { id: "spam", title: @tr("Move to spam"), shortcut: Shortcuts.menu-text(Shortcuts.spam), group: 1, hidden: root.row-menu-local },
+            { parent: root.extra-page, id: SnoozeUi.view ? "unsnooze" : "snooze", title: SnoozeUi.view ? @tr("Unsnooze") : @tr("Snooze…"), group: 1, hidden: WholeListUi.past-loaded },
+            { parent: root.extra-page, id: "move", title: @tr("Move to…"), shortcut: Shortcuts.menu-text(Shortcuts.move-to), group: 1 },
+            { parent: root.extra-page, id: "copy", title: @tr("Copy to…"), shortcut: Shortcuts.menu-text(Shortcuts.copy-to), group: 1 },
+            { parent: root.extra-page, id: "spam", title: @tr("Move to spam"), shortcut: Shortcuts.menu-text(Shortcuts.spam), group: 1, hidden: root.row-menu-local },
             {
                 id: (root.trash_view || root.spam_view) ? "delete_permanently" : "trash",
                 title: (root.trash_view || root.spam_view) ? @tr("Delete permanently…") : @tr("Move to trash"),
                 shortcut: Shortcuts.menu-text(Shortcuts.trash),
                 group: 1,
+                parent: root.extra-page,
                 destructive: true,
             },
         ];

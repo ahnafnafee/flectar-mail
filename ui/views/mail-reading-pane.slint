@@ -2054,7 +2054,7 @@ export component MailReadingPane inherits FocusScope {
                         handle-swipe-right: root.previous-email-id >= 0;
                         private property <length> dx: self.current-position.x - self.pressed-position.x;
                         private property <length> dy: self.current-position.y - self.pressed-position.y;
-                        private property <length> threshold: clamp(self.width / 4, 64px, 112px);
+                        private property <length> threshold: clamp(self.width / 5, 64px, 88px);
                         private property <bool> horizontal: abs(self.dx) > 1.5 * abs(self.dy);
                         swiped => {
                             if !self.enabled || !self.horizontal || abs(self.dx) < self.threshold { return; }
